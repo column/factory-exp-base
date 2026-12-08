@@ -344,7 +344,11 @@ func (d *drive) decide(ctx context.Context) error {
 	}
 	target, ok := st.Target(res.Outcome)
 	if !ok {
-		return fail(fmt.Sprintf("error: outcome %q is not one of %v", res.Outcome, st.Outcomes()))
+		why := fmt.Sprintf("outcome %q is not one of %v", res.Outcome, st.Outcomes())
+		if res.Detail != "" {
+			why += ": " + res.Detail
+		}
+		return fail("error: " + why)
 	}
 	return d.enter(target, "")
 }

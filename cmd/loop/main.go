@@ -138,7 +138,8 @@ func open(home, id string, out io.Writer) (*runner.Runner, error) {
 	return &runner.Runner{
 		ID: id, Dir: dir, Recipe: rec, Out: out, RetryDelay: 10 * time.Second,
 		Providers: map[string]provider.Provider{
-			"shell": provider.Shell{Local: local},
+			"shell":  provider.Shell{Local: local},
+			"claude": provider.Claude{Local: local},
 		},
 	}, nil
 }
