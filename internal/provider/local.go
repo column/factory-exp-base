@@ -149,22 +149,29 @@ func spawn(dir, workdir string, env []string, stdin, out string, merged bool, ar
 // group is gone without one: it was killed.
 func waitProc(ctx context.Context, p proc) (code int, lost bool, err error) {
 	exitFile := filepath.Join(p.Dir, "exit")
+	readExit := func() (int, bool, error) {
+		b, err := os.ReadFile(exitFile)
+		if err != nil {
+			return 0, false, nil
+		}
+		code, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		return code, true, err
+	}
 	checked := false
 	for {
-		if b, err := os.ReadFile(exitFile); err == nil {
-			code, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if code, done, err := readExit(); done {
 			return code, false, err
 		}
-		if !checked && !ours(p) {
-			return 0, true, nil // the pid now belongs to someone else
-		}
-		checked = true
-		if !groupAlive(p.PID) {
-			if _, err := os.Stat(exitFile); err == nil {
-				continue // it ended between the two checks
+		// Gone, or the pid now belongs to someone else. The wrapper writes
+		// the exit file before it exits, so read it once more: the turn may
+		// have ended during the checks.
+		if (!checked && !ours(p)) || !groupAlive(p.PID) {
+			if code, done, err := readExit(); done {
+				return code, false, err
 			}
 			return 0, true, nil
 		}
+		checked = true
 		select {
 		case <-ctx.Done():
 			return 0, false, ctx.Err()
