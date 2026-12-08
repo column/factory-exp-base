@@ -1,0 +1,21 @@
+# build-review for a local proof: a Claude builder and a read-only Codex
+# reviewer, with local scripts in place of push and checks, since the proof
+# repository has no remote. The reviewer resumes its session on a second
+# review, which exercises `codex exec resume` with a read-only sandbox.
+name: build-review
+roles:
+  builder:  {prompt: builder.md, provider: claude, access: write, resume: true}
+  reviewer: {prompt: reviewer.md, provider: codex, access: read, resume: true}
+start: build
+escalate: you
+max_turns: 20
+states:
+  build:     {actor: builder, next: test}
+  test:      {run: "go test ./...", on: {ok: review, fail: fix}, max: 5}
+  review:    {actor: reviewer, on: {approve: push, changes: fix}, max: 3}
+  fix:       {actor: builder, next: test}
+  push:      {run: "git branch -f proof/pushed HEAD && echo pushed $(git rev-parse --short HEAD)", on: {ok: checks}, once: true}
+  checks:    {run: "go vet ./... && go test -count=1 ./...", timeout: 5m, on: {ok: done, fail: fix}}
+  you:       {actor: human, on: {go: build, drop: cancelled}}
+  done:      {final: succeeded}
+  cancelled: {final: cancelled}

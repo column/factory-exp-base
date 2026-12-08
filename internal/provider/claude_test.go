@@ -46,6 +46,28 @@ func TestClaudeResult(t *testing.T) {
 	}
 }
 
+func TestCodexResult(t *testing.T) {
+	// Trimmed from a real `codex exec --json -o last.json` run.
+	events := []byte(`{"type":"thread.started","thread_id":"01a25352-9f40-7ce0-a87c-b7ca1129dce3"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Ignoring unknown features requirement"}}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5"}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"{\"outcome\":\"approve\",\"note\":\"hi\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":95420}}
+`)
+	res := codexResult(0, events, []byte(`{"outcome":"approve","note":"hi"}`), nil)
+	if res.Status != Completed || res.Outcome != "approve" || res.Note != "hi" || res.Session != "01a25352-9f40-7ce0-a87c-b7ca1129dce3" {
+		t.Fatalf("%+v", res)
+	}
+	failed := append(events, []byte(`{"type":"turn.failed","error":{"message":"usage limit reached"}}`+"\n")...)
+	if res := codexResult(1, failed, nil, nil); res.Status != Failed || !strings.Contains(res.Detail, "usage limit") {
+		t.Fatalf("failed: %+v", res)
+	}
+	if res := codexResult(0, events, []byte("not json"), nil); res.Status != Completed || res.Outcome != "" {
+		t.Fatalf("no outcome: %+v", res)
+	}
+}
+
 func TestPrompt(t *testing.T) {
 	l, ws := newRepo(t)
 	wt, err := l.Worktree(ws)

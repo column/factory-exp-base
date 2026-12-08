@@ -140,6 +140,7 @@ func open(home, id string, out io.Writer) (*runner.Runner, error) {
 		Providers: map[string]provider.Provider{
 			"shell":  provider.Shell{Local: local},
 			"claude": provider.Claude{Local: local},
+			"codex":  provider.Codex{Local: local},
 		},
 	}, nil
 }
