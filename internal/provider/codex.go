@@ -88,7 +88,7 @@ func (Codex) Cancel(ctx context.Context, h Handle) error {
 	if err != nil {
 		return err
 	}
-	return cancelProc(ctx, p.PID)
+	return cancelProc(ctx, p)
 }
 
 // codexResult reads `codex exec --json` events and the -o last message.

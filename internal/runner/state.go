@@ -63,6 +63,10 @@ func (s *state) apply(ev Event) {
 		e := ev
 		s.pending, s.lastTurn, s.phase = &e, ev.Turn, phTurn
 		s.turns++
+	case TurnHandle:
+		if t := s.pending; t != nil && t.Turn == ev.Turn {
+			t.Handle, t.Session, t.Resumed = ev.Handle, ev.Session, ev.Resumed
+		}
 	case TurnFinished:
 		t := s.pending
 		s.pending, s.phase = nil, phDone

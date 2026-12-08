@@ -145,16 +145,21 @@ func spawn(dir, workdir string, env []string, stdin, out string, merged bool, ar
 	return cmd.Process.Pid, nil
 }
 
-// waitProc waits for a local turn's exit code. lost means the process is gone
-// without one: it was killed.
+// waitProc waits for a local turn's exit code. lost means the turn's process
+// group is gone without one: it was killed.
 func waitProc(ctx context.Context, p proc) (code int, lost bool, err error) {
 	exitFile := filepath.Join(p.Dir, "exit")
+	checked := false
 	for {
 		if b, err := os.ReadFile(exitFile); err == nil {
 			code, err := strconv.Atoi(strings.TrimSpace(string(b)))
 			return code, false, err
 		}
-		if !alive(p.PID) {
+		if !checked && !ours(p) {
+			return 0, true, nil // the pid now belongs to someone else
+		}
+		checked = true
+		if !groupAlive(p.PID) {
 			if _, err := os.Stat(exitFile); err == nil {
 				continue // it ended between the two checks
 			}
@@ -168,36 +173,46 @@ func waitProc(ctx context.Context, p proc) (code int, lost bool, err error) {
 	}
 }
 
-// alive reports whether pid is still the session leader we started.
-// ponytail: a reused pid that also leads its own group fools this check until
-// the turn's deadline; record the process start time if that ever matters.
-func alive(pid int) bool {
-	if syscall.Kill(pid, 0) != nil {
-		return false
+// groupAlive reports whether any process of the turn's group is left. The
+// wrapper leads the group, so the group id is its pid.
+func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) == nil }
+
+// ours reports whether the stored pid still names the turn this provider
+// started. A group id cannot be reused while the group has members, so a
+// group whose leader is gone is still ours; a live leader must be our wrapper,
+// whose command line holds the turn directory. This catches a pid reused
+// after a reboot or after the turn ended.
+func ours(p proc) bool {
+	if syscall.Kill(p.PID, 0) != nil {
+		return groupAlive(p.PID)
 	}
-	pgid, err := syscall.Getpgid(pid)
-	return err == nil && pgid == pid
+	out, err := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(p.PID)).Output()
+	return err == nil && strings.Contains(string(out), p.Dir)
 }
 
-// cancelProc stops a turn's whole process group: TERM, then KILL.
-func cancelProc(ctx context.Context, pid int) error {
-	if !alive(pid) {
+// cancelGrace is how long a cancelled turn gets between TERM and KILL.
+var cancelGrace = 5 * time.Second
+
+// cancelProc stops a turn's whole process group: TERM, then KILL for
+// anything that ignored it.
+func cancelProc(ctx context.Context, p proc) error {
+	if !ours(p) {
 		return nil
 	}
-	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
+	if err := syscall.Kill(-p.PID, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 		return err
 	}
-	for range 25 {
+	for deadline := time.Now().Add(cancelGrace); time.Now().Before(deadline) && groupAlive(p.PID); {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
-		if !alive(pid) {
-			return nil
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return syscall.Kill(-pid, syscall.SIGKILL)
+	if err := syscall.Kill(-p.PID, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		return err
+	}
+	return nil
 }
 
 // tail returns the last n lines of b, at most 8 KiB.

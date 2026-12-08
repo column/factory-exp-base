@@ -109,7 +109,22 @@ func (e *env) count(name string) int {
 	return bytes.Count(b, []byte("\n"))
 }
 
-// startUntil starts a runner and returns it once a turn in state has started.
+// handle returns the logged handle of the first turn in state, if any.
+func (e *env) handle(state string) *runner.Event {
+	started := e.started(state)
+	if len(started) == 0 {
+		return nil
+	}
+	for _, ev := range e.events() {
+		if ev.Type == runner.TurnHandle && ev.Turn == started[0].Turn {
+			return &ev
+		}
+	}
+	return nil
+}
+
+// startUntil starts a runner and returns it once a turn in state is running
+// and its handle is logged.
 func (e *env) startUntil(state string) *exec.Cmd {
 	c := e.cmd("run", "-repo", e.repo, e.recipe, "count to one")
 	if err := c.Start(); err != nil {
@@ -117,7 +132,7 @@ func (e *env) startUntil(state string) *exec.Cmd {
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		if ids, _ := filepath.Glob(filepath.Join(e.home, "runs", "*")); len(ids) == 1 && len(e.started(state)) > 0 {
+		if ids, _ := filepath.Glob(filepath.Join(e.home, "runs", "*")); len(ids) == 1 && e.handle(state) != nil {
 			return c
 		}
 		if time.Now().After(deadline) {
@@ -166,7 +181,7 @@ func TestKilledOnceTurnEscalates(t *testing.T) {
 	// The push turn dies too, so nobody knows whether its side effect
 	// finished. Recovery must not run it again.
 	var data struct{ PID int }
-	json.Unmarshal(e.started("push")[0].Handle.Data, &data)
+	json.Unmarshal(e.handle("push").Handle.Data, &data)
 	syscall.Kill(-data.PID, syscall.SIGKILL)
 
 	out, err := e.loop("resume", e.runID())

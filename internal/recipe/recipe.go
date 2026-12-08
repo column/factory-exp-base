@@ -123,8 +123,14 @@ func (r *Recipe) validate() error {
 		return fmt.Errorf("start %q is not a state", r.Start)
 	}
 	if r.Escalate != "" {
-		if _, ok := r.States[r.Escalate]; !ok {
+		s, ok := r.States[r.Escalate]
+		if !ok {
 			return fmt.Errorf("escalate %q is not a state", r.Escalate)
+		}
+		// Escalation must stop the loop: a person decides, or the run ends
+		// without claiming success.
+		if !s.IsHuman() && (s.Final == "" || s.Final == "succeeded") {
+			return fmt.Errorf("escalate %q must be a human state or a final state other than succeeded", r.Escalate)
 		}
 	}
 	if r.MaxTurns <= 0 {

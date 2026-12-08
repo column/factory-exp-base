@@ -61,7 +61,7 @@ func (Shell) Cancel(ctx context.Context, h Handle) error {
 	if err != nil {
 		return err
 	}
-	return cancelProc(ctx, p.PID)
+	return cancelProc(ctx, p)
 }
 
 func scriptOutcome(code int, out []byte) string {

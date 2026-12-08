@@ -107,6 +107,64 @@ func TestShellCancelStopsGroup(t *testing.T) {
 	}
 }
 
+func TestCancelKillsChildThatIgnoresTerm(t *testing.T) {
+	defer func(g time.Duration) { cancelGrace = g }(cancelGrace)
+	cancelGrace = 300 * time.Millisecond
+	l, ws := newRepo(t)
+	s := Shell{l}
+	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "trap '' TERM; sleep 30", Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // let the trap be set
+	if err := s.Cancel(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := decodeProc(h)
+	for range 20 {
+		if !groupAlive(p.PID) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	syscall.Kill(-p.PID, syscall.SIGKILL)
+	t.Fatal("the turn's process group outlived cancel")
+}
+
+func TestForeignPidIsNotOurs(t *testing.T) {
+	l, ws := newRepo(t)
+	s := Shell{l}
+	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "sleep 30", Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := decodeProc(h)
+	defer syscall.Kill(-p.PID, syscall.SIGKILL)
+	// The same pid stored for another turn, as after a reboot reused it.
+	other := p
+	other.Dir = filepath.Join(l.RunDir, "turns", "99")
+	if ours(other) {
+		t.Fatal("a pid with another command line passed as ours")
+	}
+	if err := cancelProc(context.Background(), other); err != nil || !groupAlive(p.PID) {
+		t.Fatalf("cancel touched a process that is not ours: %v", err)
+	}
+	if res, err := s.Wait(context.Background(), mustHandle(t, other)); err != nil || res.Status != Lost {
+		t.Fatalf("wait on a foreign pid: %+v, %v", res, err)
+	}
+	if !ours(p) {
+		t.Fatal("our own turn is not ours")
+	}
+}
+
+func mustHandle(t *testing.T, p proc) Handle {
+	h, err := p.handle("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 func TestShellWaitTimesOutWithoutKilling(t *testing.T) {
 	l, ws := newRepo(t)
 	s := Shell{l}

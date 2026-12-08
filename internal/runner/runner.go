@@ -163,7 +163,6 @@ func (d *drive) emit(ev *Event) error {
 
 // run steps the run until it ends, waits on a person, or ctx is done.
 func (d *drive) run(ctx context.Context) (string, error) {
-	fresh := true // this process has not acted yet
 	for {
 		var err error
 		switch d.s.phase {
@@ -174,7 +173,7 @@ func (d *drive) run(ctx context.Context) (string, error) {
 		case phEnter:
 			err = d.enter(d.Recipe.Start, "")
 		case phReady:
-			err = d.ready(ctx, fresh)
+			err = d.ready(ctx)
 		case phTurn:
 			err = d.wait(ctx)
 		case phDone:
@@ -186,14 +185,13 @@ func (d *drive) run(ctx context.Context) (string, error) {
 			}
 			return "running", err
 		}
-		fresh = false
 	}
 }
 
 // enter moves the run into a state, unless the state's max is spent.
 func (d *drive) enter(name, reason string) error {
 	st := d.Recipe.States[name]
-	if name != d.Recipe.Escalate && st.Max > 0 && d.s.entries[name] >= st.Max {
+	if st.Max > 0 && d.s.entries[name] >= st.Max {
 		if err := d.emit(&Event{Type: LimitSpent, State: name, Reason: "max"}); err != nil {
 			return err
 		}
@@ -202,28 +200,24 @@ func (d *drive) enter(name, reason string) error {
 	return d.emit(&Event{Type: StateEntered, State: name, Reason: reason})
 }
 
-// escalate goes to the recipe's escalate state, or ends the run when there is
-// none or the escalate state itself is what failed.
+// escalate goes to the recipe's escalate state (a person or a final state),
+// or ends the run when there is none.
 func (d *drive) escalate(reason, end string) error {
 	esc := d.Recipe.Escalate
-	if esc == "" || d.s.cur == esc {
+	if esc == "" {
 		return d.emit(&Event{Type: RunEnded, End: end, Reason: reason})
 	}
 	return d.emit(&Event{Type: StateEntered, State: esc, Reason: reason})
 }
 
 // ready acts on the state the run is in.
-func (d *drive) ready(ctx context.Context, fresh bool) error {
+func (d *drive) ready(ctx context.Context) error {
 	st := d.Recipe.States[d.s.cur]
 	switch {
 	case st.Final != "":
 		return d.emit(&Event{Type: RunEnded, End: st.Final})
 	case st.IsHuman():
 		return d.emit(&Event{Type: Waiting, State: d.s.cur, Reason: d.s.reason})
-	case fresh && st.Once:
-		// An earlier runner entered this state and stopped before it
-		// recorded a turn, so the side effect may or may not have happened.
-		return d.escalate(d.s.cur+": the runner stopped as this once state began; check whether it ran", "failed")
 	case d.s.turns >= d.Recipe.MaxTurns:
 		if err := d.emit(&Event{Type: LimitSpent, State: d.s.cur, Reason: "max_turns"}); err != nil {
 			return err
@@ -249,39 +243,45 @@ func (d *drive) start(ctx context.Context, st recipe.State) error {
 	if err := d.saveTurnFile(turn, "handoff.json", in); err != nil {
 		return err
 	}
-	p := d.Providers[ev.Provider]
+	// Record the turn before anything starts, so a runner that dies in
+	// between leaves a turn with no handle, which recovery treats as lost,
+	// and the turn number is never used twice.
 	ev.Deadline = time.Now().Add(timeout).UTC()
-
+	if err := d.emit(ev); err != nil {
+		return err
+	}
+	p := d.Providers[ev.Provider]
 	var h provider.Handle
+	resumed := false
 	err := errors.New("not started")
 	if sess, ok := d.s.sessions[ev.Role]; ok && role.Resume && sess.provider == ev.Provider {
-		if h, err = p.Resume(ctx, sess.id, in); err == nil {
-			ev.Resumed = true
-		}
+		h, err = p.Resume(ctx, sess.id, in)
+		resumed = err == nil
 	}
 	if err != nil {
 		h, err = p.Start(ctx, in)
 	}
 	if err != nil {
-		if e := d.emit(ev); e != nil {
-			return e
-		}
 		return d.finish(provider.Result{Status: provider.Failed, Detail: "start: " + err.Error()})
 	}
-	ev.Handle, ev.Session = &h, h.Session
-	return d.emit(ev)
+	return d.emit(&Event{Type: TurnHandle, Turn: turn, Handle: &h, Session: h.Session, Resumed: resumed})
 }
 
 // wait waits for the pending turn, from this runner or an earlier one.
 func (d *drive) wait(ctx context.Context) error {
 	t := d.s.pending
 	if t.Handle == nil {
-		return d.finish(provider.Result{Status: provider.Lost, Detail: "no handle"})
+		return d.finish(provider.Result{Status: provider.Lost, Detail: "the runner stopped while the turn was starting"})
 	}
 	p := d.Providers[t.Provider]
 	wctx, cancel := context.WithDeadline(ctx, t.Deadline)
 	defer cancel()
 	res, err := p.Wait(wctx, *t.Handle)
+	if err == nil && res.Status == provider.Lost && time.Now().After(t.Deadline) {
+		// An earlier runner may have cancelled it for its timeout and died
+		// before saying so; either way it ran out of time.
+		res = provider.Result{Status: provider.TimedOut, Detail: "lost after its deadline " + t.Deadline.Format(time.RFC3339)}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err() // the runner is stopping; the turn keeps running
@@ -318,14 +318,15 @@ func (d *drive) decide(ctx context.Context) error {
 		return d.escalate(fmt.Sprintf("%s: %s", last.State, what), "failed")
 	}
 	switch res.Status {
-	case provider.Lost:
+	case provider.Lost, provider.Failed:
 		if st.Once {
-			return fail(fmt.Sprintf("turn %d was lost in a once state; check whether its side effect happened", last.Turn))
+			return fail(fmt.Sprintf("turn %d %s in a once state; check whether its side effect happened: %s", last.Turn, res.Status, res.Detail))
 		}
-		return d.ready(ctx, false) // the turn never finished; run it again
-	case provider.Failed:
+		if res.Status == provider.Lost {
+			return d.ready(ctx) // the turn never finished; run it again
+		}
 		if last.Resumed {
-			return d.ready(ctx, false) // the session could not resume; start fresh
+			return d.ready(ctx) // the session could not resume; start fresh
 		}
 		if n := d.s.failures(last.State); last.Kind == kindActor && n < maxAttempts {
 			select {
@@ -333,7 +334,7 @@ func (d *drive) decide(ctx context.Context) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			return d.ready(ctx, false)
+			return d.ready(ctx)
 		}
 		return fail("error: " + res.Detail)
 	case provider.TimedOut:
@@ -388,7 +389,9 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 				Turn: e.Turn, State: e.State, Command: d.Recipe.States[e.State].Run,
 				Outcome: e.Result.Outcome, Tail: e.Result.Tail, Log: e.Result.Log,
 			})
-		case e.Kind == kindHuman && !slices.ContainsFunc(h[since+i:], func(x entry) bool { return x.Kind == kindActor }):
+		case e.Kind == kindHuman && !slices.ContainsFunc(h[since+i:], func(x entry) bool {
+			return x.Kind == kindActor && x.Result.Status == provider.Completed
+		}):
 			in.Note = e.Result.Note
 		}
 	}

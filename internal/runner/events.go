@@ -17,7 +17,8 @@ import (
 const (
 	RunStarted   = "run_started"
 	StateEntered = "state_entered"
-	TurnStarted  = "turn_started"
+	TurnStarted  = "turn_started" // logged before the provider starts anything
+	TurnHandle   = "turn_handle"  // the provider's handle for the started turn
 	TurnFinished = "turn_finished"
 	LimitSpent   = "limit_spent"
 	Waiting      = "waiting"
@@ -40,7 +41,7 @@ type Event struct {
 	State  string `json:"state,omitempty"`
 	Reason string `json:"reason,omitempty"`
 
-	// turn_started, turn_finished
+	// turn_started, turn_handle, turn_finished
 	Turn     int              `json:"turn,omitempty"`
 	Role     string           `json:"role,omitempty"`
 	Provider string           `json:"provider,omitempty"`

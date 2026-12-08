@@ -84,7 +84,7 @@ func (Claude) Cancel(ctx context.Context, h Handle) error {
 	if err != nil {
 		return err
 	}
-	return cancelProc(ctx, p.PID)
+	return cancelProc(ctx, p)
 }
 
 // claudeResult reads `claude -p --output-format json` output.

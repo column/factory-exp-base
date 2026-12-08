@@ -290,21 +290,101 @@ func TestLostOnceTurnEscalates(t *testing.T) {
 	}
 }
 
-func TestOnceStateEnteredWithoutTurnEscalates(t *testing.T) {
-	f := newFake(happy())
-	r := newRunner(t, reference(t), f)
+// seed writes events as a runner that died at that point would have left them.
+func seed(t *testing.T, r *Runner, events ...Event) {
+	t.Helper()
 	log, _, err := openLog(r.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	log.append(&Event{Type: RunStarted, Workspace: &provider.Workspace{}})
-	log.append(&Event{Type: StateEntered, State: "push"})
-	log.f.Close()
+	defer log.f.Close()
+	for _, ev := range append([]Event{{Type: RunStarted, Workspace: &provider.Workspace{}}}, events...) {
+		if err := log.append(&ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDiedWhileStartingATurn(t *testing.T) {
+	future := time.Now().Add(time.Hour)
+	// The runner logged the turn, then died before it logged a handle. The
+	// turn may be running untracked, so it runs again under a new number.
+	f := newFake(happy())
+	r := newRunner(t, reference(t), f)
+	seed(t, r, Event{Type: StateEntered, State: "review"},
+		Event{Type: TurnStarted, Turn: 1, State: "review", Role: "reviewer", Provider: "codex", Deadline: future})
+	if got, _ := r.Drive(context.Background()); got != "succeeded" {
+		t.Fatalf("result = %s", got)
+	}
+	if rev := f.startsIn("review"); len(rev) != 1 || rev[0].Turn != 2 {
+		t.Fatalf("review starts = %+v", rev)
+	}
+
+	// In a once state nobody knows whether the side effect happened.
+	f = newFake(happy())
+	r = newRunner(t, reference(t), f)
+	seed(t, r, Event{Type: StateEntered, State: "push"},
+		Event{Type: TurnStarted, Turn: 1, State: "push", Provider: "shell", Deadline: future})
 	if got, _ := r.Drive(context.Background()); got != "waiting" {
 		t.Fatalf("result = %s", got)
 	}
 	if n := len(f.startsIn("push")); n != 0 {
 		t.Fatalf("push started %d times", n)
+	}
+}
+
+func TestLostAfterDeadlineIsTimeout(t *testing.T) {
+	// A runner cancelled a late turn and died before recording it.
+	f := newFake(happy())
+	r := newRunner(t, reference(t), f)
+	seed(t, r, Event{Type: StateEntered, State: "review"},
+		Event{Type: TurnStarted, Turn: 1, State: "review", Role: "reviewer", Provider: "codex", Deadline: time.Now().Add(-time.Minute)},
+		Event{Type: TurnHandle, Turn: 1, Handle: &provider.Handle{ID: "gone"}})
+	if got, _ := r.Drive(context.Background()); got != "waiting" {
+		t.Fatalf("result = %s", got)
+	}
+	if n := len(f.startsIn("review")); n != 0 {
+		t.Fatalf("review ran again %d times", n)
+	}
+	fin := events(t, r, TurnFinished)
+	if fin[0].Result.Status != provider.TimedOut {
+		t.Fatalf("result = %+v", fin[0].Result)
+	}
+}
+
+func TestOnceActorIsNotRetried(t *testing.T) {
+	rec := reference(t)
+	st := rec.States["build"]
+	st.Once = true
+	rec.States["build"] = st
+	plan := happy()
+	plan["build"] = []provider.Result{{Status: provider.Failed, Detail: "dropped connection"}}
+	f := newFake(plan)
+	r := newRunner(t, rec, f)
+	if got := begin(t, r); got != "waiting" {
+		t.Fatalf("result = %s", got)
+	}
+	if n := len(f.startsIn("build")); n != 1 {
+		t.Fatalf("build starts = %d", n)
+	}
+}
+
+func TestNoteSurvivesRetry(t *testing.T) {
+	plan := happy()
+	plan["review"] = []provider.Result{done("changes", "no")}
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	begin(t, r) // review's max is spent; the run waits
+	f.mu.Lock()
+	f.plan["build"] = []provider.Result{done("done", ""), {Status: provider.Failed, Detail: "usage limit"}, done("done", "")}
+	f.plan["review"] = []provider.Result{done("changes", ""), done("changes", ""), done("changes", ""), done("approve", "")}
+	f.mu.Unlock()
+	if got, err := r.Answer(context.Background(), "go", "keep it small"); err != nil || got != "succeeded" {
+		t.Fatalf("answer = %s, %v", got, err)
+	}
+	builds := f.startsIn("build")
+	if len(builds) != 3 || builds[1].Note != "keep it small" || builds[2].Note != "keep it small" {
+		t.Fatalf("builds after the answer = %+v", builds[1:])
 	}
 }
 
@@ -394,7 +474,7 @@ func TestResumeSession(t *testing.T) {
 	if len(f.resumes) != 1 || f.resumes[0] != "s1" {
 		t.Fatalf("resumes = %v", f.resumes)
 	}
-	if ev := events(t, r, TurnStarted); !ev[2].Resumed || ev[2].State != "fix" {
+	if ev := events(t, r, TurnHandle); !ev[2].Resumed {
 		t.Fatalf("fix turn = %+v", ev[2])
 	}
 

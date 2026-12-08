@@ -39,17 +39,20 @@ func TestReferenceRecipeLoads(t *testing.T) {
 func TestLoadRejects(t *testing.T) {
 	const head = "name: x\nroles: {a: {prompt: a.md, provider: p}}\nmax_turns: 5\n"
 	cases := map[string]string{
-		"missing target": head + "start: s\nstates:\n  s: {actor: a, next: nope}\n",
-		"no start":       head + "start: nope\nstates:\n  s: {final: succeeded}\n",
-		"bad escalate":   head + "start: s\nescalate: nope\nstates:\n  s: {final: succeeded}\n",
-		"two forms":      head + "start: s\nstates:\n  s: {actor: a, run: x, next: s}\n",
-		"no form":        head + "start: s\nstates:\n  s: {next: s}\n",
-		"next and on":    head + "start: s\nstates:\n  s: {run: x, next: d, on: {ok: d}}\n  d: {final: succeeded}\n",
-		"unknown role":   head + "start: s\nstates:\n  s: {actor: b, next: d}\n  d: {final: succeeded}\n",
-		"bad final":      head + "start: s\nstates:\n  s: {final: great}\n",
-		"implicit on":    head + "start: s\nstates:\n  s: {run: x, on: {stuck: d}}\n  d: {final: succeeded}\n",
-		"unknown field":  head + "start: s\nstates:\n  s: {final: succeeded, colour: red}\n",
-		"no max_turns":   "roles: {}\nstart: s\nstates:\n  s: {final: succeeded}\n",
+		"missing target":      head + "start: s\nstates:\n  s: {actor: a, next: nope}\n",
+		"no start":            head + "start: nope\nstates:\n  s: {final: succeeded}\n",
+		"bad escalate":        head + "start: s\nescalate: nope\nstates:\n  s: {final: succeeded}\n",
+		"escalate to success": head + "start: s\nescalate: d\nstates:\n  s: {actor: a, next: d}\n  d: {final: succeeded}\n",
+		"escalate to script": head + "start: s\nescalate: r\nstates:\n" +
+			"  s: {actor: a, next: d}\n  r: {run: x, next: s}\n  d: {final: succeeded}\n",
+		"two forms":     head + "start: s\nstates:\n  s: {actor: a, run: x, next: s}\n",
+		"no form":       head + "start: s\nstates:\n  s: {next: s}\n",
+		"next and on":   head + "start: s\nstates:\n  s: {run: x, next: d, on: {ok: d}}\n  d: {final: succeeded}\n",
+		"unknown role":  head + "start: s\nstates:\n  s: {actor: b, next: d}\n  d: {final: succeeded}\n",
+		"bad final":     head + "start: s\nstates:\n  s: {final: great}\n",
+		"implicit on":   head + "start: s\nstates:\n  s: {run: x, on: {stuck: d}}\n  d: {final: succeeded}\n",
+		"unknown field": head + "start: s\nstates:\n  s: {final: succeeded, colour: red}\n",
+		"no max_turns":  "roles: {}\nstart: s\nstates:\n  s: {final: succeeded}\n",
 		"cycle no max": head + "start: s\nstates:\n" +
 			"  s: {actor: a, next: t}\n  t: {run: x, on: {ok: d, fail: s}}\n  d: {final: succeeded}\n",
 		"self loop": head + "start: s\nstates:\n  s: {run: x, on: {ok: d, fail: s}}\n  d: {final: succeeded}\n",

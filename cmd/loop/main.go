@@ -106,15 +106,14 @@ func start(ctx context.Context, home string, args []string, out io.Writer) error
 	}
 
 	id := newID()
-	dir := filepath.Join(home, "runs", id)
-	if err := copyRecipe(rec, recipePath, filepath.Join(dir, "recipe")); err != nil {
+	if err := newRunner(home, id, rec, out).CheckBindings(); err != nil {
+		return err
+	}
+	if err := copyRecipe(rec, recipePath, filepath.Join(home, "runs", id, "recipe")); err != nil {
 		return err
 	}
 	r, err := open(home, id, out)
 	if err != nil {
-		return err
-	}
-	if err := r.CheckBindings(); err != nil {
 		return err
 	}
 	branch := "loop/" + id
@@ -129,11 +128,15 @@ func start(ctx context.Context, home string, args []string, out io.Writer) error
 
 // open loads a run's own copy of its recipe and wires up the providers.
 func open(home, id string, out io.Writer) (*runner.Runner, error) {
-	dir := filepath.Join(home, "runs", id)
-	rec, err := recipe.Load(filepath.Join(dir, "recipe", "recipe.yaml"))
+	rec, err := recipe.Load(filepath.Join(home, "runs", id, "recipe", "recipe.yaml"))
 	if err != nil {
 		return nil, fmt.Errorf("run %s: %w", id, err)
 	}
+	return newRunner(home, id, rec, out), nil
+}
+
+func newRunner(home, id string, rec *recipe.Recipe, out io.Writer) *runner.Runner {
+	dir := filepath.Join(home, "runs", id)
 	local := provider.Local{Home: home, RunDir: dir}
 	return &runner.Runner{
 		ID: id, Dir: dir, Recipe: rec, Out: out, RetryDelay: 10 * time.Second,
@@ -142,7 +145,7 @@ func open(home, id string, out io.Writer) (*runner.Runner, error) {
 			"claude": provider.Claude{Local: local},
 			"codex":  provider.Codex{Local: local},
 		},
-	}, nil
+	}
 }
 
 func finish(r *runner.Runner, result string, err error, out io.Writer) error {
