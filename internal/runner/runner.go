@@ -71,6 +71,38 @@ func (r *Runner) Answer(ctx context.Context, outcome, note string) (string, erro
 	})
 }
 
+// Summary is a run's state as its event log shows it.
+type Summary struct {
+	Task    string
+	Status  string // running, waiting, or how the run ended
+	State   string
+	Reason  string // why the run is in State, or why it ended
+	Turns   int
+	Pending *Event // the running turn, if any
+	Head    string
+}
+
+// Summary replays the event log without taking the lock.
+func (r *Runner) Summary() (Summary, error) {
+	events, _, err := readEvents(r.Dir)
+	if err != nil {
+		return Summary{}, err
+	}
+	s := newState()
+	for _, ev := range events {
+		s.apply(ev)
+	}
+	out := Summary{Task: s.task, Status: "running", State: s.cur, Reason: s.reason, Turns: s.lastTurn, Pending: s.pending, Head: s.ws.Head}
+	switch s.phase {
+	case phEnded:
+		out.Status = s.end
+		out.Reason = events[len(events)-1].Reason
+	case phWaiting:
+		out.Status = "waiting"
+	}
+	return out, nil
+}
+
 // CheckBindings makes sure every role's provider exists.
 func (r *Runner) CheckBindings() error {
 	for name, role := range r.Recipe.Roles {
