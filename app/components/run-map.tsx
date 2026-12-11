@@ -5,24 +5,48 @@ import { Lead } from '@/components/lead';
 import { RunRow } from '@/components/run-row';
 import { RunStatus } from '@/components/run-status';
 import { StageLine } from '@/components/stage-line';
-import { homeSession, homeUrl, prUrl, type RecipeInfo, type Run } from '@/lib/api';
+import { homeUrl, prUrl, type RecipeInfo, type Run } from '@/lib/api';
 import { mainPath } from '@/lib/graph';
 import { elapsed, type Lane } from '@/lib/view';
 
 // RunMap is the map: one lane per project, and in each, its tasks grouped by
 // workflow. Each task is a track along its workflow's steps, so tasks of one
 // workflow line up step by step.
-export function RunMap({ lanes, recipes, now, all }: { lanes: Lane[]; recipes: RecipeInfo[]; now: Date; all: boolean }) {
+export function RunMap({
+  lanes,
+  recipes,
+  now,
+  all,
+  canLead,
+}: {
+  lanes: Lane[];
+  recipes: RecipeInfo[];
+  now: Date;
+  all: boolean;
+  canLead: boolean;
+}) {
   return (
     <div className="space-y-4">
       {lanes.map((lane) => (
-        <ProjectLane key={lane.effort || '-'} lane={lane} recipes={recipes} now={now} all={all} />
+        <ProjectLane key={lane.effort || '-'} lane={lane} recipes={recipes} now={now} all={all} canLead={canLead} />
       ))}
     </div>
   );
 }
 
-function ProjectLane({ lane, recipes, now, all }: { lane: Lane; recipes: RecipeInfo[]; now: Date; all: boolean }) {
+function ProjectLane({
+  lane,
+  recipes,
+  now,
+  all,
+  canLead,
+}: {
+  lane: Lane;
+  recipes: RecipeInfo[];
+  now: Date;
+  all: boolean;
+  canLead: boolean;
+}) {
   const { project } = lane;
   const groups = new Map<string, Run[]>();
   for (const r of lane.runs) groups.set(r.recipe, [...(groups.get(r.recipe) ?? []), r]);
@@ -43,7 +67,7 @@ function ProjectLane({ lane, recipes, now, all }: { lane: Lane; recipes: RecipeI
             {working ? `, ${working} active` : ''}
           </span>
           {project ? (
-            <Lead project={project.id} session={project.lead_session_id} url={homeSession(project.lead_session_id)} />
+            <Lead project={project.id} lead={lane.lead} canLead={canLead} />
           ) : null}
         </div>
       </header>

@@ -49,6 +49,18 @@ recipe and its turn files (hand-offs, results, script logs) stay on the box
 under `factory/state/runs/<run>/`. Script turns run in that directory; a
 recipe's own scripts are at `recipe/<script>`.
 
+## Agents
+
+People start long-lived agents from the app: New agent picks a role, the
+base name of an `agents/<role>.md` in the person's repo (the tick posts the
+list with the recipes), an optional project and a first message. The app
+writes the agent's row and a `create_agent` request; the conductor applies
+it by creating a JPow session as the person, recording its id
+(`POST /api/agents/:id/session`), and sending the role's prompt, the
+project's name, brief and repo, and the first message. Each step checks
+whether an earlier pass did it. A project's lead is its newest agent with
+the `lead` role.
+
 ## Agent turns
 
 A role with `provider: jpow` takes its turns in JPow sessions owned by the

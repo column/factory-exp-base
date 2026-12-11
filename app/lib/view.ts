@@ -1,6 +1,6 @@
 // What the pages show, folded from runs, requests and heartbeats. Plain
 // functions with relative imports, so `npm test` reaches them.
-import { outcomes, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { leadOf, outcomes, type Agent, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -39,17 +39,19 @@ export function health(beats: Heartbeat[], now: Date): Health {
   };
 }
 
-// Lane is one project on the map: its runs, and the project when the effort
-// names one. Runs started with an effort that names no project still get a
-// lane, and runs with none share the last.
-export type Lane = { effort: string; project?: Project; runs: Run[]; older: number };
+// Lane is one project on the map: its runs, and the project and its lead
+// when the effort names one. Runs started with an effort that names no
+// project still get a lane, and runs with none share the last.
+export type Lane = { effort: string; project?: Project; lead?: Agent; runs: Run[]; older: number };
 
 // lanes groups runs by effort: every project, even one with no runs yet,
 // the most recently active first, and runs without an effort last. A run
 // that ended more than RECENT ago is counted in older and left off, unless
 // all is set.
-export function lanes(runs: Run[], projects: Project[], now: Date, all = false): Lane[] {
-  const by = new Map<string, Lane>(projects.map((p) => [p.name, { effort: p.name, project: p, runs: [], older: 0 }]));
+export function lanes(runs: Run[], projects: Project[], now: Date, all = false, agents: Agent[] = []): Lane[] {
+  const by = new Map<string, Lane>(
+    projects.map((p) => [p.name, { effort: p.name, project: p, lead: leadOf(agents, p.id), runs: [], older: 0 }]),
+  );
   for (const r of runs) {
     const lane = by.get(r.effort) ?? { effort: r.effort, runs: [], older: 0 };
     by.set(r.effort, lane);

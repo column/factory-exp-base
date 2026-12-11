@@ -127,9 +127,34 @@ func (a App) Applied(ctx context.Context, id int64, failure string) error {
 	return a.call(ctx, "POST", "/api/requests/"+strconv.FormatInt(id, 10)+"/applied", map[string]string{"error": failure}, nil)
 }
 
-// PutRecipes replaces the person's recipe list in the app.
-func (a App) PutRecipes(ctx context.Context, recipes []RecipeInfo) error {
-	return a.call(ctx, "PUT", "/api/recipes", map[string]any{"recipes": recipes}, nil)
+// PutRecipes replaces the person's recipe list in the app, and the agent
+// roles in their repo.
+func (a App) PutRecipes(ctx context.Context, recipes []RecipeInfo, roles []string) error {
+	return a.call(ctx, "PUT", "/api/recipes", map[string]any{"recipes": recipes, "roles": roles}, nil)
+}
+
+// Agent is a long-lived JPow session the person started from the app.
+type Agent struct {
+	ID      int64  `json:"id"`
+	Role    string `json:"role"`
+	Session string `json:"session_id"`
+	Project *struct {
+		Name  string `json:"name"`
+		Brief string `json:"brief"`
+		Repo  string `json:"repo"`
+	} `json:"project"`
+}
+
+// Agents returns the person's agents.
+func (a App) Agents(ctx context.Context) ([]Agent, error) {
+	var out struct{ Agents []Agent }
+	err := a.call(ctx, "GET", "/api/agents", nil, &out)
+	return out.Agents, err
+}
+
+// SetAgentSession records the session created for an agent.
+func (a App) SetAgentSession(ctx context.Context, id int64, session string) error {
+	return a.call(ctx, "POST", "/api/agents/"+strconv.FormatInt(id, 10)+"/session", map[string]string{"session_id": session}, nil)
 }
 
 // Beat records a heartbeat.

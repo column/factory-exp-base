@@ -46,10 +46,15 @@ type devState struct {
 	Requests   []devRequest               `json:"requests"`
 	Events     []devEvent                 `json:"events"`
 	Recipes    json.RawMessage            `json:"recipes,omitempty"`
+	Roles      []string                   `json:"roles,omitempty"`
 	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
+	Agents     []Agent                    `json:"agents,omitempty"`
 }
 
-var appliedPath = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
+var (
+	appliedPath      = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
+	agentSessionPath = regexp.MustCompile(`^/api/agents/(\d+)/session$`)
+)
 
 // Do serves one API call.
 func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte, error) {
@@ -88,11 +93,14 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		st.Requests[i].AppliedAt, st.Requests[i].Error = &now, in.Error
 		out = map[string]bool{"ok": true}
 	case route == "PUT /api/recipes":
-		var in struct{ Recipes json.RawMessage }
+		var in struct {
+			Recipes json.RawMessage
+			Roles   []string
+		}
 		if err := json.Unmarshal(body, &in); err != nil || in.Recipes == nil {
 			return nil, &StatusError{Status: 400, Body: "recipes must be a list"}
 		}
-		st.Recipes = in.Recipes
+		st.Recipes, st.Roles = in.Recipes, in.Roles
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/recipes":
 		out = map[string]any{"recipes": st.Recipes}
@@ -126,6 +134,25 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			return nil, &StatusError{Status: 409, Body: `{"error":"seq_taken"}`}
 		}
 		st.Events = append(st.Events, devEvent{in, time.Now().UTC()})
+		out = map[string]bool{"ok": true}
+	case route == "GET /api/agents":
+		out = map[string]any{"agents": append([]Agent{}, st.Agents...)}
+	case method == "POST" && agentSessionPath.MatchString(u.Path):
+		id, _ := strconv.ParseInt(agentSessionPath.FindStringSubmatch(u.Path)[1], 10, 64)
+		var in struct {
+			Session string `json:"session_id"`
+		}
+		json.Unmarshal(body, &in)
+		i := slices.IndexFunc(st.Agents, func(a Agent) bool { return a.ID == id })
+		switch {
+		case i < 0:
+			return nil, &StatusError{Status: 404, Body: "no such agent"}
+		case in.Session == "":
+			return nil, &StatusError{Status: 400, Body: "session_id is required"}
+		case st.Agents[i].Session != "" && st.Agents[i].Session != in.Session:
+			return nil, &StatusError{Status: 409, Body: "the agent has another session"}
+		}
+		st.Agents[i].Session = in.Session
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/runs":
 		out = map[string]any{"runs": deriveRuns(st.Events)}
@@ -161,6 +188,27 @@ func (d *DevApp) AddRequest(kind, runID string, data any) (Request, error) {
 	r := Request{ID: st.NextID, RunID: runID, Kind: kind, Data: raw, CreatedAt: time.Now().UTC()}
 	st.Requests = append(st.Requests, devRequest{Request: r})
 	return r, d.save(st)
+}
+
+// AddAgent records an agent and the request to create its session, as the
+// New agent form would.
+func (d *DevApp) AddAgent(a Agent, message string) (Agent, Request, error) {
+	unlock, err := d.lock()
+	if err != nil {
+		return a, Request{}, err
+	}
+	st, err := d.load()
+	if err == nil {
+		a.ID = int64(len(st.Agents) + 1)
+		st.Agents = append(st.Agents, a)
+		err = d.save(st)
+	}
+	unlock()
+	if err != nil {
+		return a, Request{}, err
+	}
+	r, err := d.AddRequest("create_agent", "", map[string]any{"agent_id": a.ID, "message": message})
+	return a, r, err
 }
 
 // NewRunID makes a run id: the time, then random hex. app/lib/api.ts makes

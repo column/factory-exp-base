@@ -30,10 +30,12 @@ Pages:
   on you, answered inline; tasks that failed or ran out of turns; requests
   that couldn't apply), and a map with one lane per project, each with its
   brief and lead, and each task drawn as a line along its workflow's steps.
-  A task opens in a side panel with its history, its agent and Stop. Keys:
+  A task opens in a side panel with its history, its agent and Stop. Below
+  the map, Agents lists your agents with Open (their session in Home). New
+  agent starts one from a role in your repo's `agents/`, with an optional
+  project and a first message; New project offers to start its lead. Keys:
   `j`/`k` move, Enter opens, `o` opens the task's agent in Home, `n` starts
-  a task. The conductor stays out of the UI copy: the only agents the UI
-  offers are project leads and each task's agent.
+  a task. The conductor stays out of the UI copy.
 - **Workflows** (`/workflows`): each workflow drawn as its steps, with the
   tasks at each step now, recent outcomes, and how often each step made you
   step in. Pick a step to list its tasks. The right column is kept for a chat
@@ -48,7 +50,9 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 |---|---|
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
-| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them |
+| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
+| `GET /api/agents` | Your agents, each with its project's name, brief and repo |
+| `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
 | `GET /api/schema` | The newest migration the database has, so the tick holds back an app that needs a newer one |
 | `GET /api/events?run=` | A run's event log |
@@ -66,12 +70,16 @@ migrations in `drizzle/`):
 
 - `events`: each run's event log, unique on `(owner, run_id, seq)`. That key
   is what stops two conductors (or a tick and a watcher) from driving one run.
-- `requests`: starts, answers and stops, with when each was applied and the
-  error when it couldn't be.
-- `recipes`: the recipe graphs your conductor last posted, one row per owner.
+- `requests`: starts, answers, stops and new agents (`create_agent`), with
+  when each was applied and the error when it couldn't be.
+- `recipes`: the recipe graphs and agent roles your conductor last posted,
+  one row per owner.
 - `heartbeats`: the last tick and the last watcher pass, for health.
-- `projects`: name, brief and lead session. A run's `effort` is its
-  project's name.
+- `projects`: name, brief and repo. A run's `effort` is its project's name,
+  and a task started in it works in its repo. `lead_session_id` is from
+  before agents and unused.
+- `agents`: role, project and JPow session of each agent you started here.
+  A project's lead is its newest agent with the `lead` role.
 
 Every row's `owner` is the `X-Column-User` of whoever wrote it, and every
 read is scoped to the caller, so each person sees only their own runs.

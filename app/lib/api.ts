@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
-export type Kind = 'start' | 'answer' | 'stop';
+export type Kind = 'start' | 'answer' | 'stop' | 'create_agent';
 
 // EventRow is one runner event as the conductor posts it: data is the whole
 // event, seq, type and time included.
@@ -53,9 +53,17 @@ export type Heartbeat = {
 };
 
 // Project is what a person's tasks belong to: a run's effort is its
-// project's name. The lead is a long-lived JPow session holding the
-// project's context, for now one the person started in Home.
-export type Project = { id: number; name: string; brief: string; lead_session_id: string | null; created_at: Date };
+// project's name, and its tasks work in its repo (owner/name) unless they
+// name another. Its lead is its newest agent with the lead role.
+export type Project = { id: number; name: string; brief: string; repo: string | null; created_at: Date };
+
+// Agent is a long-lived JPow session the person started from the app, with
+// a role from their repo's agents/ and maybe a project. session_id is null
+// until the conductor has created the session.
+export type Agent = { id: number; role: string; project_id: number | null; session_id: string | null; created_at: Date };
+
+// LEAD is the role that makes an agent its project's lead.
+export const LEAD = 'lead';
 
 // Repo is the app's tables. Every method reads or writes only the given
 // owner's rows.
@@ -70,21 +78,30 @@ export interface Repo {
   pendingRequests(owner: string): Promise<RequestRow[]>;
   // recentRequests returns the latest requests, newest first.
   recentRequests(owner: string, limit: number): Promise<RequestRow[]>;
-  addRequest(owner: string, kind: Kind, runId: string, data: unknown): Promise<void>;
+  addRequest(owner: string, kind: Kind, runId: string | null, data: unknown): Promise<void>;
   // markApplied returns false when the owner has no such request.
   markApplied(owner: string, id: number, error: string | null): Promise<boolean>;
   // recipes returns the recipe list the conductor last posted.
   recipes(owner: string): Promise<RecipeInfo[]>;
-  putRecipes(owner: string, recipes: RecipeInfo[]): Promise<void>;
+  // roles returns the agent roles the conductor last posted with them.
+  roles(owner: string): Promise<string[]>;
+  putRecipes(owner: string, recipes: RecipeInfo[], roles: string[]): Promise<void>;
   // heartbeats returns the latest heartbeat from each source.
   heartbeats(owner: string): Promise<Heartbeat[]>;
   beat(owner: string, hb: Heartbeat): Promise<void>;
   // projects returns the owner's projects that are not archived, oldest first.
   projects(owner: string): Promise<Project[]>;
-  // addProject returns false when the owner already has a project by that name.
-  addProject(owner: string, name: string, brief: string): Promise<boolean>;
-  // setLead returns false when the owner has no such project.
-  setLead(owner: string, id: number, session: string | null): Promise<boolean>;
+  // addProject returns the new project's id, or false when the owner
+  // already has a project by that name.
+  addProject(owner: string, name: string, brief: string, repo: string | null): Promise<number | false>;
+  // agents returns the owner's agents that are not archived, oldest first.
+  agents(owner: string): Promise<Agent[]>;
+  // addAgent records an agent and the create_agent request that starts its
+  // session, together, and returns the agent's id.
+  addAgent(owner: string, role: string, projectId: number | null, message: string): Promise<number>;
+  // setAgentSession records an agent's session once: it returns false when
+  // the owner has no such agent, or it already has another session.
+  setAgentSession(owner: string, id: number, session: string): Promise<boolean>;
 }
 
 // Turn is one turn of a run as its events tell it so far.
@@ -163,7 +180,12 @@ const legacyRecipe = z.object({
   outcomes: z.record(z.string(), z.array(z.string())),
 });
 
-const recipesBody = z.object({ recipes: z.array(z.union([recipeBody, legacyRecipe])) });
+export const rolePattern = /^[a-z][a-z0-9_-]{0,63}$/;
+
+const recipesBody = z.object({
+  recipes: z.array(z.union([recipeBody, legacyRecipe])),
+  roles: z.array(z.string().regex(rolePattern)).optional(),
+});
 
 const heartbeatBody = z.object({
   source: z.enum(['tick', 'watch']),
@@ -215,6 +237,7 @@ export async function putRecipes(repo: Repo, owner: string, body: unknown): Prom
         .map((s): StateInfo => ({ name: s, kind: 'human', on: Object.fromEntries(r.outcomes[s].map((o) => [o, ''])) }));
       return { name: r.name, start: '', states };
     }),
+    p.data.roles ?? [],
   );
   return ok({ ok: true });
 }
@@ -248,24 +271,76 @@ export async function putHeartbeat(repo: Repo, owner: string, body: unknown, now
 
 const projectName = /^[\w][\w .&+-]{0,63}$/;
 
-// projectInput checks a new project's name and brief, as the New project
-// form sends them. The name becomes each task's effort label.
-export function projectInput(name: string, brief: string): { name: string; brief: string } | string {
+export const repoPattern = /^[\w.-]+\/[\w.-]+$/;
+
+// projectInput checks a new project as the New project form sends it. The
+// name becomes each task's effort label; the repo is optional.
+export function projectInput(
+  name: string,
+  brief: string,
+  repo = '',
+): { name: string; brief: string; repo: string | null } | string {
   name = name.trim();
   brief = brief.trim();
+  repo = repo.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
   if (!projectName.test(name)) return 'a project name is 1 to 64 letters, digits, spaces or . & + - _';
   if (brief.length > 1000) return 'a brief is at most 1000 characters';
-  return { name, brief };
+  if (repo && (!repoPattern.test(repo) || repo.length > 200)) return 'a repo is owner/name, such as column/factory-exp-cyu';
+  return { name, brief, repo: repo || null };
 }
 
-// leadInput takes a lead as the person pastes it: a session id, or its link
-// in Home. Empty clears the lead.
-export function leadInput(text: string): { session: string | null } | string {
-  text = text.trim();
-  const m = /^https:\/\/internalapps\.column\.com\/home\/jpow\/sessions\/([^/?#\s]+)\/?$/.exec(text);
-  const id = m ? decodeURIComponent(m[1]) : text;
-  if (!id) return { session: null };
-  return sessionIdPattern.test(id) ? { session: id } : 'paste a JPow session id, or its link in Home';
+// agentInput checks a new agent as the New agent form sends it: a role the
+// conductor posted, an optional project, and a first message.
+export function agentInput(
+  role: string,
+  roles: string[],
+  project: string,
+  projects: Project[],
+  message: string,
+): { role: string; projectId: number | null; message: string } | string {
+  role = role.trim();
+  message = message.trim();
+  if (!roles.includes(role)) return `no role ${role} in your repo's agents/`;
+  const p = project ? projects.find((p) => String(p.id) === project) : undefined;
+  if (project && !p) return 'no such project';
+  if (role === LEAD && !p) return 'a lead leads a project: pick one';
+  if (message.length > 4000) return 'a first message is at most 4000 characters';
+  return { role, projectId: p?.id ?? null, message };
+}
+
+// AgentInfo is an agent as the conductor reads it, with its project.
+export type AgentInfo = Agent & { project?: { name: string; brief: string; repo: string | null } };
+
+// GET /api/agents: the person's agents, each with its project.
+export async function getAgents(repo: Repo, owner: string): Promise<Result> {
+  const [agents, projects] = await Promise.all([repo.agents(owner), repo.projects(owner)]);
+  const out: AgentInfo[] = agents.map((a) => {
+    const p = projects.find((p) => p.id === a.project_id);
+    return p ? { ...a, project: { name: p.name, brief: p.brief, repo: p.repo } } : a;
+  });
+  return ok({ agents: out });
+}
+
+const agentSessionBody = z.object({ session_id: z.string().refine((s) => sessionIdPattern.test(s), 'not a session id') });
+
+// POST /api/agents/:id/session: the conductor records the session it
+// created for an agent. Recording the same one again is fine; another is a
+// 409, so an agent never changes sessions under the person.
+export async function postAgentSession(repo: Repo, owner: string, id: string, body: unknown): Promise<Result> {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n < 1) return bad('bad agent id');
+  const p = agentSessionBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  if (await repo.setAgentSession(owner, n, p.data.session_id)) return ok({ ok: true });
+  const exists = (await repo.agents(owner)).some((a) => a.id === n);
+  return exists ? { status: 409, body: { error: 'the agent has another session' } } : { status: 404, body: { error: 'no such agent' } };
+}
+
+// leadOf is a project's lead: its newest agent with the lead role that has
+// a session, or else the newest one still starting.
+export function leadOf(agents: Agent[], project: number): Agent | undefined {
+  const leads = agents.filter((a) => a.role === LEAD && a.project_id === project);
+  return leads.filter((a) => a.session_id).at(-1) ?? leads.at(-1);
 }
 
 // GET /api/events?run=: one run's events, in seq order.

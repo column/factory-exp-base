@@ -54,6 +54,11 @@ func (s Sessions) call(ctx context.Context, method, path string, in, out any) er
 		}
 	}
 	resp, err := s.Do(ctx, method, "/api/sessions"+path, body)
+	if se := (*StatusError)(nil); errors.As(err, &se) {
+		// Not the factory app's: a request that fails on it can't be
+		// retried by leaving it pending.
+		return &SessionsError{Status: se.Status, Msg: fmt.Sprintf("%s %s: %s", method, path, se.Body)}
+	}
 	if err != nil {
 		return fmt.Errorf("sessions API: %s %s: %w", method, path, err)
 	}
@@ -64,6 +69,25 @@ func (s Sessions) call(ctx context.Context, method, path string, in, out any) er
 		return fmt.Errorf("sessions API: %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+// SessionsError is a response from the Sessions API outside 2xx.
+type SessionsError struct {
+	Status int
+	Msg    string
+}
+
+func (e *SessionsError) Error() string {
+	return fmt.Sprintf("sessions API: HTTP %d: %s", e.Status, e.Msg)
+}
+
+// sessionStatus is the HTTP status of a Sessions API error, or 0.
+func sessionStatus(err error) int {
+	var se *SessionsError
+	if errors.As(err, &se) {
+		return se.Status
+	}
+	return 0
 }
 
 // Create starts an empty session with the platform's defaults.
@@ -280,8 +304,7 @@ func (j *JPow) Wait(ctx context.Context, h provider.Handle) (provider.Result, er
 	for {
 		res, done, err := j.read(ctx, t, s)
 		if err != nil {
-			var se *StatusError
-			if errors.As(err, &se) && se.Status == 404 {
+			if sessionStatus(err) == 404 {
 				res, done, err = provider.Result{Status: provider.Lost, Detail: "session " + t.Session + " is gone"}, true, nil
 			} else if ctx.Err() != nil {
 				return provider.Result{}, ctx.Err()
@@ -390,7 +413,7 @@ func (j *JPow) Cancel(ctx context.Context, h provider.Handle) error {
 		return fmt.Errorf("bad jpow handle: %s", h.Data)
 	}
 	err := j.API.Abort(ctx, t.Session)
-	if se := (*StatusError)(nil); errors.As(err, &se) && se.Status == 404 {
+	if sessionStatus(err) == 404 {
 		return nil // nothing left to stop
 	}
 	return err

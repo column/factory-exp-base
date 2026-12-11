@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  type Agent,
   type EventRow,
   type Heartbeat,
   type Kind,
@@ -17,7 +18,10 @@ import {
   history,
   homeSession,
   homeUrl,
-  leadInput,
+  agentInput,
+  getAgents,
+  leadOf,
+  postAgentSession,
   newRunId,
   postApplied,
   postEvent,
@@ -45,6 +49,8 @@ function memRepo(): Repo {
   const recipes = new Map<string, RecipeInfo[]>();
   const beats = new Map<string, Heartbeat>();
   const projects: (Project & { owner: string })[] = [];
+  const agents: (Agent & { owner: string })[] = [];
+  const roles = new Map<string, string[]>();
   const strip = <T extends { owner: string }>({ owner: _, ...row }: T) => row;
   return {
     async events(owner, runId) {
@@ -73,8 +79,12 @@ function memRepo(): Repo {
     async recipes(owner) {
       return recipes.get(owner) ?? [];
     },
-    async putRecipes(owner, list) {
+    async roles(owner) {
+      return roles.get(owner) ?? [];
+    },
+    async putRecipes(owner, list, r) {
       recipes.set(owner, list);
+      roles.set(owner, r);
     },
     async migrated() {
       return 1797014694779;
@@ -88,15 +98,23 @@ function memRepo(): Repo {
     async projects(owner) {
       return projects.filter((p) => p.owner === owner).map(strip);
     },
-    async addProject(owner, name, brief) {
+    async addProject(owner, name, brief, repo) {
       if (projects.some((p) => p.owner === owner && p.name === name)) return false;
-      projects.push({ owner, id: projects.length + 1, name, brief, lead_session_id: null, created_at: new Date() });
-      return true;
+      projects.push({ owner, id: projects.length + 1, name, brief, repo, created_at: new Date() });
+      return projects.length;
     },
-    async setLead(owner, id, session) {
-      const p = projects.find((p) => p.owner === owner && p.id === id);
-      if (p) p.lead_session_id = session;
-      return !!p;
+    async agents(owner) {
+      return agents.filter((a) => a.owner === owner).map(strip);
+    },
+    async addAgent(owner, role, projectId, message) {
+      agents.push({ owner, id: agents.length + 1, role, project_id: projectId, session_id: null, created_at: new Date() });
+      await this.addRequest(owner, 'create_agent', null, { agent_id: agents.length, message });
+      return agents.length;
+    },
+    async setAgentSession(owner, id, session) {
+      const a = agents.find((a) => a.owner === owner && a.id === id && (a.session_id ?? session) === session);
+      if (a) a.session_id = session;
+      return !!a;
     },
   };
 }
@@ -337,7 +355,7 @@ test('projects: every project gets a lane, then other efforts, unfiled last; old
   });
   const old = new Date(now.getTime() - RECENT - 1000).toISOString();
   const project = (id: number, name: string, created: string): Project => ({
-    id, name, brief: '', lead_session_id: null, created_at: new Date(created),
+    id, name, brief: '', repo: null, created_at: new Date(created),
   });
   const ls = lanes(
     [
@@ -414,23 +432,63 @@ test('layout: columns from the start, escalation below, dashed edges to it', () 
   assert.equal(fan.rows, 3);
 });
 
-test('a project needs a name that can be an effort label; its lead is a session id or its Home link', async () => {
-  assert.deepEqual(projectInput('  Payments v2 ', ' Move ACH to the new ledger '), { name: 'Payments v2', brief: 'Move ACH to the new ledger' });
-  for (const [name, brief] of [['', ''], ['a/b', ''], ['x'.repeat(65), ''], ['ok', 'x'.repeat(1001)]]) {
-    assert.equal(typeof projectInput(name, brief), 'string', name);
+test('a project needs a name that can be an effort label, and maybe a repo', async () => {
+  assert.deepEqual(projectInput('  Payments v2 ', ' Move ACH to the new ledger '), { name: 'Payments v2', brief: 'Move ACH to the new ledger', repo: null });
+  assert.equal((projectInput('x', '', 'https://github.com/column/factory-exp-cyu/') as { repo: string }).repo, 'column/factory-exp-cyu');
+  for (const [name, brief, repo] of [['', ''], ['a/b', ''], ['x'.repeat(65), ''], ['ok', 'x'.repeat(1001)], ['ok', '', 'not a repo'], ['ok', '', 'o/' + 'x'.repeat(200)]]) {
+    assert.equal(typeof projectInput(name, brief, repo), 'string', name);
   }
-  assert.deepEqual(leadInput(' sess_01abc '), { session: 'sess_01abc' });
-  assert.deepEqual(leadInput('https://internalapps.column.com/home/jpow/sessions/cron-4c99'), { session: 'cron-4c99' });
-  assert.deepEqual(leadInput(''), { session: null });
-  assert.equal(typeof leadInput('https://evil.io/home/jpow/sessions/x'), 'string');
-
   const repo = memRepo();
-  assert.equal(await repo.addProject('ann', 'pay', ''), true);
-  assert.equal(await repo.addProject('ann', 'pay', 'again'), false, 'names are unique per owner');
-  assert.equal(await repo.addProject('bob', 'pay', ''), true);
-  assert.equal(await repo.setLead('bob', 1, 'x'), false, 'only the owner sets a lead');
-  assert.equal(await repo.setLead('ann', 1, 'cron-1'), true);
-  assert.equal((await repo.projects('ann'))[0].lead_session_id, 'cron-1');
+  assert.equal(await repo.addProject('ann', 'pay', '', null), 1);
+  assert.equal(await repo.addProject('ann', 'pay', 'again', null), false, 'names are unique per owner');
+  assert.equal(await repo.addProject('bob', 'pay', '', 'column/x'), 2);
+});
+
+test('agents: a role from the repo, maybe a project, and one session each', async () => {
+  const repo = memRepo();
+  await repo.addProject('ann', 'pay', 'Move ACH', 'column/pay');
+  const projects = await repo.projects('ann');
+  const roles = ['builder', 'lead'];
+  assert.deepEqual(agentInput('lead', roles, '1', projects, ' hi '), { role: 'lead', projectId: 1, message: 'hi' });
+  assert.deepEqual(agentInput('builder', roles, '', projects, ''), { role: 'builder', projectId: null, message: '' });
+  assert.match(agentInput('chief', roles, '', projects, '') as string, /no role chief/);
+  assert.match(agentInput('lead', roles, '', projects, '') as string, /pick one/);
+  assert.match(agentInput('builder', roles, '9', projects, '') as string, /no such project/);
+
+  const first = await repo.addAgent('ann', 'lead', 1, 'hi');
+  const second = await repo.addAgent('ann', 'lead', 1, '');
+  await repo.addAgent('ann', 'builder', null, '');
+  assert.deepEqual((await repo.pendingRequests('ann')).map((q) => [q.kind, q.data]), [
+    ['create_agent', { agent_id: first, message: 'hi' }],
+    ['create_agent', { agent_id: second, message: '' }],
+    ['create_agent', { agent_id: 3, message: '' }],
+  ]);
+  assert.equal(leadOf(await repo.agents('ann'), 1)?.id, second, 'the newest lead leads');
+  assert.equal(leadOf(await repo.agents('ann'), 2), undefined);
+
+  assert.equal((await postAgentSession(repo, 'ann', String(first), { session_id: 'api-1' })).status, 200);
+  assert.equal(leadOf(await repo.agents('ann'), 1)?.id, first, 'a lead with a session beats a newer one still starting');
+  assert.equal((await postAgentSession(repo, 'ann', String(first), { session_id: 'api-1' })).status, 200, 'the same session again');
+  assert.equal((await postAgentSession(repo, 'ann', String(first), { session_id: 'api-2' })).status, 409);
+  assert.equal((await postAgentSession(repo, 'bob', String(first), { session_id: 'api-2' })).status, 404);
+  assert.equal((await postAgentSession(repo, 'ann', String(second), { session_id: '../x' })).status, 400);
+
+  const { agents } = (await getAgents(repo, 'ann')).body as { agents: { id: number; session_id: string | null; project?: { name: string; repo: string | null } }[] };
+  assert.deepEqual(agents.map((a) => [a.id, a.session_id, a.project?.name, a.project?.repo]), [
+    [1, 'api-1', 'pay', 'column/pay'],
+    [2, null, 'pay', 'column/pay'],
+    [3, null, undefined, undefined],
+  ]);
+  assert.deepEqual((await getAgents(repo, 'bob')).body, { agents: [] });
+});
+
+test('the conductor posts the roles with the recipes', async () => {
+  const repo = memRepo();
+  assert.equal((await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead', 'builder'] })).status, 200);
+  assert.deepEqual(await repo.roles('ann'), ['lead', 'builder']);
+  assert.equal((await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['../x'] })).status, 400);
+  assert.equal((await putRecipes(repo, 'ann', recipeFixture)).status, 200, 'a conductor from before roles');
+  assert.deepEqual(await repo.roles('ann'), []);
 });
 
 test('session links must point at Home', () => {

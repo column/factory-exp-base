@@ -1,9 +1,9 @@
 import 'server-only';
 
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
 
-import type { EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
-import { events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
+import type { Agent, EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
+import { agents, events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
 import { getAppDb } from '@/lib/db';
 
 const requestColumns = {
@@ -81,8 +81,16 @@ export const dbRepo: Repo = {
     return (row?.data as RecipeInfo[] | undefined) ?? [];
   },
 
-  async putRecipes(owner, list) {
-    await getAppDb().insert(recipes).values({ owner, data: list }).onDuplicateKeyUpdate({ set: { data: list } });
+  async roles(owner) {
+    const [row] = await getAppDb().select({ roles: recipes.roles }).from(recipes).where(eq(recipes.owner, owner));
+    return (row?.roles as string[] | null | undefined) ?? [];
+  },
+
+  async putRecipes(owner, list, roles) {
+    await getAppDb()
+      .insert(recipes)
+      .values({ owner, data: list, roles })
+      .onDuplicateKeyUpdate({ set: { data: list, roles } });
   },
 
   heartbeats(owner): Promise<Heartbeat[]> {
@@ -117,7 +125,7 @@ export const dbRepo: Repo = {
         id: projects.id,
         name: projects.name,
         brief: projects.brief,
-        lead_session_id: projects.leadSessionId,
+        repo: projects.repo,
         created_at: projects.createdAt,
       })
       .from(projects)
@@ -125,21 +133,45 @@ export const dbRepo: Repo = {
       .orderBy(asc(projects.id));
   },
 
-  async addProject(owner, name, brief) {
+  async addProject(owner, name, brief, repo) {
     try {
-      await getAppDb().insert(projects).values({ owner, name, brief });
-      return true;
+      const [res] = await getAppDb().insert(projects).values({ owner, name, brief, repo });
+      return res.insertId;
     } catch (err) {
       if (duplicateKey(err)) return false;
       throw err;
     }
   },
 
-  async setLead(owner, id, session) {
+  agents(owner): Promise<Agent[]> {
+    return getAppDb()
+      .select({
+        id: agents.id,
+        role: agents.role,
+        project_id: agents.projectId,
+        session_id: agents.sessionId,
+        created_at: agents.createdAt,
+      })
+      .from(agents)
+      .where(and(eq(agents.owner, owner), isNull(agents.archivedAt)))
+      .orderBy(asc(agents.id));
+  },
+
+  addAgent(owner, role, projectId, message) {
+    return getAppDb().transaction(async (tx) => {
+      const [res] = await tx.insert(agents).values({ owner, role, projectId });
+      await tx.insert(requests).values({ owner, runId: null, kind: 'create_agent', data: { agent_id: res.insertId, message } });
+      return res.insertId;
+    });
+  },
+
+  async setAgentSession(owner, id, session) {
     const [res] = await getAppDb()
-      .update(projects)
-      .set({ leadSessionId: session })
-      .where(and(eq(projects.id, id), eq(projects.owner, owner)));
+      .update(agents)
+      .set({ sessionId: session })
+      .where(
+        and(eq(agents.id, id), eq(agents.owner, owner), or(isNull(agents.sessionId), eq(agents.sessionId, session))),
+      );
     return res.affectedRows > 0;
   },
 };

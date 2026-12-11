@@ -15,13 +15,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 
-// NewProject makes a project: a name its tasks are filed under, and a short
-// brief. Its lead is set on the project once there is a session for it.
-export function NewProject() {
+// NewProject makes a project: a name its tasks are filed under, a short
+// brief, the repo its tasks work in, and, when the person's repo has the
+// lead role (canLead), its lead agent.
+export function NewProject({ canLead }: { canLead: boolean }) {
   const [open, setOpen] = useState(false);
+  const [lead, setLead] = useState(true);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -49,7 +52,28 @@ export function NewProject() {
             <Field>
               <FieldLabel htmlFor="project-brief">Brief</FieldLabel>
               <Textarea id="project-brief" name="brief" maxLength={1000} rows={3} placeholder="What it's for, in a sentence or two" />
+              <FieldDescription>Its lead decides within this brief.</FieldDescription>
             </Field>
+            <Field>
+              <FieldLabel htmlFor="project-repo">Repo</FieldLabel>
+              <Input id="project-repo" name="repo" maxLength={200} autoComplete="off" placeholder="column/factory-exp-cyu" />
+              <FieldDescription>Where its tasks work. Optional.</FieldDescription>
+            </Field>
+            {canLead ? (
+              <>
+                <Field orientation="horizontal">
+                  <Checkbox id="project-lead" checked={lead} onCheckedChange={(v) => setLead(v === true)} />
+                  <FieldLabel htmlFor="project-lead">Create its lead</FieldLabel>
+                  <input type="hidden" name="lead" value={lead ? 'on' : ''} />
+                </Field>
+                {lead ? (
+                  <Field>
+                    <FieldLabel htmlFor="project-message">First message to the lead</FieldLabel>
+                    <Textarea id="project-message" name="message" maxLength={4000} rows={2} placeholder="Optional" />
+                  </Field>
+                ) : null}
+              </>
+            ) : null}
           </FieldGroup>
           <DialogFooter>
             <Button type="submit">Create project</Button>

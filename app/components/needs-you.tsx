@@ -63,5 +63,6 @@ function what(q: RequestRow): string {
   const d = (q.data ?? {}) as { recipe?: string; task?: string; outcome?: string };
   if (q.kind === 'start') return `Start ${d.recipe ?? 'a task'}: ${d.task ?? ''}`;
   if (q.kind === 'answer') return `Answer ${d.outcome ?? ''} on task ${q.run_id}`;
+  if (q.kind === 'create_agent') return 'Start a new agent';
   return `Stop task ${q.run_id}`;
 }
