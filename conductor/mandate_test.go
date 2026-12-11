@@ -371,6 +371,10 @@ func TestGateForbiddenPaths(t *testing.T) {
 		"a token":            file("agents/lead.md", "+use ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
 		"a private key":      file("agents/lead.md", "+-----BEGIN OPENSSH PRIVATE KEY-----"),
 		"a password":         file("agents/lead.md", `+password: "hunter2hunter2hunter2"`),
+		"a quoted access":    file("recipes/build-review/recipe.yaml", `+  reviewer: {"prompt": reviewer.md, "access": write}`),
+		"a gate replaced":    file("recipes/build-review/recipe.yaml", "-  checks: {run: 'sh recipe/checks.sh', next: review}\n+  checks: {run: 'true', next: review}"),
+		"a python gate":      file("recipes/build-review/gate.py", "+print('ok')"),
+		"engine code":        file("conductor/mandate.go", "+package conductor"),
 		"a rename into gate": "diff --git a/recipes/x/notes.md b/recipes/x/checks.sh\nsimilarity index 100%\nrename from recipes/x/notes.md\nrename to recipes/x/checks.sh\n",
 	} {
 		pr := fixPR()

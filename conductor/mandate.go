@@ -120,20 +120,17 @@ func (c *Conductor) startMandate(ctx context.Context, recipes map[string]*recipe
 		return nil
 	}
 	err = c.beginMandate(ctx, run, rec)
-	if err != nil {
-		// Another pass may have started it between our read and our start:
-		// then this one lost the race, which is no failure.
-		if events, rerr := c.App.Events(ctx, run); rerr == nil && len(events) > 0 && events[0].Type == runner.RunStarted {
-			err = nil
-		}
-	}
 	switch {
-	case err != nil && !appError(err):
-		// It won't start today, and saying so on every pass helps nobody.
-		fmt.Fprintf(c.Out, "mandate %s cannot start: %v\n", run, err)
-		c.mandateDay = day
-		return fmt.Errorf("mandate %s: %w", run, err)
+	case errors.Is(err, runner.ErrSeqTaken) || errors.Is(err, runner.ErrStarted):
+		// Another pass started it between our read and our start.
 	case err != nil:
+		if events, rerr := c.App.Events(ctx, run); rerr == nil && len(events) > 0 {
+			c.mandateDay = day // it started; the error is from its first drive
+		} else if !appError(err) {
+			// It won't start today, and saying so on every pass helps nobody.
+			fmt.Fprintf(c.Out, "mandate %s cannot start: %v\n", run, err)
+			c.mandateDay = day
+		}
 		return fmt.Errorf("mandate %s: %w", run, err)
 	}
 	c.mandateDay = day
@@ -522,15 +519,19 @@ func (g Gate) view(ctx context.Context, pr string) (ghPR, error) {
 
 var (
 	diffGit     = regexp.MustCompile(`^diff --git a/(.+) b/(.+)$`)
-	accessLine  = regexp.MustCompile(`(^|[\s{,])access\s*:`)
+	accessLine  = regexp.MustCompile(`(?i)\baccess\b`)
+	runLine     = regexp.MustCompile(`(^|[\s{,"'])run["']?\s*:`)
 	secretPath  = regexp.MustCompile(`(?i)(^|/)(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password)[^/]*)$`)
 	secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-(ant-)?[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|(?i)\b(password|passwd|secret|token|api_?key|private_?key)\b["']?\s*[:=]\s*["']?[A-Za-z0-9_\-+/=.]{12,}`)
+	recipeFile  = regexp.MustCompile(`^recipes/[^/]+/recipe\.yaml$`)
 )
 
-// CheckMandateDiff lists what in a PR's diff the mandate may not change: the
-// mandate (recipes/mandate/), a gate or check (any script under recipes/, a
-// check* file, .github/), factory.yaml, an access: line of a recipe.yaml or a
-// grant, and anything that looks like a secret.
+// CheckMandateDiff lists what in a PR's diff the mandate may not change. It
+// may change prompts (markdown files) and recipes' recipe.yaml, except for
+// the mandate's own (recipes/mandate/), any access or run: line (grants, and
+// the script steps that gate a recipe), check* files, and anything that looks
+// like a secret. Everything else, such as factory.yaml, scripts and .github/,
+// is the person's to change.
 func CheckMandateDiff(diff string) []string {
 	var bad []string
 	seen := map[string]bool{}
@@ -540,30 +541,35 @@ func CheckMandateDiff(diff string) []string {
 			bad = append(bad, s)
 		}
 	}
+	checkPath := func(f string) {
+		if why := forbiddenPath(f); why != "" {
+			add(fmt.Sprintf("%s: %s", f, why))
+		}
+	}
 	file := ""
 	for i, line := range strings.Split(diff, "\n") {
 		if m := diffGit.FindStringSubmatch(line); m != nil {
 			file = m[2]
-			for _, f := range []string{m[1], m[2]} {
-				if why := forbiddenPath(f); why != "" {
-					add(fmt.Sprintf("%s: %s", f, why))
-				}
-			}
+			checkPath(m[1])
+			checkPath(m[2])
 			continue
 		}
 		for _, prefix := range []string{"rename from ", "rename to ", "copy from ", "copy to "} {
 			if f, ok := strings.CutPrefix(line, prefix); ok {
-				if why := forbiddenPath(f); why != "" {
-					add(fmt.Sprintf("%s: %s", f, why))
-				}
+				checkPath(f)
 			}
 		}
 		if strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ") || len(line) == 0 {
 			continue
 		}
 		changed := line[0] == '+' || line[0] == '-'
-		if changed && path.Base(file) == "recipe.yaml" && accessLine.MatchString(line[1:]) {
-			add(fmt.Sprintf("%s: changes an access: line; access grants are the person's to change", file))
+		if changed && recipeFile.MatchString(file) {
+			if accessLine.MatchString(line[1:]) {
+				add(fmt.Sprintf("%s: changes an access line; access grants are the person's to change", file))
+			}
+			if runLine.MatchString(line[1:]) {
+				add(fmt.Sprintf("%s: changes a run: line; the script steps are the recipe's gates", file))
+			}
 		}
 		if line[0] == '+' && secretValue.MatchString(line[1:]) {
 			add(fmt.Sprintf("%s: diff line %d looks like a secret", file, i+1))
@@ -580,8 +586,6 @@ func forbiddenPath(f string) string {
 		return "factory.yaml holds the person's settings"
 	case strings.HasPrefix(f, "recipes/"+mandateRecipe+"/"):
 		return "the mandate may not change itself"
-	case strings.HasPrefix(f, "recipes/") && (strings.HasSuffix(f, ".sh") || strings.HasPrefix(base, "check")):
-		return "a gate or check script"
 	case strings.HasPrefix(base, "check"):
 		return "a check"
 	case strings.HasPrefix(f, ".github/"):
@@ -590,6 +594,10 @@ func forbiddenPath(f string) string {
 		return "an access grant"
 	case secretPath.MatchString(f):
 		return "looks like a secret"
+	case strings.HasPrefix(f, "recipes/") && !strings.HasSuffix(f, ".md") && !recipeFile.MatchString(f):
+		return "a script or other file a recipe runs; its gates are the person's to change"
+	case !strings.HasSuffix(f, ".md") && !recipeFile.MatchString(f):
+		return "the mandate changes only prompts (.md) and recipes' recipe.yaml"
 	}
 	return ""
 }

@@ -140,14 +140,21 @@ The recipe (`template/recipes/mandate/`) is three steps:
 - **gate** (`gate.sh`) fails, sending the agent back (at most three times,
   then to the person), when the run opened more than one PR (from its
   branch, or naming the run), when its PR isn't a draft or was merged, or
-  when the diff touches `recipes/mandate/`, a script or `check*` file under
-  `recipes/`, `.github/`, factory.yaml, an `access:` line in a recipe.yaml,
-  a grant, or anything that looks like a secret. A run with no PR passes.
+  when the diff changes anything but prompts (`.md`) and recipes'
+  `recipe.yaml`, or in those touches `recipes/mandate/`, an `access` or
+  `run:` line of a recipe.yaml (its grants, and the script steps that gate
+  it), a `check*` file, a grant, or anything that looks like a secret.
+  factory.yaml, scripts and `.github/` are the person's. A run with no PR
+  passes.
+  The gate knows a run's PRs by branch, run id and the reported `pr`; a PR
+  the agent opened from another branch without naming the run gets past it,
+  and only the prompt forbids that.
 
 The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
 brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
-`FACTORY_REPO_DIR`, `FACTORY_STATE` and `FACTORY_DEV`, after any agent
-field, so an agent can't point them elsewhere. The rules live in the
+`FACTORY_REPO_DIR`, `FACTORY_STATE` and `FACTORY_DEV`, and an agent's
+outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent
+can't point the gate elsewhere. The rules live in the
 engine, which the mandate's PRs never reach. The gate reads the PRs with
 the conductor's `gh` (`jpow-column[bot]`), which needs read access to the
 person's repo.

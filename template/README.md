@@ -23,9 +23,9 @@ Recipes:
   script lists the last day's interventions and the score (weighted
   interventions per merged PR), one agent proposes at most one change to this
   repo as a draft PR with the evidence, or none, and `gate.sh` sends it back
-  if it opened more than one PR, a PR that isn't a draft, or one that touches
-  `recipes/mandate/`, a script or check, factory.yaml, an `access:` line or a
-  secret. Its scripts call the conductor that runs them
+  if it opened more than one PR, a PR that isn't a draft, or one that changes
+  anything but prompts and recipe.yaml files, or touches `recipes/mandate/`,
+  an `access` or `run:` line, a check, or a secret. Its scripts call the conductor that runs them
   (`$FACTORY_CONDUCTOR mandate brief|gate`), so the rules live in the engine.
 
 Agent roles:

@@ -88,7 +88,7 @@ var fieldName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 // ponytail: a denylist, so a variable some other tool honours still gets
 // through. Have recipes name the fields their scripts take once agents that
 // can't be trusted with a shell emit fields.
-var unsafeEnv = regexp.MustCompile(`^(LOOP_|GIT_|GH_|GITHUB_|SSH_|LD_|DYLD_|BASH|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|CDPATH$|HOME$|PATH$|TMPDIR$|PAGER$|EDITOR$|VISUAL$|NODE_|NPM_|PYTHON|PERL|RUBY|JAVA|_JAVA|GO[A-Z0-9]*$|CARGO|RUST|CURL_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$)`)
+var unsafeEnv = regexp.MustCompile(`^(LOOP_|FACTORY_|GIT_|GH_|GITHUB_|SSH_|LD_|DYLD_|BASH|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|CDPATH$|HOME$|PATH$|TMPDIR$|PAGER$|EDITOR$|VISUAL$|NODE_|NPM_|PYTHON|PERL|RUBY|JAVA|_JAVA|GO[A-Z0-9]*$|CARGO|RUST|CURL_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$)`)
 
 // fieldEnv turns an agent's extra outcome fields into environment variables,
 // uppercased: "pr" becomes PR. A field never replaces a variable the runner

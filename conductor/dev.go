@@ -388,14 +388,15 @@ func deriveInterventions(st devState, since, now time.Time) Interventions {
 			order = append(order, row.RunID)
 		}
 		r.at = ev.Time
+		if ev.Type == runner.RunStarted {
+			r.project = ev.Effort
+		}
+		if ev.Result != nil && ev.Result.Fields["pr"] != "" {
+			r.pr = ev.Result.Fields["pr"]
+		}
 		iv := Intervention{RunID: row.RunID, Project: r.project, At: ev.Time, PR: r.pr}
 		switch ev.Type {
-		case runner.RunStarted:
-			r.project = ev.Effort
 		case runner.TurnFinished:
-			if ev.Result != nil && ev.Result.Fields["pr"] != "" {
-				r.pr = ev.Result.Fields["pr"]
-			}
 			if ev.Result != nil && len(ev.Result.Interventions) > 0 {
 				iv.Kind, iv.Detail = "interrupt", strings.Join(ev.Result.Interventions, "; ")
 				add(iv)
