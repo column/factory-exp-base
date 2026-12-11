@@ -28,9 +28,10 @@ Never edit this mandate, the gates, access grants or secrets, and never merge.
   then the evidence: the runs, what happened in each, the cause you found,
   and what count you expect to go down.
 - Change only prompts (`.md` files) and recipes' `recipe.yaml`. Don't touch
-  recipes/mandate/, the `access` or `run:` lines of a recipe.yaml (grants,
-  and the script steps that gate it), scripts, checks, factory.yaml, or
-  anything secret. The step after yours checks that, and sends the PR back
+  recipes/mandate/, the `access`, `run:`, `next:`, `on:`, `start:` or
+  `escalate:` lines of a recipe.yaml (grants, the script steps that gate it,
+  and the routes into them), scripts, checks, factory.yaml, or anything
+  secret. To take back a PR, close it. The step after yours checks that, and sends the PR back
   to you if it doesn't hold.
 - A change to the engine (loops, the conductor, the app) isn't yours to
   open here: describe it in your note instead, with the evidence.

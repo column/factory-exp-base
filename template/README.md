@@ -25,7 +25,8 @@ Recipes:
   repo as a draft PR with the evidence, or none, and `gate.sh` sends it back
   if it opened more than one PR, a PR that isn't a draft, or one that changes
   anything but prompts and recipe.yaml files, or touches `recipes/mandate/`,
-  an `access` or `run:` line, a check, or a secret. Its scripts call the conductor that runs them
+  an `access`, `run:` or routing (`next:`, `on:`, `start:`, `escalate:`)
+  line, a check, or a secret. Its scripts call the conductor that runs them
   (`$FACTORY_CONDUCTOR mandate brief|gate`), so the rules live in the engine.
 
 Agent roles:

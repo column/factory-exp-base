@@ -103,7 +103,9 @@ while another is pending or once the task moved on.
 `mandate:` in factory.yaml is when the conductor starts the person's daily
 mandate run: a time of day and an IANA zone, such as
 `mandate: 07:00 America/Los_Angeles` (a time alone is UTC), or `off`, the
-default and what the template ships, so nobody gets one unasked. Once the
+default and what the template ships, so nobody gets one unasked. A value
+that doesn't parse turns the mandate off and shows as the tick's error (the
+watcher says it once); everything else goes on. Once the
 time has passed on a day in that zone, the next pass, a tick's or the
 watcher's, starts `recipes/mandate` as run `mandate-<yyyymmdd>`, with the
 person's repo (from its checkout's origin) as the run's repo and
@@ -141,9 +143,11 @@ The recipe (`template/recipes/mandate/`) is three steps:
   then to the person), when the run opened more than one PR (from its
   branch, or naming the run), when its PR isn't a draft or was merged, or
   when the diff changes anything but prompts (`.md`) and recipes'
-  `recipe.yaml`, or in those touches `recipes/mandate/`, an `access` or
-  `run:` line of a recipe.yaml (its grants, and the script steps that gate
-  it), a `check*` file, a grant, or anything that looks like a secret.
+  `recipe.yaml`, or in those touches `recipes/mandate/`, an `access`,
+  `run:`, `next:`, `on:`, `start:` or `escalate:` line of a recipe.yaml (its
+  grants, the script steps that gate it, and the routes into them), a
+  `check*` file, a grant, or anything that looks like a secret. A PR the
+  agent closed without merging doesn't count, so it can take one back.
   factory.yaml, scripts and `.github/` are the person's. A run with no PR
   passes.
   The gate knows a run's PRs by branch, run id and the reported `pr`; a PR

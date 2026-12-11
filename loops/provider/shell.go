@@ -32,7 +32,6 @@ func (s Shell) Start(_ context.Context, in Handoff) (Handle, error) {
 	ws := in.Workspace
 	env := []string{"LOOP_RUN=" + in.Run, "LOOP_REPO=" + ws.Repo, "LOOP_BRANCH=" + ws.Branch,
 		"LOOP_BASE=" + ws.Base, "LOOP_HEAD=" + ws.Head}
-	env = append(env, s.Env...)
 	if in.Previous != nil {
 		env = append(env, fieldEnv(in.Previous.Fields)...)
 	}

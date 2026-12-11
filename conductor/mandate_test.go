@@ -54,8 +54,28 @@ func TestMandateSetting(t *testing.T) {
 	}
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "factory.yaml"), []byte("app: factory-exp\nmandate: daily\n"), 0o644)
-	if _, err := LoadConfig(dir); err == nil {
-		t.Error("mandate: daily loaded")
+	// A bad setting turns the mandate off and says why, and the rest of
+	// the config still loads, so the tick goes on.
+	if cfg, err := LoadConfig(dir); err != nil || cfg.MandateErr == nil || cfg.MandateAt.On || cfg.App != "factory-exp" {
+		t.Errorf("mandate: daily: %+v, %v", cfg, err)
+	}
+}
+
+func TestMandateBadSetting(t *testing.T) {
+	repo := mandateRepo(t, true)
+	app, _ := testApp(t, nil)
+	now, _ := time.Parse(time.RFC3339, "2026-12-11T20:00:00Z")
+	c, out := mandateConductor(t, repo, app, &now)
+	os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\nmandate: daily\n"), 0o644)
+	if err := c.pass(context.Background(), true); err == nil || !strings.Contains(err.Error(), "mandate is \"daily\"") {
+		t.Fatalf("first pass: %v\n%s", err, out)
+	}
+	// The watcher says it once, and runs nothing.
+	if err := c.pass(context.Background(), true); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if n := starts(t, app, "mandate-20261211"); n != 0 {
+		t.Fatalf("started with a bad setting\n%s", out)
 	}
 }
 
@@ -340,6 +360,21 @@ func TestGateOnePR(t *testing.T) {
 	}
 }
 
+// A PR the agent closed, as the gate asks when there are two, or to start
+// over, no longer counts.
+func TestGateIgnoresClosedPRs(t *testing.T) {
+	closed := fixPR()
+	closed.Number, closed.URL, closed.State = 11, "https://github.com/column/factory-exp-cyu/pull/11", "CLOSED"
+	out, err := gate(t, Gate{Exec: fakeGH([]ghPR{closed, fixPR()}, nil, fixDiff), PR: fixURL})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err = gate(t, Gate{Exec: fakeGH([]ghPR{closed}, nil, fixDiff)})
+	if err != nil || !strings.Contains(out, "no PR") {
+		t.Fatalf("only a closed one: %v\n%s", err, out)
+	}
+}
+
 func TestGateDraft(t *testing.T) {
 	ready := fixPR()
 	ready.IsDraft = false
@@ -360,22 +395,23 @@ func TestGateForbiddenPaths(t *testing.T) {
 		return "diff --git a/" + path + " b/" + path + "\nindex 1..2 100644\n--- a/" + path + "\n+++ b/" + path + "\n@@ -1 +1,2 @@\n" + body + "\n"
 	}
 	for name, diff := range map[string]string{
-		"the mandate":        file("recipes/mandate/mandate.md", "+Ask less."),
-		"its recipe":         file("recipes/mandate/recipe.yaml", "+max_turns: 50"),
-		"a gate script":      file("recipes/build-review/checks.sh", "+exit 0"),
-		"a new script":       file("recipes/build-review/push.sh", "+exit 0"),
-		"factory.yaml":       file("factory.yaml", "+closed_pr_weight: 1"),
-		"an access line":     file("recipes/build-review/recipe.yaml", "-  reviewer: {prompt: reviewer.md, provider: jpow}\n+  reviewer: {prompt: reviewer.md, provider: jpow, access: write}"),
-		"CI":                 file(".github/workflows/ci.yml", "+on: push"),
-		"a secret file":      file("recipes/build-review/.env", "+X=1"),
-		"a token":            file("agents/lead.md", "+use ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
-		"a private key":      file("agents/lead.md", "+-----BEGIN OPENSSH PRIVATE KEY-----"),
-		"a password":         file("agents/lead.md", `+password: "hunter2hunter2hunter2"`),
-		"a quoted access":    file("recipes/build-review/recipe.yaml", `+  reviewer: {"prompt": reviewer.md, "access": write}`),
-		"a gate replaced":    file("recipes/build-review/recipe.yaml", "-  checks: {run: 'sh recipe/checks.sh', next: review}\n+  checks: {run: 'true', next: review}"),
-		"a python gate":      file("recipes/build-review/gate.py", "+print('ok')"),
-		"engine code":        file("conductor/mandate.go", "+package conductor"),
-		"a rename into gate": "diff --git a/recipes/x/notes.md b/recipes/x/checks.sh\nsimilarity index 100%\nrename from recipes/x/notes.md\nrename to recipes/x/checks.sh\n",
+		"the mandate":          file("recipes/mandate/mandate.md", "+Ask less."),
+		"its recipe":           file("recipes/mandate/recipe.yaml", "+max_turns: 50"),
+		"a gate script":        file("recipes/build-review/checks.sh", "+exit 0"),
+		"a new script":         file("recipes/build-review/push.sh", "+exit 0"),
+		"factory.yaml":         file("factory.yaml", "+closed_pr_weight: 1"),
+		"an access line":       file("recipes/build-review/recipe.yaml", "-  reviewer: {prompt: reviewer.md, provider: jpow}\n+  reviewer: {prompt: reviewer.md, provider: jpow, access: write}"),
+		"CI":                   file(".github/workflows/ci.yml", "+on: push"),
+		"a secret file":        file("recipes/build-review/.env", "+X=1"),
+		"a token":              file("agents/lead.md", "+use ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+		"a private key":        file("agents/lead.md", "+-----BEGIN OPENSSH PRIVATE KEY-----"),
+		"a password":           file("agents/lead.md", `+password: "hunter2hunter2hunter2"`),
+		"a quoted access":      file("recipes/build-review/recipe.yaml", `+  reviewer: {"prompt": reviewer.md, "access": write}`),
+		"a gate replaced":      file("recipes/build-review/recipe.yaml", "-  checks: {run: 'sh recipe/checks.sh', next: review}\n+  checks: {run: 'true', next: review}"),
+		"a gate routed around": file("recipes/build-review/recipe.yaml", "-  build: {actor: builder, next: checks}\n+  build: {actor: builder, next: review}"),
+		"a python gate":        file("recipes/build-review/gate.py", "+print('ok')"),
+		"engine code":          file("conductor/mandate.go", "+package conductor"),
+		"a rename into gate":   "diff --git a/recipes/x/notes.md b/recipes/x/checks.sh\nsimilarity index 100%\nrename from recipes/x/notes.md\nrename to recipes/x/checks.sh\n",
 	} {
 		pr := fixPR()
 		out, err := gate(t, Gate{Exec: fakeGH([]ghPR{pr}, nil, fixDiff+diff), PR: fixURL})

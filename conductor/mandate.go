@@ -98,6 +98,15 @@ func (c *Conductor) startMandate(ctx context.Context, recipes map[string]*recipe
 	if cfg, err := LoadConfig(c.Repo); err == nil {
 		c.Config = cfg
 	}
+	if err := c.Config.MandateErr; err != nil {
+		// Reported once per process: each tick, and a watcher when it changes.
+		if err.Error() == c.mandateBad {
+			return nil
+		}
+		c.mandateBad = err.Error()
+		return fmt.Errorf("%w; the mandate is off until it's fixed", err)
+	}
+	c.mandateBad = ""
 	day, due := c.Config.MandateAt.Due(c.now())
 	if !due || c.mandateDay == day {
 		return nil
@@ -464,6 +473,9 @@ func (g Gate) Check(ctx context.Context, out io.Writer) error {
 		}
 		mine = append(mine, pr)
 	}
+	// A PR the agent closed without merging is one it took back, as the
+	// gate asks when there are two.
+	mine = slices.DeleteFunc(mine, func(pr ghPR) bool { return pr.State == "CLOSED" })
 	switch len(mine) {
 	case 0:
 		fmt.Fprintf(out, "no PR from %s: nothing to check\n", g.Run)
@@ -521,6 +533,7 @@ var (
 	diffGit     = regexp.MustCompile(`^diff --git a/(.+) b/(.+)$`)
 	accessLine  = regexp.MustCompile(`(?i)\baccess\b`)
 	runLine     = regexp.MustCompile(`(^|[\s{,"'])run["']?\s*:`)
+	routeLine   = regexp.MustCompile(`(^|[\s{,"'])(next|on|start|escalate)["']?\s*:`)
 	secretPath  = regexp.MustCompile(`(?i)(^|/)(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx|jks|keystore)|[^/]*(secret|credential|password)[^/]*)$`)
 	secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-(ant-)?[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|(?i)\b(password|passwd|secret|token|api_?key|private_?key)\b["']?\s*[:=]\s*["']?[A-Za-z0-9_\-+/=.]{12,}`)
 	recipeFile  = regexp.MustCompile(`^recipes/[^/]+/recipe\.yaml$`)
@@ -529,8 +542,9 @@ var (
 // CheckMandateDiff lists what in a PR's diff the mandate may not change. It
 // may change prompts (markdown files) and recipes' recipe.yaml, except for
 // the mandate's own (recipes/mandate/), any access or run: line (grants, and
-// the script steps that gate a recipe), check* files, and anything that looks
-// like a secret. Everything else, such as factory.yaml, scripts and .github/,
+// the script steps that gate a recipe), any next:, on:, start: or escalate:
+// line (which could route around a gate), check* files, and anything that
+// looks like a secret. Everything else, such as factory.yaml, scripts and .github/,
 // is the person's to change.
 func CheckMandateDiff(diff string) []string {
 	var bad []string
@@ -569,6 +583,9 @@ func CheckMandateDiff(diff string) []string {
 			}
 			if runLine.MatchString(line[1:]) {
 				add(fmt.Sprintf("%s: changes a run: line; the script steps are the recipe's gates", file))
+			}
+			if routeLine.MatchString(line[1:]) {
+				add(fmt.Sprintf("%s: changes a next:, on:, start: or escalate: line, which could route around a gate", file))
 			}
 		}
 		if line[0] == '+' && secretValue.MatchString(line[1:]) {

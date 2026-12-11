@@ -42,6 +42,9 @@ type Config struct {
 	// off (the default). MandateAt is it parsed.
 	Mandate   string      `yaml:"mandate"`
 	MandateAt MandateTime `yaml:"-"`
+	// MandateErr says why Mandate didn't parse. The mandate is then off,
+	// and everything else goes on.
+	MandateErr error `yaml:"-"`
 }
 
 // closedPRWeight is how many interventions a closed PR counts as: 3 unless
@@ -84,8 +87,8 @@ func LoadConfig(repo string) (Config, error) {
 	default:
 		return c, fmt.Errorf("factory.yaml: app_deploy is %q; want conductor or off", c.AppDeploy)
 	}
-	c.MandateAt, err = ParseMandateTime(c.Mandate)
-	return c, err
+	c.MandateAt, c.MandateErr = ParseMandateTime(c.Mandate)
+	return c, nil
 }
 
 // Conductor advances one person's runs.
@@ -120,6 +123,7 @@ type Conductor struct {
 
 	mandateDay     string // the day whose mandate this process saw started
 	mandateMissing string // the day it said the repo has no mandate recipe
+	mandateBad     string // the bad mandate setting it last reported
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
