@@ -96,8 +96,9 @@ export interface Repo {
   addProject(owner: string, name: string, brief: string, repo: string | null): Promise<number | false>;
   // agents returns the owner's agents that are not archived, oldest first.
   agents(owner: string): Promise<Agent[]>;
-  // addAgent returns the new agent's id.
-  addAgent(owner: string, role: string, projectId: number | null): Promise<number>;
+  // addAgent records an agent and the create_agent request that starts its
+  // session, together, and returns the agent's id.
+  addAgent(owner: string, role: string, projectId: number | null, message: string): Promise<number>;
   // setAgentSession records an agent's session once: it returns false when
   // the owner has no such agent, or it already has another session.
   setAgentSession(owner: string, id: number, session: string): Promise<boolean>;
@@ -284,7 +285,7 @@ export function projectInput(
   repo = repo.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
   if (!projectName.test(name)) return 'a project name is 1 to 64 letters, digits, spaces or . & + - _';
   if (brief.length > 1000) return 'a brief is at most 1000 characters';
-  if (repo && !repoPattern.test(repo)) return 'a repo is owner/name, such as column/factory-exp-cyu';
+  if (repo && (!repoPattern.test(repo) || repo.length > 200)) return 'a repo is owner/name, such as column/factory-exp-cyu';
   return { name, brief, repo: repo || null };
 }
 
@@ -335,9 +336,11 @@ export async function postAgentSession(repo: Repo, owner: string, id: string, bo
   return exists ? { status: 409, body: { error: 'the agent has another session' } } : { status: 404, body: { error: 'no such agent' } };
 }
 
-// leadOf is a project's lead: its newest agent with the lead role.
+// leadOf is a project's lead: its newest agent with the lead role that has
+// a session, or else the newest one still starting.
 export function leadOf(agents: Agent[], project: number): Agent | undefined {
-  return agents.filter((a) => a.role === LEAD && a.project_id === project).at(-1);
+  const leads = agents.filter((a) => a.role === LEAD && a.project_id === project);
+  return leads.filter((a) => a.session_id).at(-1) ?? leads.at(-1);
 }
 
 // GET /api/events?run=: one run's events, in seq order.

@@ -106,8 +106,9 @@ function memRepo(): Repo {
     async agents(owner) {
       return agents.filter((a) => a.owner === owner).map(strip);
     },
-    async addAgent(owner, role, projectId) {
+    async addAgent(owner, role, projectId, message) {
       agents.push({ owner, id: agents.length + 1, role, project_id: projectId, session_id: null, created_at: new Date() });
+      await this.addRequest(owner, 'create_agent', null, { agent_id: agents.length, message });
       return agents.length;
     },
     async setAgentSession(owner, id, session) {
@@ -434,7 +435,7 @@ test('layout: columns from the start, escalation below, dashed edges to it', () 
 test('a project needs a name that can be an effort label, and maybe a repo', async () => {
   assert.deepEqual(projectInput('  Payments v2 ', ' Move ACH to the new ledger '), { name: 'Payments v2', brief: 'Move ACH to the new ledger', repo: null });
   assert.equal((projectInput('x', '', 'https://github.com/column/factory-exp-cyu/') as { repo: string }).repo, 'column/factory-exp-cyu');
-  for (const [name, brief, repo] of [['', ''], ['a/b', ''], ['x'.repeat(65), ''], ['ok', 'x'.repeat(1001)], ['ok', '', 'not a repo']]) {
+  for (const [name, brief, repo] of [['', ''], ['a/b', ''], ['x'.repeat(65), ''], ['ok', 'x'.repeat(1001)], ['ok', '', 'not a repo'], ['ok', '', 'o/' + 'x'.repeat(200)]]) {
     assert.equal(typeof projectInput(name, brief, repo), 'string', name);
   }
   const repo = memRepo();
@@ -454,13 +455,19 @@ test('agents: a role from the repo, maybe a project, and one session each', asyn
   assert.match(agentInput('lead', roles, '', projects, '') as string, /pick one/);
   assert.match(agentInput('builder', roles, '9', projects, '') as string, /no such project/);
 
-  const first = await repo.addAgent('ann', 'lead', 1);
-  const second = await repo.addAgent('ann', 'lead', 1);
-  await repo.addAgent('ann', 'builder', null);
+  const first = await repo.addAgent('ann', 'lead', 1, 'hi');
+  const second = await repo.addAgent('ann', 'lead', 1, '');
+  await repo.addAgent('ann', 'builder', null, '');
+  assert.deepEqual((await repo.pendingRequests('ann')).map((q) => [q.kind, q.data]), [
+    ['create_agent', { agent_id: first, message: 'hi' }],
+    ['create_agent', { agent_id: second, message: '' }],
+    ['create_agent', { agent_id: 3, message: '' }],
+  ]);
   assert.equal(leadOf(await repo.agents('ann'), 1)?.id, second, 'the newest lead leads');
   assert.equal(leadOf(await repo.agents('ann'), 2), undefined);
 
   assert.equal((await postAgentSession(repo, 'ann', String(first), { session_id: 'api-1' })).status, 200);
+  assert.equal(leadOf(await repo.agents('ann'), 1)?.id, first, 'a lead with a session beats a newer one still starting');
   assert.equal((await postAgentSession(repo, 'ann', String(first), { session_id: 'api-1' })).status, 200, 'the same session again');
   assert.equal((await postAgentSession(repo, 'ann', String(first), { session_id: 'api-2' })).status, 409);
   assert.equal((await postAgentSession(repo, 'bob', String(first), { session_id: 'api-2' })).status, 404);

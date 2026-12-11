@@ -157,9 +157,12 @@ export const dbRepo: Repo = {
       .orderBy(asc(agents.id));
   },
 
-  async addAgent(owner, role, projectId) {
-    const [res] = await getAppDb().insert(agents).values({ owner, role, projectId });
-    return res.insertId;
+  addAgent(owner, role, projectId, message) {
+    return getAppDb().transaction(async (tx) => {
+      const [res] = await tx.insert(agents).values({ owner, role, projectId });
+      await tx.insert(requests).values({ owner, runId: null, kind: 'create_agent', data: { agent_id: res.insertId, message } });
+      return res.insertId;
+    });
   },
 
   async setAgentSession(owner, id, session) {
