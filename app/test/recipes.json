@@ -87,6 +87,56 @@
       ]
     },
     {
+      "name": "mandate",
+      "description": "The daily mandate, which the conductor starts on its own once a day when factory.yaml's mandate setting names a time: read the last day's interventions and propose at most one change to this repo, as a draft PR with the evidence, or none. Not for tasks.",
+      "start": "brief",
+      "escalate": "you",
+      "states": [
+        {
+          "name": "brief",
+          "kind": "script",
+          "on": {
+            "ok": "propose"
+          }
+        },
+        {
+          "name": "cancelled",
+          "kind": "final",
+          "final": "cancelled"
+        },
+        {
+          "name": "done",
+          "kind": "final",
+          "final": "succeeded"
+        },
+        {
+          "name": "gate",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "fail": "propose",
+            "ok": "done"
+          }
+        },
+        {
+          "name": "propose",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "done": "gate"
+          }
+        },
+        {
+          "name": "you",
+          "kind": "human",
+          "on": {
+            "drop": "cancelled",
+            "retry": "propose"
+          }
+        }
+      ]
+    },
+    {
       "name": "vibe-build",
       "description": "Quick, low-stakes change in one builder turn: a draft PR with no CI wait, and a quick review only when the diff is larger. Much faster than build-review. For small fixes, UI tweaks, copy and docs. Use build-review for anything risky: data, money, migrations, auth, the conductor, or a change you'd want CI and a full review on.",
       "start": "build",

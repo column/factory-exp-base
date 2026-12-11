@@ -12,7 +12,13 @@ import (
 // Shell runs a state's run: command in the run's worktree. Exit 0 is ok, 1 is
 // fail, and 2 or more is error. On exit 0 a last line of "outcome: <word>"
 // names another outcome.
-type Shell struct{ Local }
+type Shell struct {
+	Local
+	// Env is added to every turn's environment, such as what the runner
+	// tells its recipes' scripts about itself. It comes last, so an agent's
+	// outcome field never replaces one of its variables.
+	Env []string
+}
 
 func (s Shell) Start(_ context.Context, in Handoff) (Handle, error) {
 	wt, err := s.Worktree(in.Workspace)
@@ -29,6 +35,7 @@ func (s Shell) Start(_ context.Context, in Handoff) (Handle, error) {
 	if in.Previous != nil {
 		env = append(env, fieldEnv(in.Previous.Fields)...)
 	}
+	env = append(env, s.Env...)
 	pid, err := spawn(dir, wt, env, os.DevNull, "output.log", true, "/bin/sh", "-c", in.Command)
 	if err != nil {
 		return Handle{}, err
@@ -80,7 +87,7 @@ var fieldName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 // ponytail: a denylist, so a variable some other tool honours still gets
 // through. Have recipes name the fields their scripts take once agents that
 // can't be trusted with a shell emit fields.
-var unsafeEnv = regexp.MustCompile(`^(LOOP_|GIT_|GH_|GITHUB_|SSH_|LD_|DYLD_|BASH|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|CDPATH$|HOME$|PATH$|TMPDIR$|PAGER$|EDITOR$|VISUAL$|NODE_|NPM_|PYTHON|PERL|RUBY|JAVA|_JAVA|GO[A-Z0-9]*$|CARGO|RUST|CURL_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$)`)
+var unsafeEnv = regexp.MustCompile(`^(LOOP_|FACTORY_|GIT_|GH_|GITHUB_|SSH_|LD_|DYLD_|BASH|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|CDPATH$|HOME$|PATH$|TMPDIR$|PAGER$|EDITOR$|VISUAL$|NODE_|NPM_|PYTHON|PERL|RUBY|JAVA|_JAVA|GO[A-Z0-9]*$|CARGO|RUST|CURL_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$)`)
 
 // fieldEnv turns an agent's extra outcome fields into environment variables,
 // uppercased: "pr" becomes PR. A field never replaces a variable the runner

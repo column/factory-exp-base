@@ -18,6 +18,16 @@ Recipes:
 
 - `heartbeat`: a shell turn, then a wait in the inbox. It proves the conductor.
 - `build-review`: a JPow builder and reviewer, gated by the PR's required checks.
+- `mandate`: the daily mandate. With `mandate:` in factory.yaml set to a time
+  of day and a zone (it ships `off`), the conductor starts it once a day: a
+  script lists the last day's interventions and the score (weighted
+  interventions per merged PR), one agent proposes at most one change to this
+  repo as a draft PR with the evidence, or none, and `gate.sh` sends it back
+  if it opened more than one PR, a PR that isn't a draft, or one that changes
+  anything but prompts and recipe.yaml files, or touches `recipes/mandate/`,
+  an `access`, `run:` or routing (`next:`, `on:`, `start:`, `escalate:`)
+  line, a check, or a secret. Its scripts call the conductor that runs them
+  (`$FACTORY_CONDUCTOR mandate brief|gate`), so the rules live in the engine.
 
 Agent roles:
 

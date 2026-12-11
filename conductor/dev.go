@@ -56,6 +56,11 @@ type devState struct {
 	Asks       []Ask                      `json:"asks,omitempty"`
 	Retired    []string                   `json:"retired,omitempty"` // the names of retired projects
 	Notes      []Note                     `json:"notes,omitempty"`
+	// Interventions and merges seeded without their runs' events, which
+	// GET /api/interventions lists beside the ones it derives. Tests add
+	// them with AddIntervention and AddMerged.
+	Interventions []Intervention `json:"interventions,omitempty"`
+	Merged        []time.Time    `json:"merged,omitempty"`
 }
 
 var (
@@ -262,6 +267,7 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			}
 		}
 		list, merged := deriveInterventions(st.Events, since, now)
+		list, merged = withSeeded(st, list, merged, since, now)
 		out = map[string]any{"since": since.UTC().Format(time.RFC3339Nano), "interventions": list, "merged_prs": merged}
 	default:
 		return nil, &StatusError{Status: 404, Body: "no route " + route}
@@ -318,9 +324,28 @@ func (d *DevApp) AddAgent(a Agent, message string) (Agent, Request, error) {
 	return a, r, err
 }
 
+// AddIntervention records an intervention dev mode can't derive from
+// events, such as a hand fix or a closed PR.
+func (d *DevApp) AddIntervention(iv Intervention) error {
+	return d.update(func(st *devState) { st.Interventions = append(st.Interventions, iv) })
+}
+
+// AddMerged records that a PR merged at a time.
+func (d *DevApp) AddMerged(at time.Time) error {
+	return d.update(func(st *devState) { st.Merged = append(st.Merged, at) })
+}
+
 // RetireProject retires a project by name, as DELETE /api/projects/:id
 // would once its tasks have finished.
 func (d *DevApp) RetireProject(name string) error {
+	return d.update(func(st *devState) {
+		if !slices.Contains(st.Retired, name) {
+			st.Retired = append(st.Retired, name)
+		}
+	})
+}
+
+func (d *DevApp) update(f func(*devState)) error {
 	unlock, err := d.lock()
 	if err != nil {
 		return err
@@ -330,9 +355,7 @@ func (d *DevApp) RetireProject(name string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(st.Retired, name) {
-		st.Retired = append(st.Retired, name)
-	}
+	f(&st)
 	return d.save(st)
 }
 
@@ -443,8 +466,9 @@ func deriveRuns(events []devEvent) []Run {
 	return runs
 }
 
-// Intervention is one entry of GET /api/interventions.
-type Intervention struct {
+// devIntervention is one entry of GET /api/interventions, as the app
+// writes it; Intervention (mandate.go) is how the conductor reads it.
+type devIntervention struct {
 	Kind    string  `json:"kind"` // answer, interrupt, hand_fix, closed_pr, failed or stalled
 	RunID   string  `json:"run_id"`
 	Project *string `json:"project"`
@@ -462,9 +486,9 @@ const (
 // deriveInterventions lists the interventions since `since` and counts the
 // PRs merged since, as GET /api/interventions does: see interventions in
 // app/lib/api.ts.
-func deriveInterventions(events []devEvent, since, now time.Time) ([]Intervention, int) {
+func deriveInterventions(events []devEvent, since, now time.Time) ([]devIntervention, int) {
 	type item struct {
-		Intervention
+		devIntervention
 		at time.Time
 	}
 	var items []item
@@ -488,7 +512,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 			if at.Before(since) || at.After(now) {
 				return
 			}
-			items = append(items, item{Intervention{kind, id, project, at.UTC().Format(time.RFC3339Nano), optional(pr), oneLine(detail)}, at})
+			items = append(items, item{devIntervention{kind, id, project, at.UTC().Format(time.RFC3339Nano), optional(pr), oneLine(detail)}, at})
 		}
 		for _, row := range rows {
 			var ev struct {
@@ -561,14 +585,33 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 		default:
 			continue
 		}
-		items = append(items, item{Intervention{"stalled", id, project, at.UTC().Format(time.RFC3339Nano), optional(run.PR), oneLine(detail)}, at})
+		items = append(items, item{devIntervention{"stalled", id, project, at.UTC().Format(time.RFC3339Nano), optional(run.PR), oneLine(detail)}, at})
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
-	out := make([]Intervention, len(items))
+	out := make([]devIntervention, len(items))
 	for i, it := range items {
-		out[i] = it.Intervention
+		out[i] = it.devIntervention
 	}
 	return out, merged
+}
+
+// withSeeded adds what AddIntervention and AddMerged seeded, within since
+// and now, to the derived interventions and merge count, sorted by time.
+func withSeeded(st devState, list []devIntervention, merged int, since, now time.Time) ([]devIntervention, int) {
+	in := func(at time.Time) bool { return !at.Before(since) && !at.After(now) }
+	for _, iv := range st.Interventions {
+		if in(iv.At) {
+			list = append(list, devIntervention{iv.Kind, iv.RunID, optional(iv.Project), iv.At.UTC().Format(time.RFC3339Nano), optional(iv.PR), oneLine(iv.Detail)})
+		}
+	}
+	for _, at := range st.Merged {
+		if in(at) {
+			merged++
+		}
+	}
+	at := func(iv devIntervention) time.Time { t, _ := time.Parse(time.RFC3339Nano, iv.At); return t }
+	sort.SliceStable(list, func(i, j int) bool { return at(list[i]).Before(at(list[j])) })
+	return list, merged
 }
 
 func optional(s string) *string {

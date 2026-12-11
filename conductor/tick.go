@@ -42,6 +42,31 @@ type Config struct {
 	// NotifyChief is whether each tick messages the chief of staff's
 	// session about what may need the person: "on" (the default) or "off".
 	NotifyChief string `yaml:"notify_chief"`
+	// Mandate is when the daily mandate run starts: HH:MM and a zone, or
+	// off (the default). MandateAt is it parsed.
+	Mandate   string      `yaml:"mandate"`
+	MandateAt MandateTime `yaml:"-"`
+	// MandateErr says why Mandate didn't parse. The mandate is then off,
+	// and everything else goes on.
+	MandateErr error `yaml:"-"`
+}
+
+// closedPRWeight is how many interventions a closed PR counts as: 3 unless
+// factory.yaml says.
+func (c Config) closedPRWeight() int {
+	if c.ClosedPRWeight > 0 {
+		return c.ClosedPRWeight
+	}
+	return 3
+}
+
+// revertWindow is how long the mandate gives a change to lower the count: a
+// week unless factory.yaml says.
+func (c Config) revertWindow() time.Duration {
+	if c.RevertWindow > 0 {
+		return c.RevertWindow
+	}
+	return 7 * 24 * time.Hour
 }
 
 // LoadConfig reads factory.yaml from a person's repo checkout.
@@ -66,6 +91,7 @@ func LoadConfig(repo string) (Config, error) {
 	default:
 		return c, fmt.Errorf("factory.yaml: app_deploy is %q; want conductor or off", c.AppDeploy)
 	}
+	c.MandateAt, c.MandateErr = ParseMandateTime(c.Mandate)
 	switch c.NotifyChief {
 	case "":
 		c.NotifyChief = "on"
@@ -103,6 +129,18 @@ type Conductor struct {
 	// NotifyChief has each tick message the chief of staff's session about
 	// what may need the person (see notify.go).
 	NotifyChief bool
+
+	// Config is the person's factory.yaml. Its mandate setting starts the
+	// daily mandate run.
+	Config Config
+	// ScriptEnv is added to the environment of every script turn.
+	ScriptEnv []string
+	// Now is the clock, for tests; nil is time.Now.
+	Now func() time.Time
+
+	mandateDay     string // the day whose mandate this process saw started
+	mandateMissing string // the day it said the repo has no mandate recipe
+	mandateBad     string // the bad mandate setting it last reported
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
@@ -267,6 +305,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 		if err := c.App.Applied(ctx, req.ID, failure); err != nil {
 			errs = append(errs, fmt.Errorf("request %d applied: %w", req.ID, err))
 		}
+	}
+	if err := c.startMandate(ctx, recipes); err != nil {
+		errs = append(errs, err)
 	}
 	runs, err := c.App.Runs(ctx)
 	if err != nil {
@@ -586,7 +627,7 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 		return nil, err
 	}
 	local := provider.Local{Home: c.State, RunDir: dir, Workdir: dir}
-	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local}}
+	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local, Env: c.ScriptEnv}}
 	if c.JPow != nil {
 		providers["jpow"] = c.JPow
 	}

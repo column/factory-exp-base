@@ -69,6 +69,9 @@ type Event struct {
 // appended: another runner is writing it.
 var ErrSeqTaken = errors.New("another runner already wrote that event")
 
+// ErrStarted means Begin found the run already started.
+var ErrStarted = errors.New("already started")
+
 // Store keeps one run's event log and turn artifacts. FileStore lets one
 // runner at a time open a run with an flock. A remote store can rely on a
 // unique (run, seq) instead: a second writer's append fails with ErrSeqTaken,

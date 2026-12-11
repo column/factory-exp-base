@@ -11,9 +11,10 @@ A tick:
 
 1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), each with its graph (states, their kind and max, transitions, and the escalate state), so the app can offer and draw them;
 2. applies the requests people made in the app (start, answer, stop), and marks each one applied, with an error if it can never apply;
-3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
-4. tells the chief of staff what may need the person (see below);
-5. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
+3. starts the day's [mandate](#the-daily-mandate) run, once its time has come;
+4. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
+5. tells the chief of staff what may need the person (see below);
+6. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
 6. exits.
 
 ## The watcher
@@ -139,6 +140,71 @@ is sent again.
 
 Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
 Dev mode has no JPow sessions, so it never sends.
+
+## The daily mandate
+
+`mandate:` in factory.yaml is when the conductor starts the person's daily
+mandate run: a time of day and an IANA zone, such as
+`mandate: 07:00 America/Los_Angeles` (a time alone is UTC), or `off`, the
+default and what the template ships, so nobody gets one unasked. A value
+that doesn't parse turns the mandate off and shows as the tick's error (the
+watcher says it once); everything else goes on. Once the
+time has passed on a day in that zone, the next pass, a tick's or the
+watcher's, starts `recipes/mandate` as run `mandate-<yyyymmdd>`, with the
+person's repo (from its checkout's origin) as the run's repo and
+`factory/mandate-<yyyymmdd>` as its branch. A day the conductor missed
+entirely isn't made up. A repo without `recipes/mandate` gets no run, and the
+pass says so once a day.
+
+The run id is the day, so a day never gets two: a pass that finds the run's
+events in the app starts nothing, a restarted conductor or a new box reads
+the same events, and passes racing to start it (a tick and the watcher, or
+two boxes) all append its first event, where the app's unique
+`(owner, run, seq)` lets one through. The losers start nothing and report
+nothing.
+
+Mandate runs belong to no project. When one waits, the person answers, not
+a lead: a lead answering for the mandate would be the factory grading its
+own change, and a lead's answer doesn't count as an intervention. The run's
+own answers, failures and stalls don't count against it either (its brief
+leaves out run ids starting `mandate-`), except a PR of its own that a
+person closes, which counts as a closed PR.
+
+The recipe (`template/recipes/mandate/`) is three steps:
+
+- **brief** (`brief.sh`) reads `GET /api/interventions?since=` for the last
+  day and prints the score: weighted interventions per merged PR, a closed
+  PR weighing `closed_pr_weight`. It lists the interventions, and the
+  mandate's own PRs from the last `revert_window` with the score over equal
+  spans before and after each merged. It stays under the 40 lines a script's
+  output keeps in the next hand-off.
+- **propose**, one JPow agent with write access, whose prompt is the plan's
+  with `{person}` and `{revert_window}` filled in. It opens at most one draft
+  PR against the person's repo with the evidence, or changes nothing and
+  ends with no `pr`.
+- **gate** (`gate.sh`) fails, sending the agent back (at most three times,
+  then to the person), when the run opened more than one PR (from its
+  branch, or naming the run), when its PR isn't a draft or was merged, or
+  when the diff changes anything but prompts (`.md`) and recipes'
+  `recipe.yaml`, or in those touches `recipes/mandate/`, an `access`,
+  `run:`, `next:`, `on:`, `start:` or `escalate:` line of a recipe.yaml (its
+  grants, the script steps that gate it, and the routes into them), a
+  `check*` file, a grant, or anything that looks like a secret. A PR the
+  agent closed without merging doesn't count, so it can take one back.
+  factory.yaml, scripts and `.github/` are the person's. A run with no PR
+  passes.
+  The gate knows a run's PRs by branch, run id and the reported `pr`; a PR
+  the agent opened from another branch without naming the run gets past it,
+  and only the prompt forbids that.
+
+The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
+brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
+`FACTORY_REPO_DIR`, `FACTORY_STATE` and `FACTORY_DEV`, and an agent's
+outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent
+can't point the gate elsewhere. The rules live in the
+engine, which the mandate's PRs never reach. The gate reads the PRs with
+the conductor's `gh` (`jpow-column[bot]`), which needs read access to the
+person's repo.
 
 ## Agent turns
 
@@ -309,7 +375,10 @@ It passes when:
 ## Running a tick locally
 
 `-dev` keeps the app in a file (`~/.factory-dev/app.json`) and reads recipes
-from `template/`, so the whole loop runs on a laptop with no app and no proxy:
+from `template/`, so the whole loop runs on a laptop with no app and no proxy.
+Its `GET /api/interventions` stands in for the app's: answers, stops, failed
+and stalled runs from the events, and no hand fixes, closed PRs or merges,
+which need GitHub:
 
 ```sh
 go build -o /tmp/conductor ./conductor/cmd/conductor

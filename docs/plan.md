@@ -152,8 +152,8 @@ The prototype comes in three milestones, each usable on its own. Step 1 goes fir
 **Milestone 3: the loop.**
 
 6. Run `build-review` on a real task. Then stop the conductor's box mid-run and confirm the next tick repeats nothing.
-7. Add the Slack message for a waiting run, and record interventions.
-8. Add the daily mandate run, which opens a draft PR against the factory repo.
+7. Add the Slack message for a waiting run, and record interventions. *Partly done:* JPow turns record a person's messages and aborts as interventions, and `GET /api/interventions` comes in its own PR. *Left:* the Slack message for a waiting run.
+8. Add the daily mandate run, which opens a draft PR against the factory repo. *Done:* `mandate:` in factory.yaml starts `recipes/mandate` once a day; see [the conductor](conductor.md#the-daily-mandate). It reads `GET /api/interventions`, so it needs that endpoint live in the app.
 9. Use the factory on real work and read the intervention count.
 
 ## After v1
