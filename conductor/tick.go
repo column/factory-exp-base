@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -94,6 +95,11 @@ type Conductor struct {
 
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
+
+	starts    sync.WaitGroup // turn starts running in the background
+	startsMu  sync.Mutex
+	started   []string // what finished background starts printed, for the next pass to show
+	startErrs []error  // starts that recorded neither a handle nor a failure, for the next pass to report
 }
 
 // tickWait is how long a tick waits for the watcher's pass to end.
@@ -116,6 +122,9 @@ func (c *Conductor) Tick(ctx context.Context) error {
 		err = errors.Join(err, c.checkPRs(ctx))
 	}
 	unlock()
+	// The process ends with the tick: a start it began must record its
+	// turn first, or the next pass would call the turn lost.
+	err = errors.Join(err, c.settle())
 	// What keeps the factory from updating itself goes first: the app keeps
 	// the first 1024 characters of a heartbeat's error.
 	err = errors.Join(c.updates(ctx), err)
@@ -146,6 +155,12 @@ func (c *Conductor) Watch(ctx context.Context, every time.Duration, changed func
 		return err
 	}
 	defer release()
+	// Before watch.pid is released, so a start never outlives its watcher.
+	defer func() {
+		if err := c.settle(); err != nil {
+			fmt.Fprintf(c.Out, "%s %v\n", stamp(), err)
+		}
+	}()
 	c.quiet = true
 	fmt.Fprintf(c.Out, "%s watching every %s\n", stamp(), every)
 	var beat time.Time
@@ -183,7 +198,12 @@ func (c *Conductor) Watch(ctx context.Context, every time.Duration, changed func
 // they changed, and only when all of them load, so a checkout caught
 // mid-update doesn't drop one.
 func (c *Conductor) pass(ctx context.Context, post bool) error {
-	recipes, infos, errs := c.recipes()
+	var errs []error
+	if err := c.flushStarts(); err != nil {
+		errs = append(errs, err)
+	}
+	recipes, infos, rerrs := c.recipes()
+	errs = append(errs, rerrs...)
 	roles := c.roles()
 	body, err := json.Marshal([]any{infos, roles})
 	if err != nil {
@@ -207,6 +227,10 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 			err = c.createAgent(ctx, req)
 		} else {
 			err = c.apply(ctx, req, recipes)
+		}
+		if errors.Is(err, errStarting) {
+			held[req.RunID] = true // a later pass applies it
+			continue
 		}
 		if appError(err) {
 			errs = append(errs, fmt.Errorf("request %d: %w", req.ID, err))
@@ -234,7 +258,7 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 		if err == nil {
 			_, err = c.drive(ctx, r, r.Drive)
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errStarting) {
 			errs = append(errs, fmt.Errorf("run %s: %w", run.ID, err))
 		}
 	}
@@ -344,9 +368,47 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 
 // drive runs one step of a run under the pass's drive budget. Running out
 // of budget is not an error: the turn goes on and the next pass reattaches.
+//
+// An agent turn's start goes to the background, since creating a session
+// and sending it the hand-off can take minutes while its box boots: the
+// drive returns once the turn is logged, and the rest of the pass goes on.
+// The run's drive.lock stays held until the start has recorded the turn's
+// handle or its failure, and until then every drive of the run, by this
+// process or another on the box, returns errStarting. Script turns start
+// inline: their start is a fork.
 func (c *Conductor) drive(ctx context.Context, r *runner.Runner, f func(context.Context) (string, error)) (string, error) {
+	release, err := c.claim(r.ID)
+	if err != nil {
+		return "", err
+	}
+	detached := false
+	defer func() {
+		if !detached {
+			release()
+		}
+	}()
 	var events bytes.Buffer
 	r.Out = &events
+	r.Go = func(prov string, start func(io.Writer) error) bool {
+		if prov == "shell" {
+			return false
+		}
+		detached = true
+		c.starts.Add(1)
+		go func() {
+			defer c.starts.Done()
+			defer release()
+			var out bytes.Buffer
+			err := start(&out)
+			c.startsMu.Lock()
+			c.started = append(c.started, fmt.Sprintf("run %s: start returned\n%s", r.ID, out.Bytes()))
+			if err != nil {
+				c.startErrs = append(c.startErrs, fmt.Errorf("run %s: start: %w", r.ID, err))
+			}
+			c.startsMu.Unlock()
+		}()
+		return true
+	}
 	dctx, cancel := context.WithTimeout(ctx, c.Drive)
 	defer cancel()
 	result, err := f(dctx)
@@ -357,6 +419,46 @@ func (c *Conductor) drive(ctx context.Context, r *runner.Runner, f func(context.
 		fmt.Fprintf(c.Out, "run %s:\n%srun %s: %s\n", r.ID, events.Bytes(), r.ID, result)
 	}
 	return result, err
+}
+
+// errStarting is a drive of a run whose turn is still starting.
+var errStarting = errors.New("its turn is still starting")
+
+// claim takes the run's drive.lock. The kernel drops it when its holder
+// dies, so a start cut short by a crash never holds the run: the next pass
+// finds the turn without a handle, calls it lost, and runs it again.
+func (c *Conductor) claim(run string) (release func(), err error) {
+	f, err := os.OpenFile(filepath.Join(c.runDir(run), "drive.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errStarting
+		}
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// flushStarts prints what background starts printed since the last pass,
+// and returns the errors of those that recorded nothing.
+func (c *Conductor) flushStarts() error {
+	c.startsMu.Lock()
+	lines, errs := c.started, c.startErrs
+	c.started, c.startErrs = nil, nil
+	c.startsMu.Unlock()
+	for _, l := range lines {
+		fmt.Fprint(c.Out, l)
+	}
+	return errors.Join(errs...)
+}
+
+// settle waits for the background starts to record their turns.
+func (c *Conductor) settle() error {
+	c.starts.Wait()
+	return c.flushStarts()
 }
 
 // beat records a tick or a watcher pass in the app: how long it took, whether

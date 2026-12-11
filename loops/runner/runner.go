@@ -35,7 +35,19 @@ type Runner struct {
 	Effort    string                       // Begin records it in run_started
 	// RetryDelay is the backoff unit between attempts of a failed agent turn.
 	RetryDelay time.Duration
+	// Go, when set, may take a turn's start off the drive. It is called once
+	// the turn is logged, with the turn's provider; when it returns true it
+	// has taken start and runs it in the background, and the drive returns
+	// "starting". start keeps the run's log open until it has recorded the
+	// turn's handle or its failure, writes its progress lines to out, and
+	// returns an error only when it couldn't record either. The caller must
+	// keep other drives off the run until then: one that read the run
+	// meanwhile would call the turn lost.
+	Go func(provider string, start func(out io.Writer) error) bool
 }
+
+// errStarting ends a drive whose turn is starting in the background.
+var errStarting = errors.New("the turn is starting")
 
 // Begin records a new run and drives it.
 func (r *Runner) Begin(ctx context.Context, task string, ws provider.Workspace) (string, error) {
@@ -158,8 +170,12 @@ func (r *Runner) locked(ctx context.Context, first func(*drive) error) (string, 
 	if err != nil {
 		return "", err
 	}
-	defer log.Close()
-	d := &drive{Runner: r, log: log, events: events, s: newState()}
+	d := &drive{Runner: r, log: log, events: events, s: newState(), out: r.Out}
+	defer func() {
+		if !d.detached {
+			log.Close()
+		}
+	}()
 	for _, ev := range events {
 		d.s.apply(ev)
 	}
@@ -179,6 +195,9 @@ type drive struct {
 	log    Log
 	events []Event
 	s      *state
+	out    io.Writer // progress lines
+	// detached is set once a background start owns the drive and its log.
+	detached bool
 }
 
 func (d *drive) emit(ev *Event) error {
@@ -212,6 +231,9 @@ func (d *drive) run(ctx context.Context) (string, error) {
 			err = d.wait(ctx)
 		case phDone:
 			err = d.decide(ctx)
+		}
+		if errors.Is(err, errStarting) {
+			return "starting", nil
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -287,16 +309,33 @@ func (d *drive) start(ctx context.Context, st recipe.State) error {
 	// Once logged, the turn must start and get its handle logged even if
 	// the drive's deadline passes meanwhile.
 	sctx := context.WithoutCancel(ctx)
-	p := d.Providers[ev.Provider]
+	sess, ok := d.s.sessions[ev.Role]
+	resume := ok && role.Resume && sess.provider == ev.Provider
+	if d.Go != nil && d.Go(ev.Provider, func(out io.Writer) error {
+		defer d.log.Close()
+		d.out = out
+		return d.launch(sctx, turn, ev.Provider, resume, sess.id, in)
+	}) {
+		// The start now owns d: this drive must not touch the run again.
+		d.detached = true
+		return errStarting
+	}
+	return d.launch(sctx, turn, ev.Provider, resume, sess.id, in)
+}
+
+// launch starts a logged turn, resuming the role's session when it can, and
+// records the turn's handle, or its failure the way a finished turn is.
+func (d *drive) launch(ctx context.Context, turn int, prov string, resume bool, session string, in provider.Handoff) error {
+	p := d.Providers[prov]
 	var h provider.Handle
 	resumed := false
 	err := errors.New("not started")
-	if sess, ok := d.s.sessions[ev.Role]; ok && role.Resume && sess.provider == ev.Provider {
-		h, err = p.Resume(sctx, sess.id, in)
+	if resume {
+		h, err = p.Resume(ctx, session, in)
 		resumed = err == nil
 	}
 	if err != nil {
-		h, err = p.Start(sctx, in)
+		h, err = p.Start(ctx, in)
 	}
 	if err != nil {
 		return d.finish(provider.Result{Status: provider.Failed, Detail: "start: " + err.Error()})
@@ -305,7 +344,7 @@ func (d *drive) start(ctx context.Context, st recipe.State) error {
 		// A turn this runner can't record must not keep running: the next
 		// runner finds it without a handle, calls it lost, and starts it
 		// again. That includes losing the seq to another runner.
-		cctx, cancel := context.WithTimeout(sctx, cancelDeadline)
+		cctx, cancel := context.WithTimeout(ctx, cancelDeadline)
 		defer cancel()
 		p.Cancel(cctx, h)
 		return err
@@ -456,39 +495,39 @@ func (d *drive) saveTurnFile(turn int, name string, v any) error {
 }
 
 func (d *drive) report(ev *Event) {
-	if d.Out == nil {
+	if d.out == nil {
 		return
 	}
 	switch ev.Type {
 	case StateEntered:
-		fmt.Fprintf(d.Out, "-> %s%s\n", ev.State, suffix(ev.Reason))
+		fmt.Fprintf(d.out, "-> %s%s\n", ev.State, suffix(ev.Reason))
 	case TurnStarted:
 		who := ev.Provider
 		if ev.Role != "" {
 			who = ev.Role + " via " + ev.Provider
 		}
-		fmt.Fprintf(d.Out, "   turn %d: %s (%s)\n", ev.Turn, ev.State, who)
+		fmt.Fprintf(d.out, "   turn %d: %s (%s)\n", ev.Turn, ev.State, who)
 	case TurnFinished:
 		r := ev.Result
 		what := string(r.Status)
 		if r.Status == provider.Completed {
 			what = "outcome " + r.Outcome
 		}
-		fmt.Fprintf(d.Out, "   turn %d: %s%s\n", ev.Turn, what, suffix(firstLine(r.Note+r.Detail)))
+		fmt.Fprintf(d.out, "   turn %d: %s%s\n", ev.Turn, what, suffix(firstLine(r.Note+r.Detail)))
 	case LimitSpent:
-		fmt.Fprintf(d.Out, "   limit spent: %s %s\n", ev.State, ev.Reason)
+		fmt.Fprintf(d.out, "   limit spent: %s %s\n", ev.State, ev.Reason)
 	case Waiting:
 		st := d.Recipe.States[ev.State]
-		fmt.Fprintf(d.Out, "waiting on a person in %s%s\n  answer with: loop answer %s <%s> \"<note>\"\n",
+		fmt.Fprintf(d.out, "waiting on a person in %s%s\n  answer with: loop answer %s <%s> \"<note>\"\n",
 			ev.State, suffix(ev.Reason), d.ID, strings.Join(st.Outcomes(), "|"))
 	case Answered:
 		by := ""
 		if ev.By != "" {
 			by = " by " + ev.By
 		}
-		fmt.Fprintf(d.Out, "   answer%s: %s%s\n", by, ev.Outcome, suffix(ev.Note))
+		fmt.Fprintf(d.out, "   answer%s: %s%s\n", by, ev.Outcome, suffix(ev.Note))
 	case RunEnded:
-		fmt.Fprintf(d.Out, "run ended: %s%s\n", ev.End, suffix(ev.Reason))
+		fmt.Fprintf(d.out, "run ended: %s%s\n", ev.End, suffix(ev.Reason))
 	}
 }
 

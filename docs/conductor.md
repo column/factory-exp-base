@@ -31,6 +31,8 @@ life, so a box runs one. When the tick script builds a different conductor,
 the watcher finishes its pass and restarts into the new binary.
 
 A tick and the watcher take turns: each pass holds `factory/state/tick.lock`,
+and a run whose agent turn is still starting is skipped (see
+[Starts don't block a pass](#starts-dont-block-a-pass)),
 and a tick waits up to a minute for the watcher's pass to end. Without that,
 a pass that reads a run between another pass's `turn_started` and
 `turn_handle` would call the turn lost and start it again. The tick script
@@ -119,6 +121,30 @@ remoteagentapi /api/sessions/...`, which acts as the conductor's owner:
   session from its last turn. When that session has closed, or is busy
   because the person is talking to it, the runner starts a fresh one.
 - **Cancel** aborts the session's turn.
+
+### Starts don't block a pass
+
+Creating a session and sending it the hand-off can take minutes while the
+session's box boots, so an agent turn's start runs in the background. The
+runner logs `turn_started`, hands the provider call to a goroutine, and the
+drive returns `starting`; the rest of the pass (other runs' turns and
+hand-offs, requests, questions to leads) goes on at once. When the call
+returns, the goroutine records the turn the same way an inline start does:
+`turn_handle`, or a failed turn (`start: ...`) that the runner retries. Script
+turns still start inline: their start is a fork.
+
+Until then the goroutine holds the run's `runs/<run>/drive.lock`, and every
+pass on the box, the watcher's or a tick's, skips the run and leaves its
+requests (an answer or a stop) pending for a later pass. That keeps one start
+per turn: no pass reads the run between `turn_started` and `turn_handle` and
+calls the turn lost. Between boxes, the app's unique `(owner, run, seq)` still
+stops a second writer, and a start that loses its seq cancels the session.
+
+A tick waits for its own starts before it exits, and a watcher before it
+ends or restarts into a new binary, so a start never outlives its process
+with its turn unrecorded. If the process is killed anyway, the kernel drops
+the lock, and the next pass finds the turn without a handle, calls it lost
+and runs it again as a new turn, as it always has.
 
 The hand-off's first line, `factory-turn: <task>/<turn>/<nonce>`, marks it as
 the factory's. Any other message in the session since the factory's last turn

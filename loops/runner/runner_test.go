@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -708,5 +709,73 @@ func TestDiedWhileStopping(t *testing.T) {
 		Event{Type: TurnFinished, Turn: 1, Result: &provider.Result{Status: provider.Stopped, Detail: "stopped"}})
 	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.starts) != 0 {
 		t.Fatalf("result = %s, starts %d", got, len(f.starts))
+	}
+}
+
+// background hands every start to a goroutine, and returns a channel that
+// closes when the last one handed off has returned.
+func background(t *testing.T, r *Runner) (out *strings.Builder, returned func() <-chan struct{}) {
+	out = &strings.Builder{}
+	var done chan struct{}
+	r.Go = func(_ string, start func(io.Writer) error) bool {
+		done = make(chan struct{})
+		ch := done
+		go func() {
+			if err := start(out); err != nil {
+				t.Errorf("start: %v", err)
+			}
+			close(ch)
+		}()
+		return true
+	}
+	return out, func() <-chan struct{} { return done }
+}
+
+func TestBackgroundStart(t *testing.T) {
+	f := newFake(happy())
+	release := make(chan struct{})
+	f.onStart = func(provider.Handoff) { <-release }
+	r := newRunner(t, reference(t), f)
+	_, returned := background(t, r)
+	if got := begin(t, r); got != "starting" {
+		t.Fatalf("result = %s", got)
+	}
+	if n, h := len(events(t, r, TurnStarted)), len(events(t, r, TurnHandle)); n != 1 || h != 0 {
+		t.Fatalf("while starting: %d started, %d handles", n, h)
+	}
+	// The start holds the run's log until it has recorded the turn.
+	if _, err := r.Drive(context.Background()); err == nil || !strings.Contains(err.Error(), "owned by another runner") {
+		t.Fatalf("a drive while starting: %v", err)
+	}
+	close(release)
+	<-returned()
+	if h := events(t, r, TurnHandle); len(h) != 1 || h[0].Turn != 1 {
+		t.Fatalf("handles = %+v", h)
+	}
+	r.Go = nil
+	if got, err := r.Drive(context.Background()); err != nil || got != "succeeded" {
+		t.Fatalf("drive = %s, %v", got, err)
+	}
+	if n := len(f.startsIn("build")); n != 1 {
+		t.Fatalf("build started %d times", n)
+	}
+}
+
+func TestBackgroundStartFails(t *testing.T) {
+	plan := happy()
+	delete(plan, "build")
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	out, returned := background(t, r)
+	if got := begin(t, r); got != "starting" {
+		t.Fatalf("result = %s", got)
+	}
+	<-returned()
+	fin := events(t, r, TurnFinished)
+	if len(fin) != 1 || fin[0].Result.Status != provider.Failed || !strings.HasPrefix(fin[0].Result.Detail, "start: no plan for build") {
+		t.Fatalf("finished = %+v", fin)
+	}
+	if !strings.Contains(out.String(), "turn 1: failed (start: no plan for build)") {
+		t.Fatalf("out = %q", out.String())
 	}
 }
