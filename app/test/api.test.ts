@@ -21,8 +21,8 @@ import {
 } from '../lib/api';
 import heartbeat from './heartbeat-events.json';
 
-// memRepo is Repo the way the tables behave: (run_id, seq) is unique across
-// owners, and every read is one owner's.
+// memRepo is Repo the way the tables behave: (owner, run_id, seq) is unique,
+// and every read is one owner's.
 function memRepo(): Repo {
   const events: (EventRow & { owner: string })[] = [];
   const requests: (RequestRow & { owner: string })[] = [];
@@ -32,7 +32,7 @@ function memRepo(): Repo {
       return events.filter((e) => e.owner === owner && (!runId || e.run_id === runId)).map(strip);
     },
     async addEvent(owner, ev) {
-      if (events.some((e) => e.run_id === ev.run_id && e.seq === ev.seq)) return false;
+      if (events.some((e) => e.owner === owner && e.run_id === ev.run_id && e.seq === ev.seq)) return false;
       events.push({ owner, ...ev });
       return true;
     },
@@ -61,16 +61,19 @@ async function post(repo: Repo, owner: string, rows: EventRow[]) {
   for (const row of rows) assert.equal((await postEvent(repo, owner, row)).status, 200);
 }
 
-test('an event log is the owner’s, and a taken seq is a 409 for anyone', async () => {
+test('an event log is the owner’s, and a taken seq is a 409', async () => {
   const repo = memRepo();
   await post(repo, 'ann', heartbeat.slice(0, 3));
   assert.deepEqual((await postEvent(repo, 'ann', heartbeat[2])).body, { error: 'seq_taken' });
   assert.equal((await postEvent(repo, 'ann', heartbeat[2])).status, 409);
-  assert.equal((await postEvent(repo, 'bob', heartbeat[2])).status, 409);
 
   const mine = (await getEvents(repo, 'ann', url(`run=${run}`))).body as { events: EventRow[] };
   assert.deepEqual(mine.events.map((e) => e.seq), [1, 2, 3]);
   assert.deepEqual(await getEvents(repo, 'bob', url(`run=${run}`)), { status: 200, body: { events: [] } });
+
+  // Someone else writing the run's next seq doesn't block it.
+  assert.equal((await postEvent(repo, 'bob', heartbeat[3])).status, 200);
+  assert.equal((await postEvent(repo, 'ann', heartbeat[3])).status, 200);
   assert.equal((await getEvents(repo, 'ann', url('run=../x'))).status, 400);
 });
 

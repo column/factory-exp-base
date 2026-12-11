@@ -15,8 +15,9 @@ import {
 export const APP_DB_SCHEMA = 'factory_exp';
 
 // events is each run's event log, written only by the conductor through POST
-// /api/events. The unique (run_id, seq) is what keeps two conductors from
-// both driving a run: the second one's append fails.
+// /api/events. The unique (owner, run_id, seq) is what keeps two conductors
+// from both driving a run: the second one's append fails. It holds the owner
+// so nobody can block another person's run by writing its next seq first.
 export const events = mysqlTable(
   'events',
   {
@@ -28,7 +29,7 @@ export const events = mysqlTable(
     data: json('data').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('events_run_seq').on(t.runId, t.seq), index('events_owner').on(t.owner)],
+  (t) => [uniqueIndex('events_owner_run_seq').on(t.owner, t.runId, t.seq)],
 );
 
 // requests are what people ask for on the board and in the inbox. The

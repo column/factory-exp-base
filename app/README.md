@@ -47,8 +47,8 @@ this API in a file for the conductor's dev mode, so keep the two in step.
 Data lives in the `factory_exp` schema of internal_apps_db (`lib/app-schema.ts`,
 migrations in `drizzle/`):
 
-- `events`: each run's event log, unique on `(run_id, seq)`. That key is what
-  stops two conductors from driving one run.
+- `events`: each run's event log, unique on `(owner, run_id, seq)`. That key
+  is what stops two conductors from driving one run.
 - `requests`: starts, answers and stops, with when each was applied and the
   error when it couldn't be.
 
