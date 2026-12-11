@@ -89,9 +89,9 @@ export function takenNames(runs: Run[], pending: RequestRow[], effort: string): 
 
 const link = (params: Record<string, string>) => `${APP_URL}?${new URLSearchParams(params)}`;
 
-// taskLink opens a task in the tree; a task under no project goes by its
-// name alone.
-export const taskLink = (name: string, project: string) => link(project ? { task: name, project } : { task: name });
+// taskLink opens a task in the tree. A task under no project has an empty
+// project, so the link means it and not a project's task by that name.
+export const taskLink = (name: string, project: string) => link({ task: name, project });
 
 export const projectLink = (name: string) => link({ project: name });
 
@@ -99,8 +99,8 @@ export const projectLink = (name: string) => link({ project: name });
 export const agentLink = (id: number) => link({ agent: String(id) });
 
 // Want is what a link into the tree asks for, from the root's search
-// params: ?task=<name>&project=<name>, ?project=<name> or ?agent=<name or
-// id>.
+// params: ?task=<name>&project=<name> (empty for a task under no project),
+// ?task=<name>, ?project=<name> or ?agent=<name or id>.
 export type Want = { task?: string; project?: string; agent?: string };
 
 // Match is one of several nodes a link could mean, with the panel that
@@ -133,7 +133,7 @@ export function resolveLink(
     const effort = p?.name ?? project;
     const found = runs.filter((r) => same(r.name, task) && (effort === undefined || r.effort === effort));
     if (found.length === 1) return { open: openTask(found[0]) };
-    if (found.length === 0) return { missing: `No task named ${task}${project ? ` in ${project}` : ''}` };
+    if (found.length === 0) return { missing: `No task named ${task}${effort === undefined ? '' : ` in ${effort || 'Unfiled'}`}` };
     return {
       what: `${found.length} tasks are named ${task}`,
       matches: found.map((r) => ({ label: r.name, detail: `${r.effort || 'Unfiled'}: ${r.task}`, open: openTask(r) })),

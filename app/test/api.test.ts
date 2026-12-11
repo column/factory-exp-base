@@ -903,7 +903,7 @@ test('runs and the tree carry each task\'s name, description and link; runs from
 });
 
 test('links are absolute, and escape what they carry', () => {
-  assert.equal(taskLink('shots', ''), 'https://internalapps.column.com/factory-exp/?task=shots');
+  assert.equal(taskLink('shots', ''), 'https://internalapps.column.com/factory-exp/?task=shots&project=', 'unfiled');
   assert.equal(taskLink('shots', 'R&D + ops'), 'https://internalapps.column.com/factory-exp/?task=shots&project=R%26D+%2B+ops');
   assert.equal(projectLink('Pay'), 'https://internalapps.column.com/factory-exp/?project=Pay');
   assert.equal(agentLink(7), 'https://internalapps.column.com/factory-exp/?agent=7');
@@ -936,6 +936,8 @@ test('a link into the tree resolves to the panel a click would open, or the matc
   assert.deepEqual(both.matches.map((m) => [m.detail, m.open]), [['Pay: about shots', { turn: 'r1' }], ['Docs: about shots', { run: 'r2' }]]);
   assert.deepEqual(go({ task: 'nope', project: 'Pay' }), { missing: 'No task named nope in Pay' });
   assert.deepEqual(go({ task: 'retire', project: 'Pay' }), { missing: 'No task named retire in Pay' });
+  assert.deepEqual(go({ task: 'retire', project: '' }), { missing: 'No task named retire in Unfiled' }, 'an empty project is unfiled tasks');
+  assert.deepEqual(resolveLink({ task: 'shots', project: '' }, [...runs, run('r5', 'shots', '', 'succeeded')], projects, agents), { open: { run: 'r5' } });
 
   assert.deepEqual(go({ project: 'Docs' }), { open: { proj: '2' } });
   assert.deepEqual(go({ project: 'Nope' }), { missing: 'No project named Nope' });

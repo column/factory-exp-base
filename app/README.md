@@ -84,7 +84,8 @@ with `-2`, `-3` on when taken. Runs from before names get one the same way
 when read, in the order they started, so it stays put.
 
 **Links into the tree** (`resolveLink` in `lib/names.ts`). The root takes
-`?task=<name>&project=<project>`, `?task=<name>` (when one project has
+`?task=<name>&project=<project>` (an empty project for a task under
+no project), `?task=<name>` (when one project has
 that name; else it lists the matches), `?project=<name>` and
 `?agent=<name or id>`. Each redirects to the node's panel, which the tree
 unfolds to and selects: a task's agent's chat (`?turn=`) while one is on
