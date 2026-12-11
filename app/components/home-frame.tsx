@@ -2,19 +2,6 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 
-// Home's chrome around a session's conversation and composer: its toasts,
-// the platform navbar, its sidebar (and the header that stands in for it
-// on narrow screens), and the session's title bar.
-//
-// ponytail: ?embed=1 (column/column#40378) draws none of it. Drop this
-// once Home's live version has embed mode.
-const TRIM = `
-[data-sonner-toaster], #__column-nav-host, [data-slot="sidebar"], main > header, main div:has(> div > h1) {
-  display: none !important;
-}
-:root { --column-nav-height: 0px !important; }
-`;
-
 // DENSE packs Home's transcript for a side panel: smaller text, tighter
 // spacing and tool rows, and a column as wide as the frame instead of
 // 760px. Every rule is under .jpow-history-scroll, the transcript's scroll
@@ -87,15 +74,16 @@ export function useDensity(): Density {
   return useSyncExternalStore(subscribe, readDensity, () => 'compact');
 }
 
-// HomeFrame is a Home page in an iframe, styled for a side panel. Home is
-// same-origin, so each document the frame loads gets a style element: the
-// chrome trim, and the dense transcript unless the person picked
-// comfortable. Anything else is left as it is.
+// HomeFrame is a Home page in an iframe, styled for a side panel. Home's
+// embed mode (?embed=1) draws no chrome of its own, and the proxy adds no
+// navbar to a frame. Home is same-origin, so each document the frame loads
+// gets a style element with the dense transcript, emptied when the person
+// picks comfortable. Anything else is left as it is.
 export function HomeFrame({ src, title, className }: { src: string; title: string; className?: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const density = useDensity();
   const css = useRef('');
-  css.current = TRIM + (density === 'compact' ? DENSE : '');
+  css.current = density === 'compact' ? DENSE : '';
 
   useEffect(() => {
     const frame = ref.current;

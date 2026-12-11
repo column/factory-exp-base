@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 
+import { FileDropGuard } from '@/components/file-drop-guard';
 import { Nav } from '@/components/nav';
 import { Toaster } from '@/components/ui/sonner';
 
@@ -26,6 +27,7 @@ export default function RootLayout({
         <Nav />
         <main className="min-w-0 flex-1">{children}</main>
         <Toaster />
+        <FileDropGuard />
       </body>
     </html>
   );
