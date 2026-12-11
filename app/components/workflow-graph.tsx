@@ -39,7 +39,6 @@ export function WorkflowGraph({
   const y = (s: Placed) => PAD + s.row * (H + GY);
   const width = PAD * 2 + layout.cols * W + (layout.cols - 1) * GX;
   const height = PAD * 2 + layout.rows * H + (layout.rows - 1) * GY;
-  const esc = escalate ? at.get(escalate) : undefined;
 
   return (
     <div className="relative" style={{ width, height }}>
@@ -79,11 +78,6 @@ export function WorkflowGraph({
             </g>
           );
         })}
-        {esc && layout.edges.some((e) => e.escalate) ? (
-          <text x={x(esc) + W + 8} y={y(esc) + 14} className="fill-muted-foreground text-[11px]">
-            stuck · error · max
-          </text>
-        ) : null}
       </svg>
       {layout.states.map((s) => {
         const Icon = icons[s.kind];
