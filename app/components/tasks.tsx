@@ -38,7 +38,7 @@ export function Tasks({
       <CollapsibleContent>
         <div className="max-h-[40svh] overflow-y-auto border-t p-1">
           {runs.map((r) => (
-            <Row key={r.run_id} run={r} now={now} />
+            <TaskRow key={r.run_id} run={r} now={now} />
           ))}
           {older && more ? (
             <Link href={more} scroll={false} className="block px-2 py-1.5 text-paragraph-sm text-primary hover:underline">
@@ -52,7 +52,9 @@ export function Tasks({
   );
 }
 
-function Row({ run, now }: { run: Run; now: Date }) {
+// TaskRow is one task: what it is, where it stands, and its PR. A click
+// opens its details beside the page.
+export function TaskRow({ run, now }: { run: Run; now: Date }) {
   const pr = prUrl(run.pr);
   return (
     <RunRow run={run.run_id} className="flex items-center gap-3 px-2 py-1.5">

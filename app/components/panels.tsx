@@ -7,15 +7,16 @@ import { SideSheet } from '@/components/side-sheet';
 import { TurnPanel } from '@/components/turn-panel';
 import { agentName, history, leadOf, runIdPattern, type Agent, type Project, type RecipeInfo, type RequestRow, type Run } from '@/lib/api';
 import { dbRepo } from '@/lib/repo';
+import { activity, lanes } from '@/lib/view';
 
 // Open is what a page has open beside it, from its search params: a task
-// (?run=), a task's agent (?turn=<task>), an agent (?agent=, &tab=notebook
-// for its notebook), a project (?proj=) or the whole factory's notebook
+// (?run=), a task's agent (?turn=<task>), an agent (?agent=, &tab= a mode
+// such as notebook), a project (?proj=) or the whole factory's notebook
 // (?notebook=factory). The first one set wins.
 export type Open = { run?: string; turn?: string; agent?: string; proj?: string; notebook?: string; tab?: string };
 
 // Panels draws the side panel a page has open, loading what only it needs:
-// a task's history, or a notebook. Both pages share it, so a node clicked
+// a task's history, an agent's activity, or a notebook. Both pages share it, so a node clicked
 // anywhere opens the same panel.
 export async function Panels({
   owner,
@@ -67,6 +68,14 @@ export async function Panels({
   }
   const agent = agents.find((a) => String(a.id) === open.agent);
   if (agent) {
+    const [requests, asks, writes] = await Promise.all([
+      dbRepo.recentRequests(owner, 500),
+      dbRepo.asks(owner),
+      dbRepo.writesBy(owner, `agent:${agent.id}`, 100),
+    ]);
+    // The events of the tasks it was asked about, for its answers.
+    const asked = [...new Set(asks.filter((a) => a.agent_id === agent.id).map((a) => a.run_id))].slice(-50);
+    const events = (await Promise.all(asked.map((r) => dbRepo.events(owner, r)))).flat();
     return (
       <SideSheet param="agent" wide overChat={overChat}>
         <AgentPanel
@@ -77,6 +86,7 @@ export async function Panels({
           who={who}
           tab={open.tab}
           brief={await briefOf(`agent:${agent.id}`)}
+          activity={activity(agent, agents, projects, runs, requests, asks, events, writes)}
           now={now}
         />
       </SideSheet>
@@ -85,14 +95,18 @@ export async function Panels({
   const project = projects.find((p) => String(p.id) === open.proj);
   if (project) {
     const lead = leadOf(agents, project.id);
+    const lane = lanes(runs, projects, now, false, agents).find((l) => l.project?.id === project.id);
     return (
       <SideSheet param="proj" wide overChat={overChat}>
         <ProjectPanel
           project={project}
-          lead={lead ? <AgentName id={lead.id} name={agentName(lead, projects)} /> : undefined}
+          lead={lead}
+          leadName={lead ? <AgentName id={lead.id} name={agentName(lead, projects)} /> : undefined}
           notes={await dbRepo.notes(owner, `project:${project.id}`)}
           who={who}
           brief={await briefOf(`project:${project.id}`)}
+          runs={lane?.runs ?? []}
+          older={lane?.older ?? 0}
           now={now}
         />
       </SideSheet>

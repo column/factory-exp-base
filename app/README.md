@@ -44,15 +44,23 @@ Two pages, in a slim sidebar.
   agent its chat and notebook, a project its notebook, a task its
   details, and a task's agent its chat.
 
+Agent and project panels show one mode at a time (`PanelModes`), Brief
+first; `1`-`4` switch, and each agent and project reopens on its last
+mode. An agent's: **Brief**, **Chat** (the compact embed, with its
+density toggle), **Activity** (from the factory's records: tasks it
+started, questions put to it and its answers, its notebook writes, each
+task's step, outcome and PR; `activity()` in `lib/view.ts`) and
+**Notebook**. A project's: **Brief**, **Lead chat**, **Tasks** and
+**Notebook**.
+
 Briefs (`lib/brief.ts`): every agent keeps a brief in its notebook (a
 `brief` document in `agent:<id>`: Goal, Now, Decided, Needs you, Next),
 every lead keeps its project's (`project:<id>`), and the chief of staff
 keeps the factory's (`factory`: Needs you, Stuck, Moving, most important
-first). An agent's or project's side panel opens on its brief, with the
-chat and notebook below and a Brief only fold; the factory's brief tops
-the Chief of staff page; and each node in the tree reads in one line from
-its brief: what it needs from you, in blue, else what it's doing now. A
-brief that needs you marks its node like a task waiting on you.
+first). Each opens its agent's or project's panel; the factory's brief
+tops the Chief of staff page; and each node in the tree reads in one line
+from its brief: what it needs from you, in blue, else what it's doing
+now. A brief that needs you marks its node like a task waiting on you.
 
 **Command** (`/command`), the projects and their leads:
 
