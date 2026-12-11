@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": false
   },
-  "include": ["lib/api.ts", "lib/briefing.ts", "lib/view.ts", "lib/graph.ts", "test/**/*.ts"]
+  "include": ["lib/api.ts", "lib/briefing.ts", "lib/desk.ts", "lib/view.ts", "lib/graph.ts", "test/**/*.ts"]
 }

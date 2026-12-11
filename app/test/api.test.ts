@@ -55,7 +55,8 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
-import { briefing } from '../lib/api';
+import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
+import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
@@ -925,3 +926,121 @@ test('the briefing’s decisions go after its Needs you section', () => {
   assert.equal(splitNeedsYou('## In flight'), undefined);
 });
 
+
+const DESK_DOC = [
+  '# Desk',
+  '',
+  '## On the desk',
+  '1. Merge [the ledger PR](https://github.com/column/pay/pull/12): checks pass.',
+  '2. Grant the bot read on `payments_live`',
+  '   for the backfill.',
+  '',
+  '3) Approve the deploy.',
+  '',
+  '## What goes on the desk',
+  '- merges',
+  '- grants',
+  '',
+].join('\n');
+
+test('the desk doc: numbered items under On the desk with the PRs they name, and the rule folded', () => {
+  const d = parseDesk(DESK_DOC);
+  assert.deepEqual(
+    d.items.map((i) => [i.text, i.pr]),
+    [
+      ['Merge [the ledger PR](https://github.com/column/pay/pull/12): checks pass.', 'https://github.com/column/pay/pull/12'],
+      ['Grant the bot read on `payments_live`\nfor the backfill.', undefined],
+      ['Approve the deploy.', undefined],
+    ],
+  );
+  assert.deepEqual(d.blocks, [
+    { kind: 'markdown', text: '# Desk\n\n## On the desk' },
+    { kind: 'items' },
+    { kind: 'rule', text: '- merges\n- grants\n' },
+  ]);
+  assert.deepEqual(parseDesk('## What goes on the desk\n1. not an item\n').items, [], 'only under On the desk');
+  assert.deepEqual(parseDesk('## On the desk\n```\n1. code\n```\n').items, [], 'not in a fence');
+  assert.deepEqual(parseDesk('').items, []);
+});
+
+test('Done takes one item off the desk doc and numbers the rest again', () => {
+  assert.equal(
+    removeDeskItem(DESK_DOC, 1),
+    DESK_DOC.replace('2. Grant the bot read on `payments_live`\n   for the backfill.\n', '').replace('3) Approve', '2) Approve'),
+  );
+  assert.equal(removeDeskItem(DESK_DOC, 3), undefined);
+});
+
+const pr = (n: number) => `https://github.com/column/pay/pull/${n}`;
+const succeeded = (id: string, p: string | undefined, at = '2026-12-11T01:00:00Z'): Run => ({
+  run_id: id, recipe: 'r', task: `task ${id}`, effort: 'Pay', status: 'succeeded', state: 'done', pr: p, started_at: at, updated_at: at, turns: 1, trail: [],
+});
+
+test('the desk: doc items, then tasks on the person, PRs once each, and decisions; the count is all of them', () => {
+  const waiting = history(heartbeat.slice(0, 7) as EventRow[])!.run;
+  const w = (extra: object) => ({ ...waiting, outcomes: [], ...extra });
+  const items = deskItems({
+    doc: DESK_DOC,
+    done: [pr(14)],
+    waiting: [w({}), w({ run_id: 'asked', lead: 'asked' }), w({ run_id: 'left', lead: 'left', why: 'scope' }), w({ run_id: 'sent', pending: 'answer' })],
+    runs: [succeeded('a', pr(12)), succeeded('b', pr(13)), succeeded('c', pr(13)), succeeded('d', pr(14)), succeeded('e', 'not a link'), { ...succeeded('f', pr(15)), status: 'failed' }],
+    decisions: [],
+  });
+  assert.deepEqual(
+    items.map((i) => (i.kind === 'doc' ? `doc ${i.index}` : i.kind === 'task' ? `task ${i.run_id}` : i.kind === 'pr' ? `pr ${i.url}` : i.kind)),
+    ['doc 0', 'doc 1', 'doc 2', `task ${waiting.run_id}`, 'task left', `pr ${pr(13)}`],
+    'pull/12 is the doc\'s, pull/14 is done, 15 failed, and a task with a lead or an answer on its way isn\'t on the desk',
+  );
+  const left = items.find((i) => i.kind === 'task' && i.run_id === 'left');
+  assert.equal(left?.kind === 'task' && left.href, '/?run=left', 'Answer opens its panel on /');
+  assert.equal(deskCount(items), 6);
+  const empty = deskItems({ doc: '## On the desk\n\n## What goes on the desk\n- merges\n', waiting: [], runs: [], decisions: [] });
+  assert.deepEqual(empty, []);
+  assert.equal(deskCount(empty), 0, 'no badge');
+});
+
+test('desk: read from the notebook and the runs, Done through the notebook with a 409 on a stale version, and only the owner\'s', async () => {
+  const repo = memRepo();
+  const empty = await desk(repo, 'ann');
+  assert.deepEqual([empty.items, empty.count, empty.doc], [[], 0, undefined], 'an empty desk');
+
+  await repo.addProject('ann', 'Pay', '', null);
+  await repo.addAgent('ann', 'chief_of_staff', null, '');
+  await putNote(repo, 'ann', { scope: 'project:1', name: 'decisions/ship', body: '---\nstatus: open\n---\nShip it?\n' });
+  await putNote(repo, 'ann', { scope: 'factory', name: 'desk', body: DESK_DOC, by: 1 });
+  const ev = (seq: number, type: string, data: object) => ({ run_id: 'r1', seq, type, data: { seq, type, time: '2026-12-11T01:00:00Z', ...data } });
+  await post(repo, 'ann', [
+    ev(1, 'run_started', { recipe: 'build', task: 'ledger', effort: 'Pay' }),
+    ev(2, 'turn_started', { turn: 1, state: 'build', role: 'builder' }),
+    ev(3, 'turn_finished', { turn: 1, result: { status: 'done', fields: { pr: pr(12) } } }),
+    ev(4, 'run_ended', { end: 'succeeded' }),
+  ]);
+  await post(repo, 'ann', [{ ...ev(1, 'run_started', { recipe: 'build', task: 'docs', effort: 'Pay' }), run_id: 'r2' }]);
+  await post(repo, 'ann', [3, 4].map((n) => ({ ...ev(n, n === 3 ? 'turn_finished' : 'run_ended', n === 3 ? { turn: 1, result: { fields: { pr: pr(20) } } } : { end: 'succeeded' }), run_id: 'r2' })));
+
+  const d = await desk(repo, 'ann');
+  assert.deepEqual(d.items.map((i) => i.kind), ['doc', 'doc', 'doc', 'pr', 'decision'], 'pull/12 shows once, as the doc\'s');
+  assert.equal(d.count, 5);
+  const got = await getDesk(repo, 'ann');
+  assert.equal(got.status, 200);
+  assert.deepEqual(got.body, d);
+  assert.deepEqual(((await getDesk(repo, 'bob')).body as { items: unknown[]; count: number }), { doc: undefined, items: [], count: 0 }, 'bob sees none of ann\'s');
+  assert.equal((await postDeskDone(repo, 'bob', { item: 0, base_version: 1 })).status, 404, 'nor takes it off');
+
+  assert.equal((await postDeskDone(repo, 'ann', { item: 1, base_version: 1 })).status, 200);
+  const after = (await getNote(repo, 'ann', String(d.doc!.id), new URL('http://x/'))).body as Note;
+  assert.equal(after.body, removeDeskItem(DESK_DOC, 1));
+  assert.equal(after.updated_by, 'person');
+  const versions = ((await getNoteHistory(repo, 'ann', String(after.id))).body as { versions: NoteVersion[] }).versions;
+  assert.deepEqual(versions.map((v) => [v.version, v.by]), [[2, 'person'], [1, 'agent:1']], 'history keeps it, by person');
+  assert.deepEqual(await postDeskDone(repo, 'ann', { item: 0, base_version: 1 }), { status: 409, body: { error: 'the desk changed: reload' } });
+  assert.equal((await postDeskDone(repo, 'ann', { item: 9, base_version: 2 })).status, 404);
+
+  assert.equal((await postDeskDone(repo, 'ann', { item: 0, base_version: 2 })).status, 200, 'the PR item');
+  assert.deepEqual((await desk(repo, 'ann')).items.map((i) => i.kind), ['doc', 'pr', 'decision'], 'and its PR stays done');
+  assert.equal((await postDeskDone(repo, 'ann', { pr: 'https://e.vil/pull/1' })).status, 400);
+  assert.equal((await postDeskDone(repo, 'ann', { pr: pr(20) })).status, 200);
+  assert.equal((await postDeskDone(repo, 'ann', { pr: pr(20) })).status, 200, 'twice is fine');
+  assert.deepEqual((await desk(repo, 'ann')).items.map((i) => i.kind), ['doc', 'decision']);
+  assert.equal((await desk(repo, 'bob')).count, 0);
+});

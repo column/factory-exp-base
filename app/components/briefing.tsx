@@ -1,4 +1,5 @@
-import { NotebookPen } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowRight, NotebookPen } from 'lucide-react';
 
 import { DecisionForm } from '@/components/decision-form';
 import { Markdown } from '@/components/markdown';
@@ -11,11 +12,17 @@ import { ago } from '@/lib/time';
 // Briefing is where the person reviews the factory and decides: the doc
 // the chief of staff keeps at factory/briefing (Needs you, In flight,
 // Done), with every lead's open decision under Needs you, each with its
-// buttons.
+// buttons, and a link to the desk, where everything that needs them is.
 export function Briefing({ data, now }: { data: Data; now: Date }) {
   const { doc, decisions } = data;
   const split = doc ? splitNeedsYou(doc.body) : undefined;
   const open = decisions.length ? <Decisions decisions={decisions} now={now} /> : null;
+  const toDesk = (
+    <Link href="/desk" className="inline-flex items-center gap-1 text-paragraph-sm text-primary hover:underline">
+      Everything that needs you is on your desk
+      <ArrowRight className="size-3.5" />
+    </Link>
+  );
   return (
     <div className="space-y-4">
       {doc ? (
@@ -24,17 +31,17 @@ export function Briefing({ data, now }: { data: Data; now: Date }) {
       {split ? (
         <>
           <Markdown text={split.head} />
+          {toDesk}
           {open}
           {split.rest ? <Markdown text={split.rest} /> : null}
         </>
       ) : (
         <>
-          {open ? (
-            <div className="space-y-3">
-              <h2 className="text-small-headline">Needs you</h2>
-              {open}
-            </div>
-          ) : null}
+          <div className="space-y-3">
+            <h2 className="text-small-headline">Needs you</h2>
+            {toDesk}
+            {open}
+          </div>
           {doc ? (
             <Markdown text={doc.body} />
           ) : (
@@ -57,7 +64,8 @@ export function Briefing({ data, now }: { data: Data; now: Date }) {
   );
 }
 
-function Decisions({ decisions, now }: { decisions: OpenDecision[]; now: Date }) {
+// Decisions are open decisions, each with its buttons and a note.
+export function Decisions({ decisions, now }: { decisions: OpenDecision[]; now: Date }) {
   return (
     <div className="space-y-3">
       {decisions.map(({ project, note, decision }) => (

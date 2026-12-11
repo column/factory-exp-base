@@ -8,7 +8,8 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 import { BRIEFING, choices, DECISIONS, markDecided, parseDecision, type Decision } from './briefing';
-import { tree } from './view';
+import { DESK, DESK_DONE, DONE_KEPT, deskCount, deskItems, donePrs, parseDesk, removeDeskItem, type DeskItem } from './desk';
+import { needsYou, tree } from './view';
 
 export type Kind = 'start' | 'answer' | 'stop' | 'create_agent' | 'decide';
 
@@ -821,9 +822,16 @@ export type Briefing = { doc?: Pick<Note, 'id' | 'body' | 'version' | 'updated_a
 export async function briefing(repo: Repo, owner: string): Promise<Briefing> {
   const [notes, projects] = await Promise.all([repo.notes(owner), repo.projects(owner)]);
   const info = notes.find((n) => n.scope === BRIEFING.scope && n.name === BRIEFING.name);
+  const [doc, decisions] = await Promise.all([info ? repo.note(owner, info.id) : undefined, openDecisions(repo, owner, notes, projects)]);
+  return { doc: doc ? { id: doc.id, body: doc.body, version: doc.version, updated_at: doc.updated_at, updated_by: doc.updated_by } : undefined, decisions };
+}
+
+// openDecisions reads every project's decision docs and keeps the open
+// ones, oldest first.
+async function openDecisions(repo: Repo, owner: string, notes: NoteInfo[], projects: Project[]): Promise<OpenDecision[]> {
   const byScope = new Map(projects.map((p) => [`project:${p.id}`, p]));
   const docs = notes.filter((n) => byScope.has(n.scope) && n.name.startsWith(DECISIONS) && n.format === 'markdown');
-  const [doc, ...bodies] = await Promise.all([info ? repo.note(owner, info.id) : undefined, ...docs.map((n) => repo.note(owner, n.id))]);
+  const bodies = await Promise.all(docs.map((n) => repo.note(owner, n.id)));
   const decisions: OpenDecision[] = [];
   for (const n of bodies) {
     const d = n && parseDecision(n.body);
@@ -831,8 +839,99 @@ export async function briefing(repo: Repo, owner: string): Promise<Briefing> {
     const p = byScope.get(n.scope)!;
     decisions.push({ project: { id: p.id, name: p.name }, note: { id: n.id, name: n.name, version: n.version, updated_at: n.updated_at }, decision: d });
   }
-  decisions.sort((a, b) => +new Date(a.note.updated_at) - +new Date(b.note.updated_at));
-  return { doc: doc ? { id: doc.id, body: doc.body, version: doc.version, updated_at: doc.updated_at, updated_by: doc.updated_by } : undefined, decisions };
+  return decisions.sort((a, b) => +new Date(a.note.updated_at) - +new Date(b.note.updated_at));
+}
+
+// Desk is what explicitly needs the person: the chief of staff's desk doc,
+// if there is one, and every item on the desk, the doc's and live ones.
+export type Desk = { doc?: Pick<Note, 'id' | 'body' | 'version' | 'updated_at'>; items: DeskItem[]; count: number };
+
+// desk reads the desk doc, the PRs marked done, and what waits on the
+// person: tasks, PRs ready to merge and open decisions.
+//
+// ponytail: folds every event and reads every decision doc on each page,
+// for the nav's badge. Keep a count when that gets slow.
+export async function desk(repo: Repo, owner: string, now = new Date()): Promise<Desk> {
+  const [notes, projects, events, recipes, asks, pending] = await Promise.all([
+    repo.notes(owner),
+    repo.projects(owner),
+    repo.events(owner),
+    repo.recipes(owner),
+    repo.asks(owner),
+    repo.pendingRequests(owner),
+  ]);
+  const find = (d: { scope: string; name: string }) => notes.find((n) => n.scope === d.scope && n.name === d.name);
+  const [deskInfo, doneInfo] = [find(DESK), find(DESK_DONE)];
+  const [doc, done, decisions] = await Promise.all([
+    deskInfo ? repo.note(owner, deskInfo.id) : undefined,
+    doneInfo ? repo.note(owner, doneInfo.id) : undefined,
+    openDecisions(repo, owner, notes, projects),
+  ]);
+  const runs = deriveRuns(events);
+  const items = deskItems({
+    doc: doc?.format === 'markdown' ? doc.body : undefined,
+    done: donePrs(done?.body),
+    waiting: needsYou(runs, recipes, pending, [], now, asks).waiting,
+    runs,
+    decisions,
+  });
+  return {
+    doc: doc ? { id: doc.id, body: doc.body, version: doc.version, updated_at: doc.updated_at } : undefined,
+    items,
+    count: deskCount(items),
+  };
+}
+
+// GET /api/desk: the desk as the page shows it, for agents to read.
+export async function getDesk(repo: Repo, owner: string): Promise<Result> {
+  return ok(await desk(repo, owner));
+}
+
+const deskDoneBody = z.union([
+  z.object({ item: z.number().int().min(0), base_version: z.number().int().min(1) }),
+  z.object({ pr: z.string().max(400) }),
+]);
+
+const deskChanged = { status: 409, body: { error: 'the desk changed: reload' } };
+
+// postDeskDone takes something off the desk as the person. {item,
+// base_version} removes the doc's nth numbered item, through the notebook
+// on top of that version, so history keeps it; 409 when the doc moved on.
+// When the item names a PR, or for {pr}, the PR is marked done too, so it
+// doesn't come back as a live item.
+export async function postDeskDone(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = deskDoneBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  let pr: string | undefined;
+  if ('item' in p.data) {
+    const info = (await repo.notes(owner, DESK.scope)).find((n) => n.name === DESK.name);
+    const doc = info && (await repo.note(owner, info.id));
+    if (!doc) return { status: 404, body: { error: 'no desk doc' } };
+    if (doc.version !== p.data.base_version) return deskChanged;
+    const entry = parseDesk(doc.body).items[p.data.item];
+    const next = removeDeskItem(doc.body, p.data.item);
+    if (!entry || next === undefined) return { status: 404, body: { error: 'no such item on the desk' } };
+    const w = await repo.writeNote(owner, { id: doc.id, format: doc.format, body: next, by: 'person', base: doc.version });
+    if (w === 'conflict' || w === 'taken' || w === 'missing') return deskChanged;
+    pr = entry.pr;
+    if (!pr) return ok({ ok: true, version: w.version });
+  } else {
+    pr = prUrl(p.data.pr);
+    if (!pr) return bad('pr is a GitHub pull request link');
+  }
+  // The done list is the app's, so a write that loses a race tries again.
+  for (let tries = 0; tries < 3; tries++) {
+    const info = (await repo.notes(owner, DESK_DONE.scope)).find((n) => n.name === DESK_DONE.name);
+    const cur = info && (await repo.note(owner, info.id));
+    const prs = donePrs(cur?.body).filter((x) => x !== pr);
+    const next = JSON.stringify({ prs: [...prs, pr].slice(-DONE_KEPT) }, null, 2);
+    const w = await repo.writeNote(
+      owner,
+      cur ? { id: cur.id, format: 'json', body: next, by: 'person', base: cur.version } : { ...DESK_DONE, format: 'json', body: next, by: 'person', base: 0 },
+    );
+    if (typeof w === 'object') return ok({ ok: true });
+  }
+  return deskChanged;
 }
 
 const askBody = z.object({ run_id: z.string().regex(runIdPattern), wait_seq: z.number().int().min(1), agent_id: z.number().int().min(1) });

@@ -24,7 +24,8 @@ state and session. Workflows (recipes) are for the agents, through
 `GET /api/recipes`: the UI never shows or names them, nor the
 conductor.
 
-In a slim sidebar: Chief of staff and Briefing.
+In a slim sidebar: Desk, first, with a badge counting what's on it; then
+Chief of staff and Briefing.
 
 **Chief of staff** (`/`), the top:
 
@@ -44,6 +45,33 @@ In a slim sidebar: Chief of staff and Briefing.
   and the tree stays clickable: you opens your factory's notebook, an
   agent its chat and notebook, a project its notebook, a task its
   details, and a task's agent its chat.
+
+**Desk** (`/desk`, full width): what explicitly needs you, each with its
+action (`components/desk.tsx`, `desk()` in `lib/api.ts`, the pure parts in
+`lib/desk.ts`). The briefing is status; the desk is actions. With nothing
+on it, it says "Nothing needs you." and the nav shows no badge.
+
+- **The chief of staff's doc**: the notebook doc `desk` in the `factory`
+  scope, rendered with the notebook's markdown. Under `## On the desk`,
+  each numbered item gets a Done button, which removes it through the
+  notebook as you, on top of the version the page read, so history keeps
+  it; when the doc changed since, it says "Changed, reload". The
+  `## What goes on the desk` section, the rule, shows folded.
+- **Tasks to answer**: tasks waiting on you with no lead on them, or that
+  a lead left for you; Answer opens the task's panel on `/` with its
+  answer form.
+- **Ready to merge**: the PRs of tasks that succeeded, each with Open PR
+  and Done. The app can't see a PR's state, so one stays until Done, which
+  records it in the JSON doc `desk-done` in the `factory` scope. A PR the
+  doc names shows once, as the doc's item; that item's Done marks the PR
+  done too.
+- **Decisions**: open decision docs, as on the briefing, with their
+  buttons and note, through the same `decide` request.
+
+The badge counts the doc's numbered items and the live ones, worked out
+on the server in the layout (`deskCount` in `lib/desk.ts`). The briefing's
+Needs you links to the desk. `GET /api/desk` returns the same items for
+agents.
 
 **Briefing** (`/briefing`, full width, and the main page's first tab):
 one place to review status and decide (`components/briefing.tsx`,
@@ -132,6 +160,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way. A decide: `{kind: "decide", project, note_id, note_version, choice, note?}` marks a decision doc decided; 409 when it already is or has moved past `note_version` |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
+| `GET /api/desk` | Your desk as `/desk` shows it: `{doc?, items, count}`, where items are the desk doc's numbered items (`doc`), tasks waiting on you (`task`), PRs ready to merge (`pr`) and open decisions (`decision`), and count is the nav's badge |
 | `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is |
 | `GET /api/projects` | Your projects, each with its lead's id, name and session |
 | `POST /api/projects` | A project and its lead, together: `{name, brief, repo?, message?}`; `message` is the lead's first message. The reply names the lead's agent id; 409 when the name is taken |
