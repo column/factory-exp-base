@@ -64,6 +64,19 @@ import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, activity, fromCommand, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import { agentLink, nameFromTask, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
+import { NODE_H, NODE_W, layout } from '../lib/graph';
+import {
+  type WorkflowStats,
+  getWorkflowStats,
+  median,
+  p90,
+  quantile,
+  runHref,
+  stepTimes,
+  successRate,
+  windowSince,
+  workflowStats,
+} from '../lib/workflows';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
 
@@ -1510,4 +1523,199 @@ test('retiring a project: refused while its tasks run, then it and its agents le
   assert.deepEqual((await postProject(repo, 'ann', { name: 'Pay', brief: '' })).body, { error: 'you already have a project named Pay' });
   assert.deepEqual(await postAgentSession(repo, 'ann', '3', { session_id: 's-3' }), { status: 409, body: { error: "the agent's project is retired" } });
   assert.equal((await postAgentSession(repo, 'ann', '2', { session_id: 's-2' })).status, 200);
+});
+
+// A hand-built run of a recipe: started at minute `at`, one turn per step,
+// each `mins` long, then maybe ended.
+function runLog(id: string, recipe: string, at: number, steps: [state: string, mins: number][], end?: string): EventRow[] {
+  const t = (m: number) => new Date(Date.UTC(2026, 11, 1) + m * 60_000).toISOString();
+  const rows: EventRow[] = [];
+  const add = (type: string, data: Record<string, unknown>) => rows.push({ run_id: id, seq: rows.length + 1, type, data });
+  add('run_started', { time: t(at), recipe, task: `task ${id}`, effort: '' });
+  let m = at;
+  steps.forEach(([state, mins], i) => {
+    add('state_entered', { time: t(m), state });
+    if (state === 'you') {
+      add('waiting', { time: t(m), state });
+      add('answer', { time: t(m + mins), state, outcome: 'go' });
+    } else {
+      add('turn_started', { time: t(m), turn: i + 1, state, role: state === 'checks' ? '' : 'builder', provider: 'jpow' });
+      add('turn_finished', { time: t(m + mins), turn: i + 1, result: { status: 'completed', outcome: 'done' } });
+    }
+    m += mins;
+  });
+  if (end) add('run_ended', { time: t(m), end });
+  return rows;
+}
+
+const dec = (day: number, h = 0) => new Date(Date.UTC(2026, 11, day, h));
+
+test('workflow stats: median and p90, by nearest rank', () => {
+  assert.equal(median([]), null);
+  assert.equal(median([5]), 5);
+  assert.equal(median([4, 1, 3, 2]), 2.5);
+  assert.equal(median([3, 1, 2]), 2);
+  assert.equal(p90([]), null);
+  assert.equal(p90([7]), 7);
+  assert.equal(p90([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 9);
+  assert.equal(p90([10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100]), 10);
+  assert.equal(quantile([3, 1, 2], 1), 3);
+});
+
+test('workflow stats: success rate leaves running and waiting runs out', () => {
+  assert.deepEqual(successRate(['succeeded', 'failed', 'cancelled', 'exhausted', 'running', 'waiting', 'succeeded']), { succeeded: 2, failed: 3, rate: 0.4 });
+  assert.deepEqual(successRate(['running', 'waiting']), { succeeded: 0, failed: 0, rate: null });
+});
+
+test('workflow stats: a turn takes from its start to its finish, and a person\'s wait until the answer', () => {
+  const log = runLog('a', 'build-review', 0, [['build', 10], ['checks', 2], ['you', 30], ['build', 4]], 'succeeded');
+  assert.deepEqual(stepTimes(log), [
+    { state: 'build', ms: 10 * 60_000 },
+    { state: 'checks', ms: 2 * 60_000 },
+    { state: 'you', ms: 30 * 60_000 },
+    { state: 'build', ms: 4 * 60_000 },
+  ]);
+  const open = runLog('b', 'build-review', 0, [['build', 10]]).slice(0, -1); // the turn hasn't finished
+  assert.deepEqual(stepTimes(open), []);
+  assert.deepEqual(stepTimes([]), []);
+});
+
+test('workflow stats: one recipe\'s runs in the window, running ones in the count but not the rates or times', () => {
+  const events = [
+    ...runLog('r1', 'build-review', 0, [['build', 10], ['checks', 2]], 'succeeded'), // Dec 1, 12m
+    ...runLog('r2', 'build-review', 60, [['build', 20], ['checks', 4]], 'failed'), // 24m
+    ...runLog('r3', 'build-review', 120, [['build', 30]], 'succeeded'), // 30m
+    ...runLog('r4', 'build-review', 180, [['build', 5]]), // still running
+    ...runLog('r5', 'heartbeat', 0, [['beat', 1]], 'succeeded'), // another recipe
+    ...runLog('old', 'build-review', -60 * 24 * 40, [['build', 999]], 'succeeded'), // 40 days before
+  ];
+  const now = dec(2);
+  const s = workflowStats('build-review', events, windowSince('30d', now), now, undefined);
+  assert.equal(s.runs, 4);
+  assert.equal(s.running, 1);
+  assert.equal(s.succeeded, 2);
+  assert.equal(s.failed, 1);
+  assert.equal(s.success_rate, 2 / 3);
+  assert.deepEqual(s.wall_ms, { median: 24 * 60_000, p90: 30 * 60_000 });
+  assert.deepEqual(s.steps, [
+    { state: 'build', runs: 4, median_ms: 15 * 60_000 },
+    { state: 'checks', runs: 2, median_ms: 3 * 60_000 },
+  ]);
+  assert.deepEqual(
+    s.latest.map((l) => [l.run_id, l.status, l.wall_ms]),
+    [['r4', 'running', null], ['r3', 'succeeded', 30 * 60_000], ['r2', 'failed', 24 * 60_000], ['r1', 'succeeded', 12 * 60_000]],
+  );
+  assert.equal(runHref({ run_id: 'r3', name: 'fix-tabs', effort: 'Pay' }), '/?task=fix-tabs&project=Pay', 'a run with a name links by it');
+  assert.equal(runHref({ run_id: 'r3', effort: '' }), '/?run=r3', 'else by its id');
+  assert.equal(runHref(s.latest[0]), '/?task=task-r4&project=', 'every run has a name: an old one is given one');
+
+  const later = new Date(Date.UTC(2026, 11, 8, 1, 30));
+  const week = workflowStats('build-review', events, windowSince('7d', later), later, undefined);
+  assert.deepEqual(week.latest.map((l) => l.run_id), ['r4', 'r3'], 'the 7d window starts Dec 1, 1:30');
+  const all = workflowStats('build-review', events, windowSince('all', now), now, undefined);
+  assert.equal(all.runs, 5);
+  assert.equal(all.since, null);
+
+  const many = Array.from({ length: 25 }, (_, i) => runLog(`m${i}`, 'x', i, [['build', 1]], 'succeeded')).flat();
+  assert.equal(workflowStats('x', many, null, now, undefined).latest.length, 20);
+});
+
+test('workflow stats: interventions per merged PR, from the app\'s count or a feed, and none when it fails', () => {
+  const events = [...runLog('r1', 'build-review', 0, [['build', 10]], 'succeeded'), ...runLog('r2', 'heartbeat', 0, [['beat', 1]], 'succeeded')];
+  const now = dec(2);
+  assert.deepEqual(workflowStats('build-review', events, null, now).interventions, { count: 0, merged_prs: 0, per_pr: null }, "the app's own count");
+  let saw: string[] = [];
+  const feed = (evs: EventRow[]) => {
+    saw = [...new Set(evs.map((e) => e.run_id))];
+    return { interventions: [{}, {}, {}], merged_prs: 2 };
+  };
+  assert.deepEqual(workflowStats('build-review', events, null, now, feed).interventions, { count: 3, merged_prs: 2, per_pr: 1.5 });
+  assert.deepEqual(saw, ['r1'], 'only the recipe\'s runs');
+  const none = () => ({ interventions: [{}], merged_prs: 0 });
+  assert.deepEqual(workflowStats('build-review', events, null, now, none).interventions, { count: 1, merged_prs: 0, per_pr: null });
+  const broken = () => {
+    throw new Error('no data');
+  };
+  assert.equal(workflowStats('build-review', events, null, now, broken).interventions, null);
+});
+
+test('GET /api/workflows/stats: the caller\'s runs only, a window or a time, 404 for a workflow nobody has', async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', recipeFixture);
+  await post(repo, 'ann', runLog('a1', 'build-review', 0, [['build', 10]], 'succeeded'));
+  await post(repo, 'bob', runLog('b1', 'build-review', 0, [['build', 10]], 'failed'));
+  await post(repo, 'bob', runLog('b2', 'build-review', 5, [['build', 10]], 'failed'));
+  const now = dec(2);
+  const get = (owner: string, q: string) => getWorkflowStats(repo, owner, url(q), now, undefined);
+  const ann = (await get('ann', 'recipe=build-review')).body as WorkflowStats;
+  assert.deepEqual([ann.runs, ann.success_rate, ann.since], [1, 1, windowSince('30d', now)!.toISOString()]);
+  assert.deepEqual(ann.latest.map((l) => l.run_id), ['a1']);
+  const bob = await get('bob', 'recipe=build-review&since=all');
+  assert.equal(bob.status, 200, 'runs without posted recipes still count');
+  assert.deepEqual([(bob.body as WorkflowStats).runs, (bob.body as WorkflowStats).success_rate], [2, 0]);
+  assert.equal(((await get('ann', `recipe=build-review&since=${encodeURIComponent('2026-12-01T00:01:00Z')}`)).body as WorkflowStats).runs, 0);
+  assert.equal((await get('ann', 'recipe=build-review&since=yesterday')).status, 400);
+  assert.equal((await get('carl', 'recipe=build-review')).status, 404);
+  assert.equal((await get('ann', 'recipe=nope')).status, 404);
+  await post(repo, 'ann', runLog('a2', 'retired', 0, [['build', 1]], 'succeeded'));
+  const every = (await get('ann', '')).body as { workflows: WorkflowStats[] };
+  assert.deepEqual(
+    every.workflows.map((w) => [w.recipe, w.runs]),
+    [...fixture.map((r) => [r.name, r.name === 'build-review' ? 1 : 0]), ['retired', 1]],
+    'posted recipes, then ones only runs remember',
+  );
+});
+
+test('recipes take their roles, with the agent, model and effort when set, and each state\'s actor', async () => {
+  const repo = memRepo();
+  const withRoles = {
+    recipes: [
+      {
+        ...recipe('build-review'),
+        states: recipe('build-review').states.map((s) => (s.kind === 'agent' ? { ...s, actor: s.name === 'review' ? 'reviewer' : 'builder' } : s)),
+        roles: [
+          { name: 'builder', provider: 'jpow', access: 'write' },
+          { name: 'reviewer', provider: 'jpow', access: 'read', agent: 'claude-code', model: 'claude-fable-5-1', effort: 'high', model_provider: 'openrouter', fast: true },
+        ],
+      },
+    ],
+  };
+  assert.equal((await putRecipes(repo, 'ann', withRoles)).status, 200);
+  assert.deepEqual(await repo.recipes('ann'), withRoles.recipes);
+  assert.deepEqual(recipe('build-review').roles?.map((r) => [r.name, r.provider, r.access]), [['builder', 'jpow', 'write'], ['reviewer', 'jpow', 'read']], 'what the conductor posts');
+  const bare = { recipes: fixture.map(({ roles: _, ...r }) => ({ ...r, states: r.states.map(({ actor: __, ...s }) => s) })) };
+  assert.equal((await putRecipes(repo, 'ann', bare)).status, 200, 'a conductor from before roles');
+  assert.equal((await repo.recipes('ann'))[0].roles, undefined);
+  const bad = { recipes: [{ ...withRoles.recipes[0], roles: [{ name: 'builder', fast: 'yes' }] }] };
+  assert.equal((await putRecipes(repo, 'ann', bad)).status, 400);
+  assert.equal((await putRecipes(repo, 'ann', { recipes: [{ ...withRoles.recipes[0], roles: [{ provider: 'jpow' }] }] })).status, 400, 'a role has a name');
+});
+
+test('the flow diagram places every state and draws every transition, loops included', () => {
+  for (const r of [...fixture, { name: 'self', start: 'a', states: [{ name: 'a', kind: 'agent' as const, on: { again: 'a', ok: 'b' } }, { name: 'b', kind: 'final' as const, final: 'succeeded' }] }]) {
+    const g = layout(r);
+    assert.deepEqual(g.nodes.map((n) => n.name).sort(), r.states.map((s) => s.name).sort(), r.name);
+    const drawn = g.edges.flatMap((e) => e.outcomes.map((o) => `${e.from} ${o} ${e.to}`)).sort();
+    const want = r.states.flatMap((s) => Object.entries(s.on ?? {}).map(([o, to]) => `${s.name} ${o} ${to}`)).sort();
+    assert.deepEqual(drawn, want, r.name);
+    for (const n of g.nodes) {
+      assert.ok(n.x >= 0 && n.y >= 0 && n.x + NODE_W <= g.width && n.y + NODE_H <= g.height, `${r.name}: ${n.name} is inside`);
+    }
+    const spots = new Set(g.nodes.map((n) => `${n.x},${n.y}`));
+    assert.equal(spots.size, g.nodes.length, `${r.name}: no two states overlap`);
+    for (const e of g.edges) assert.ok(!/NaN|Infinity/.test(e.path), e.path);
+  }
+  const g = layout(recipe('build-review'));
+  const at = (n: string) => g.nodes.find((x) => x.name === n)!;
+  assert.equal(at('build').layer, 0);
+  assert.ok(at('build').start);
+  assert.ok(at('you').escalate);
+  assert.equal(at('checks').max, 5);
+  assert.ok(at('review').layer > at('checks').layer, 'forward edges go right');
+  const fixToChecks = g.edges.find((e) => e.from === 'fix' && e.to === 'checks')!;
+  assert.ok(fixToChecks.back, 'the fix loop goes back');
+  const self = layout({ start: 'a', states: [{ name: 'a', kind: 'agent', on: { again: 'a' } }] });
+  assert.deepEqual(self.edges.map((e) => [e.from, e.to, e.back]), [['a', 'a', true]]);
+  assert.deepEqual(layout({ start: '', states: [{ name: 'x', kind: 'human', on: { go: '' } }] }).edges, [], 'a recipe from before graphs');
+  assert.deepEqual(layout({ start: '', states: [] }).nodes, []);
 });

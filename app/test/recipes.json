@@ -11,7 +11,8 @@
           "kind": "agent",
           "on": {
             "done": "checks"
-          }
+          },
+          "actor": "builder"
         },
         {
           "name": "cancelled",
@@ -37,7 +38,8 @@
           "kind": "agent",
           "on": {
             "done": "checks"
-          }
+          },
+          "actor": "builder"
         },
         {
           "name": "review",
@@ -46,7 +48,8 @@
           "on": {
             "approve": "done",
             "changes": "fix"
-          }
+          },
+          "actor": "reviewer"
         },
         {
           "name": "you",
@@ -55,6 +58,20 @@
             "drop": "cancelled",
             "go": "build"
           }
+        }
+      ],
+      "roles": [
+        {
+          "name": "builder",
+          "provider": "jpow",
+          "access": "write"
+        },
+        {
+          "name": "reviewer",
+          "provider": "jpow",
+          "access": "read",
+          "agent": "claude-code",
+          "model": "claude-fable-5-1"
         }
       ]
     },
@@ -124,7 +141,8 @@
           "max": 3,
           "on": {
             "done": "gate"
-          }
+          },
+          "actor": "mandate"
         },
         {
           "name": "you",
@@ -133,6 +151,13 @@
             "drop": "cancelled",
             "retry": "propose"
           }
+        }
+      ],
+      "roles": [
+        {
+          "name": "mandate",
+          "provider": "jpow",
+          "access": "write"
         }
       ]
     },
@@ -147,7 +172,8 @@
           "kind": "agent",
           "on": {
             "done": "gate"
-          }
+          },
+          "actor": "builder"
         },
         {
           "name": "cancelled",
@@ -164,7 +190,8 @@
           "kind": "agent",
           "on": {
             "done": "gate"
-          }
+          },
+          "actor": "builder"
         },
         {
           "name": "gate",
@@ -183,7 +210,8 @@
           "on": {
             "approve": "done",
             "changes": "fix"
-          }
+          },
+          "actor": "reviewer"
         },
         {
           "name": "you",
@@ -192,6 +220,18 @@
             "drop": "cancelled",
             "go": "build"
           }
+        }
+      ],
+      "roles": [
+        {
+          "name": "builder",
+          "provider": "jpow",
+          "access": "write"
+        },
+        {
+          "name": "reviewer",
+          "provider": "jpow",
+          "access": "read"
         }
       ]
     }

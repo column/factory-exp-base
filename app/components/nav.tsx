@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, Inbox, Link2, Network, Newspaper } from 'lucide-react';
+import { ArrowLeft, Inbox, Link2, Network, Newspaper, Workflow } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -13,14 +13,15 @@ const PAGES = [
   { href: '/desk', label: 'Desk', icon: Inbox, match: (p: string) => p.startsWith('/desk') },
   { href: '/', label: 'Chief of staff', icon: Network, match: (p: string) => p === '/' },
   { href: '/briefing', label: 'Briefing', icon: Newspaper, match: (p: string) => p.startsWith('/briefing') },
+  { href: '/workflows', label: 'Workflows', icon: Workflow, match: (p: string) => p.startsWith('/workflows') },
 ];
 
 const ITEM =
   'grid size-8 place-items-center rounded-md text-sidebar-foreground/60 transition-colors outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-1 focus-visible:ring-primary';
 
 // Nav is the app's slim vertical sidebar of the app's pages: the desk, with
-// a badge counting what's on it, the Chief of staff page, and the briefing,
-// full width. Installed, the app opens without the browser's URL bar and
+// a badge counting what's on it, the Chief of staff page, the briefing, full
+// width, and the workflows. Installed, the app opens without the browser's URL bar and
 // back button, so the sidebar carries Back (only in standalone mode) and
 // Copy link (the current view, to share).
 export function Nav({ desk = 0 }: { desk?: number }) {

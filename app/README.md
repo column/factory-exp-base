@@ -21,11 +21,11 @@ for its owner. Its data is the `factory_exp` schema
 
 The UI says project, task, step and agent; the code and API say effort, run,
 state and session. Workflows (recipes) are for the agents, through
-`GET /api/recipes`: the UI never shows or names them, nor the
-conductor.
+`GET /api/recipes`, and the UI shows them on the Workflows page only; it
+never names the conductor.
 
 In a slim sidebar: Desk, first, with a badge counting what's on it; then
-Chief of staff and Briefing.
+Chief of staff, Briefing and Workflows.
 
 **Chief of staff** (`/`), the top:
 
@@ -149,8 +149,8 @@ tops the Chief of staff page; and each node in the tree reads in one line
 from its brief: what it needs from you, in blue, else what it's doing
 now. A brief that needs you marks its node like a task waiting on you.
 
-`/command`, `/workflows` and `/inbox` go to `/`; `/command` keeps the side
-panel its link had open. Side panels are search params
+`/command` and `/inbox` go to `/`; `/command` keeps the side panel its
+link had open. Side panels are search params
 (`components/panels.tsx`): `?run=`, `?turn=<task>` (the task's agent),
 `?agent=` (`&tab=notebook`), `?proj=` and `?notebook=factory`.
 
@@ -169,6 +169,21 @@ unfolds to and selects: a task's agent's chat (`?turn=`) while one is on
 it, or else the task's details (`?run=`). The API's `link` fields are
 these URLs, absolute: `https://internalapps.column.com/factory-exp/?task=...`.
 
+**Workflows** (`/workflows`), the recipes in your repo as your conductor
+last posted them, one card each: its description, its roles (the steps
+each takes, its provider and access, and the agent, model, effort and
+fast when the recipe sets them), and its flow as a diagram drawn from the
+graph (`layout()` in `lib/graph.ts`): agent, script, human and final steps
+each drawn their own way, edges labelled with outcomes, `max` on capped
+steps, and edges that loop back dashed under the rest.
+`/workflows/<name>` adds how the workflow runs over the last 7 or 30 days
+or all time (`?window=`), from the events (`lib/workflows.ts`): runs,
+success rate (succeeded against failed, cancelled and out of turns;
+running and waiting ones left out), median and p90 wall time of finished
+runs, the median time of each step (a turn from start to finish, a wait
+until its answer), interventions per merged PR (from `interventions()`, — with no merged
+PR), and the latest 20 runs, each linking to its panel on `/` by name.
+
 The pages only record requests. Nothing happens to a task until your
 conductor picks it up. Nothing in the app sends messages to sessions.
 
@@ -178,7 +193,8 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 |---|---|
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
-| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
+| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max, transitions and `actor`, and each recipe's `roles` (`name`, and optional `provider`, `access`, `agent`, `model`, `effort`, `model_provider`, `fast`), as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
+| `GET /api/workflows/stats?recipe=&since=` | How a workflow's runs went since `since` (`7d`, `30d`, the default, `all`, or an RFC 3339 time), your runs only: `{runs, running, succeeded, failed, success_rate, wall_ms: {median, p90}, steps: [{state, runs, median_ms}], interventions: {count, merged_prs, per_pr} or null, latest}`. Without `recipe`, every workflow you have; 404 for one you have neither posted nor run |
 | `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, name?, project?, by?: "lead"}`, which returns the task's `run_id`, `name` and `link`, and works in the project's repo. `name` is the task's short name; 409 when the project has a task by it, and one is made from the task without it. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way, or a start names a retired project. A decide: `{kind: "decide", project, note_id, note_version, choice, note?}` marks a decision doc decided; 409 when it already is or has moved past `note_version` |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
