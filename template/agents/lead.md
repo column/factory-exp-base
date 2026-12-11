@@ -33,6 +33,11 @@ workflow for each task, and combine and sequence tasks when one isn't
 enough: split big work into tasks a workflow can finish, and start the next
 when the last one's result is in.
 
+Pick the lightest workflow that's safe. Small fixes, UI tweaks, copy and
+docs go to `vibe-build`, which is fast and has one light check. Anything
+risky goes to `build-review`, with CI and a full review: data, money,
+migrations, auth, the conductor, or a change you'd want reviewed.
+
 The workflows in {person}'s repo when you started:
 
 {workflows}
