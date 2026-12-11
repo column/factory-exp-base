@@ -487,6 +487,34 @@ func TestCreateAgent(t *testing.T) {
 	}
 }
 
+// A retired project's agents get no session: the request to create one is
+// refused, as for an agent the app doesn't have.
+func TestRetiredProjectsAgentGetsNoSession(t *testing.T) {
+	repo := buildReviewRepo(t)
+	os.MkdirAll(filepath.Join(repo, "agents"), 0o755)
+	os.WriteFile(filepath.Join(repo, "agents", "lead.md"), []byte("You lead."), 0o644)
+	c, dev, out := newConductor(t, repo)
+	f := newFakeSessions()
+	c.JPow = &JPow{API: f.api(), Person: "Charles"}
+	lead := Agent{Role: "lead"}
+	lead.Project = &struct {
+		Name  string `json:"name"`
+		Brief string `json:"brief"`
+		Repo  string `json:"repo"`
+	}{"docs", "", ""}
+	_, req, _ := dev.AddAgent(lead, "")
+	if err := dev.RetireProject("docs"); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, c)
+	if e := requestError(t, dev, req.ID); !strings.Contains(e, "no agent 1") || len(f.sessions) != 0 {
+		t.Fatalf("request error %q, %d sessions\n%s", e, len(f.sessions), out)
+	}
+	if agents, err := c.App.Agents(context.Background()); err != nil || len(agents) != 0 {
+		t.Fatalf("agents = %+v, %v", agents, err)
+	}
+}
+
 // A task that needs a person goes to its project's lead first, once per
 // wait; a busy lead is asked on a later pass; the lead's answer moves the
 // task on and the next agent hears who answered.

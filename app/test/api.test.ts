@@ -34,6 +34,7 @@ import {
   getProjects,
   getTree,
   postProject,
+  deleteProject,
   CHIEF,
   agentName,
   newRunId,
@@ -127,17 +128,23 @@ function memRepo(): Repo {
     async beat(owner, hb) {
       beats.set(`${owner} ${hb.source}`, hb);
     },
-    async projects(owner) {
-      return projects.filter((p) => p.owner === owner).map(strip);
+    async projects(owner, retired) {
+      return projects.filter((p) => p.owner === owner && (retired || !p.retired_at)).map(strip);
+    },
+    async retireProject(owner, id, at) {
+      const p = projects.find((p) => p.owner === owner && p.id === id && !p.retired_at);
+      if (p) p.retired_at = at;
+      return !!p;
     },
     async addProject(owner, name, brief, repo, lead) {
       if (projects.some((p) => p.owner === owner && p.name === name)) return false;
-      projects.push({ owner, id: projects.length + 1, name, brief, repo, created_at: new Date() });
+      projects.push({ owner, id: projects.length + 1, name, brief, repo, created_at: new Date(), retired_at: null });
       if (lead) await this.addAgent(owner, lead.role, projects.length, lead.message);
       return projects.length;
     },
-    async agents(owner) {
-      return agents.filter((a) => a.owner === owner).map(strip);
+    async agents(owner, retired) {
+      const gone = (a: Agent) => projects.some((p) => p.id === a.project_id && p.retired_at);
+      return agents.filter((a) => a.owner === owner && (retired || !gone(a))).map(strip);
     },
     async addAgent(owner, role, projectId, message) {
       agents.push({ owner, id: agents.length + 1, role, name: null, project_id: projectId, session_id: null, created_at: new Date() });
@@ -480,7 +487,7 @@ test('projects: every project gets a lane by name, then other efforts while they
   });
   const old = new Date(now.getTime() - RECENT - 1000).toISOString();
   const project = (id: number, name: string, created: string): Project => ({
-    id, name, brief: '', repo: null, created_at: new Date(created),
+    id, name, brief: '', repo: null, created_at: new Date(created), retired_at: null,
   });
   const ls = lanes(
     [
@@ -1420,4 +1427,77 @@ test('desk: read from the notebook and the runs, Done through the notebook with 
   assert.equal((await postDeskDone(repo, 'ann', { pr: pr(20) })).status, 200, 'twice is fine');
   assert.deepEqual((await desk(repo, 'ann')).items.map((i) => i.kind), ['doc', 'decision']);
   assert.equal((await desk(repo, 'bob')).count, 0);
+});
+
+test('retiring a project: refused while its tasks run, then it and its agents leave the lists; runs and notebooks stay', async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead', CHIEF] });
+  await postProject(repo, 'ann', { name: 'docs', brief: 'Keep the READMEs short' }); // project 1, lead agent 1
+  await postProject(repo, 'ann', { name: 'Pay', brief: '' }); // project 2, lead agent 2
+  await repo.markApplied('ann', 1, null); // docs' lead has its session; Pay's is still starting
+  await repo.addAgent('ann', 'builder', 1, ''); // agent 3, also in docs, still starting
+  await repo.ensureAgent('ann', CHIEF, '');
+  const add = (run: string, seq: number, type: string, data: Record<string, unknown>) =>
+    repo.addEvent('ann', { run_id: run, seq, type, data: { seq, type, time: '2026-12-11T10:00:00Z', ...data } });
+  await add('r-run', 1, 'run_started', { recipe: 'heartbeat', task: 'Trim', effort: 'docs' });
+  await add('r-wait', 1, 'run_started', { recipe: 'heartbeat', task: 'Ask', effort: 'docs' });
+  await add('r-wait', 2, 'waiting', { state: 'you' });
+  await add('r-pay', 1, 'run_started', { recipe: 'heartbeat', task: 'Pay', effort: 'Pay' });
+  await putNote(repo, 'ann', { scope: 'project:1', name: 'decisions', body: 'short', by: 1 });
+  await putNote(repo, 'ann', { scope: 'agent:1', name: 'state', body: 'idle', by: 1 });
+  const url = (q = '') => new URL(`http://x/api/x${q}`);
+  const retire = (id: string, owner = 'ann') => deleteProject(repo, owner, id, new Date('2026-12-11T12:00:00Z'));
+
+  assert.equal((await retire('9')).status, 404);
+  assert.equal((await retire('1', 'bob')).status, 404, 'only the owner\'s');
+  assert.equal((await retire('x')).status, 400);
+  let r = await retire('1');
+  assert.equal(r.status, 409, 'running and waiting tasks');
+  assert.deepEqual((r.body as { runs: string[] }).runs, ['r-run', 'r-wait']);
+  assert.match((r.body as { error: string }).error, /r-run, r-wait/);
+  await add('r-run', 2, 'run_ended', { end: 'done' });
+  r = await retire('1');
+  assert.deepEqual((r.body as { runs: string[] }).runs, ['r-wait'], 'waiting on a person is not finished');
+  await add('r-wait', 3, 'run_ended', { end: 'cancelled' });
+  const start = { kind: 'start', recipe: 'heartbeat', task: 'one more', project: 'docs' };
+  const { run_id } = (await postRequest(repo, 'ann', start)).body as { run_id: string };
+  assert.deepEqual((await retire('1')).body, { error: `docs has tasks that aren't finished: ${run_id}. Stop them or let them end first`, runs: [run_id] }, 'a task about to start');
+  const q = (await repo.pendingRequests('ann')).find((q) => q.run_id === run_id)!;
+  await repo.markApplied('ann', q.id, 'never started');
+
+  r = await retire('1');
+  assert.deepEqual(r, { status: 200, body: { ok: true, retired_at: new Date('2026-12-11T12:00:00Z') } });
+  assert.deepEqual(await deleteProject(repo, 'ann', '1'), r, 'retiring again changes nothing');
+  assert.deepEqual(
+    (await repo.pendingRequests('ann')).map((q) => [q.kind, (q.data as { agent_id?: number }).agent_id]),
+    [['create_agent', 2], ['create_agent', 4]],
+    'its agents still starting never get a session; the others\' requests stay',
+  );
+
+  const { projects } = (await getProjects(repo, 'ann')).body as { projects: Project[] };
+  assert.deepEqual(projects.map((p) => p.name), ['Pay']);
+  const { agents } = (await getAgents(repo, 'ann')).body as { agents: Agent[] };
+  assert.deepEqual(agents.map((a) => a.id), [2, 4], 'its lead and builder are gone; Pay\'s lead and the chief stay');
+  const t = (await getTree(repo, 'ann', new Date('2026-12-11T12:00:00Z'))).body as Tree;
+  assert.deepEqual(t.projects.map((p) => p.effort), ['Pay'], 'its runs don\'t come back as an effort of their own');
+  assert.equal(t.chief?.id, 4);
+
+  const runs = ((await getRuns(repo, 'ann')).body as { runs: Run[] }).runs;
+  assert.deepEqual(runs.filter((r) => r.effort === 'docs').map((r) => [r.run_id, r.status]), [['r-run', 'done'], ['r-wait', 'cancelled']]);
+  assert.equal(((await getEvents(repo, 'ann', url('?run=r-wait'))).body as { events: EventRow[] }).events.length, 3);
+
+  const notes = (scope: string) => getNotes(repo, 'ann', url(`?scope=${scope}`));
+  assert.deepEqual(((await notes('project:1')).body as { notes: { name: string }[] }).notes.map((n) => n.name), ['decisions']);
+  assert.deepEqual(((await notes('project:docs')).body as { scope: string }).scope, 'project:1');
+  assert.deepEqual(((await notes('agent:1')).body as { notes: { name: string }[] }).notes.map((n) => n.name), ['state']);
+  assert.equal((await getNote(repo, 'ann', '1', url())).status, 200);
+
+  r = await postRequest(repo, 'ann', start);
+  assert.deepEqual(r, { status: 409, body: { error: 'project docs is retired: it takes no new tasks' } });
+  r = await postProject(repo, 'ann', { name: 'docs', brief: '' });
+  assert.deepEqual(r, { status: 409, body: { error: 'docs belongs to a retired project: pick another name' } });
+  assert.equal((await postProject(repo, 'ann', { name: 'Pay', brief: '' })).status, 409);
+  assert.deepEqual((await postProject(repo, 'ann', { name: 'Pay', brief: '' })).body, { error: 'you already have a project named Pay' });
+  assert.deepEqual(await postAgentSession(repo, 'ann', '3', { session_id: 's-3' }), { status: 409, body: { error: "the agent's project is retired" } });
+  assert.equal((await postAgentSession(repo, 'ann', '2', { session_id: 's-2' })).status, 200);
 });

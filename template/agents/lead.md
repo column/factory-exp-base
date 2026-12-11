@@ -84,6 +84,7 @@ END
 Always give a task a `name`: two to four words {person} could say out loud,
 lowercase with dashes, such as `screenshot-paste` or `retire-projects`.
 Names are unique in a project; a 409 means one is taken, so pick another.
+A retired project takes no new tasks (409).
 Write the task in full: the agents that run it see only the task, not this
 conversation.
 

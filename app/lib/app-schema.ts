@@ -81,6 +81,9 @@ export const heartbeats = mysqlTable(
 // project's name, so a name is unique per owner and never changes. repo is
 // where its tasks work, unless a task names another. Its lead is its newest
 // agent with the lead role; lead_session_id is from before agents, unused.
+// A retired project and its agents leave the pages and the API's lists, but
+// keep their rows, so its runs (by name) and notebooks (project:<id>,
+// agent:<id>) stay readable.
 export const projects = mysqlTable(
   'projects',
   {
@@ -92,6 +95,7 @@ export const projects = mysqlTable(
     leadSessionId: varchar('lead_session_id', { length: 255 }),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     archivedAt: timestamp('archived_at'),
+    retiredAt: timestamp('retired_at'),
   },
   (t) => [uniqueIndex('projects_owner_name').on(t.owner, t.name)],
 );

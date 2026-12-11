@@ -4,6 +4,7 @@ import { AgentFrame } from '@/components/agent-frame';
 import { BriefCard } from '@/components/brief-card';
 import { Notebook } from '@/components/notebook';
 import { PanelModes } from '@/components/panel-modes';
+import { RetireProject } from '@/components/retire-project';
 import { TaskList } from '@/components/task-list';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { homeSession, type Agent, type BriefNote, type NoteInfo, type Project, type Run } from '@/lib/api';
@@ -12,7 +13,8 @@ import { homeSession, type Agent, type BriefNote, type NoteInfo, type Project, t
 // and repo, and one mode at a time, Brief first: its brief as its lead keeps
 // it, the lead's chat, its tasks, and its notebook. leadName is the lead's
 // name, renamed in place; tab opens a mode by name, else the panel opens
-// on the project's last mode.
+// on the project's last mode. Retire takes the project out of the factory
+// once its tasks have finished.
 export function ProjectPanel({
   project,
   lead,
@@ -55,6 +57,9 @@ export function ProjectPanel({
               <ArrowUpRight className="size-3.5" />
             </a>
           ) : null}
+          <span className="ml-auto">
+            <RetireProject id={project.id} name={project.name} />
+          </span>
         </div>
       </SheetHeader>
       <PanelModes
