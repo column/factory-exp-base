@@ -48,7 +48,7 @@ func addLead(t *testing.T, dev *DevApp, f *fakeSessions, project string) {
 func endRun(t *testing.T, c *Conductor, id, project, end string, at time.Time) {
 	t.Helper()
 	res := &provider.Result{Status: provider.Completed, Outcome: "done",
-		Note: "opened the PR\n\nline two\nline three\nline four\nline five\nline six\nline seven",
+		Note:   "opened the PR\n\nline two\nline three\nline four\nline five\nline six\nline seven",
 		Fields: map[string]string{"pr": "https://github.com/column/x/pull/" + id}}
 	events := []runner.Event{
 		{Type: runner.RunStarted, Recipe: "build-review", Task: "fix " + id, Effort: project, Workspace: &provider.Workspace{}},
