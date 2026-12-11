@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 
 import { FileDropGuard } from '@/components/file-drop-guard';
@@ -11,9 +11,23 @@ const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 
 const APP_NAME = 'factory-exp';
 
+// BP is the build-time basePath (next.config.js), for the URLs below that
+// Next doesn't prefix itself.
+const BP = process.env.BASE_PATH || '';
+
 export const metadata: Metadata = {
   title: APP_NAME,
   description: 'Run your factory: your chief of staff, your projects and their leads, and what needs you',
+  // Installed on iOS: opens standalone, named Factory, with its own icon.
+  // Next 15 writes only mobile-web-app-capable; iOS before 16.4 reads the
+  // apple- one.
+  appleWebApp: { capable: true, title: 'Factory' },
+  other: { 'apple-mobile-web-app-capable': 'yes' },
+  icons: { apple: `${BP}/apple-touch-icon.png` },
+};
+
+export const viewport: Viewport = {
+  themeColor: '#FFFFFF', // the kit's --color-background, as in manifest.ts
 };
 
 export default function RootLayout({
@@ -23,6 +37,14 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className={inter.variable}>
+      <head>
+        {/* Browsers fetch the manifest without cookies unless its link says
+            use-credentials, and without them the auth proxy turns it away.
+            Next's own link for manifest.ts (later in the head) adds that only
+            on Vercel previews, so this one comes first, and browsers use the
+            first. */}
+        <link rel="manifest" href={`${BP}/manifest.webmanifest`} crossOrigin="use-credentials" />
+      </head>
       <body className="flex min-h-svh bg-background text-foreground">
         <Nav />
         <main className="min-w-0 flex-1">{children}</main>

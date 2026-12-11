@@ -166,6 +166,26 @@ migrations in `drizzle/`):
 Every row's `owner` is the `X-Column-User` of whoever wrote it, and every
 read is scoped to the caller, so each person sees only their own runs.
 
+## Install
+
+The app installs as a standalone app (a PWA): it opens in its own window,
+with no browser tab strip or URL bar, from your dock, taskbar or home screen.
+
+- **Chrome or Edge** (desktop): open https://internalapps.column.com/factory-exp,
+  then the install icon at the right of the address bar, or ⋮ > Cast, save,
+  and share > Install page as app.
+- **Safari on macOS**: File > Add to Dock.
+- **Safari on iOS or iPadOS**: Share > Add to Home Screen.
+
+Installed, the sidebar shows a back arrow (there's no browser back button)
+and Copy link at its foot copies the view you're on, with its open panel, to
+share. Links to GitHub and Home sessions open in your browser.
+
+The manifest is `app/manifest.ts`, with its icons in `public/`. It's fetched
+with credentials (`crossorigin="use-credentials"`, in `app/layout.tsx`) so the
+auth proxy lets it through. There's no service worker: Chrome and Edge install
+without one, and the app has no offline mode.
+
 ## Run locally
 
 You need Node.js 20.9+ and Tailscale. Put this in `.env.local`:
