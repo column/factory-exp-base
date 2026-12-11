@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"factory/loops/provider"
 )
 
 // rolePattern is a role's name, the base name of agents/<role>.md in the
@@ -63,7 +65,7 @@ func (c *Conductor) createAgent(ctx context.Context, req Request) error {
 	sctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 	defer cancel()
 	if a.Session == "" {
-		if a.Session, err = api.Create(sctx); err != nil {
+		if a.Session, err = api.Create(sctx, provider.AgentConfig{}); err != nil {
 			return fmt.Errorf("create the agent's session: %w", err)
 		}
 		if err := c.App.SetAgentSession(ctx, a.ID, a.Session); err != nil {

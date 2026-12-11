@@ -18,6 +18,7 @@ Recipes:
 
 - `heartbeat`: a shell turn, then a wait in the inbox. It proves the conductor.
 - `build-review`: a JPow builder and reviewer, gated by the PR's required checks.
+  The reviewer runs Claude Fable 5.1 (`agent` and `model` on its role); the builder takes JPow's defaults.
 
 Agent roles:
 

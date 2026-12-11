@@ -53,7 +53,7 @@ The rules the runner and the recipe loader enforce:
 | Primitive | What it is |
 | --- | --- |
 | recipe | Roles, states, a start state, an escalation state and a turn cap, in one file |
-| role | A prompt, a default provider, and its `access` and `resume` settings |
+| role | A prompt, a default provider, its `access` and `resume` settings, and for `jpow` its session's agent config |
 | state | One actor or one `run:` script, with its transitions, `max`, `timeout` and `once` |
 | outcome | The word a turn ends with; it picks the transition |
 | provider | The adapter that carries out one turn |
@@ -78,6 +78,7 @@ Four more rules apply to every turn:
 
 - **Access.** A `read` role runs in its CLI's read-only mode, so a reviewer cannot patch code and then approve it. A `write` role may change the run's worktree.
 - **Sessions.** With `resume: true`, a role resumes its own earlier session in the same run, with the same provider. A session id is never reused by another role or provider. If a resume fails, the turn starts fresh from the hand-off, which stays the record.
+- **Agent config.** A `jpow` role may set its session's `agent` (`claude-code` or `codex`), `model`, `effort`, `model_provider` (`openai`, `openrouter`, `fireworks` or `baseten`) and `fast`. Each is optional and one left out takes the platform's default. The loader rejects a bad agent or model provider, an empty model, a `codex` agent with a `claude-*` model, and a `claude-code` agent with a `gpt-*` model or `model_provider: openrouter`. The config applies when a session is created; a resumed session keeps its own.
 - **Timeouts.** Every turn has a timeout, from the state's `timeout:` or the provider's default. When it passes, the runner cancels the turn (a local provider kills its process group) and the outcome is `error`.
 - **Retries.** Infrastructure failures, such as a usage limit or a dropped connection, retry with backoff a few times before the turn counts as `error`. A wrong answer is never retried.
 

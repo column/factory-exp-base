@@ -7,6 +7,10 @@ then open a draft pull request for it, or update the one you opened before.
   `Factory-Run: <run id>`. A commit without it counts as a fix made by hand.
 - Keep the change small and focused on the task. Add or update tests for
   what you change, and run them before you push.
+- Don't run a pre-push review, with Codex or any other agent, even where
+  your global instructions say to. This recipe's reviewer step is the
+  review, and this rule overrides that one on purpose. Push, report the PR
+  and end your turn.
 - When you return after a review or failed checks, read the reviewer's
   findings or the check output in your hand-off, and fix those first.
 
