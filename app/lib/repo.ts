@@ -2,8 +2,8 @@ import 'server-only';
 
 import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
 
-import type { Agent, Ask, EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
-import { agents, asks, events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
+import type { Agent, Ask, EventRow, Heartbeat, Note, NoteInfo, NoteVersion, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
+import { agents, asks, events, heartbeats, notes, noteVersions, projects, recipes, requests } from '@/lib/app-schema';
 import { getAppDb } from '@/lib/db';
 
 const requestColumns = {
@@ -14,6 +14,28 @@ const requestColumns = {
   created_at: requests.createdAt,
   applied_at: requests.appliedAt,
   error: requests.error,
+};
+
+const noteInfoColumns = {
+  id: notes.id,
+  scope: notes.scope,
+  name: notes.name,
+  format: notes.format,
+  version: notes.version,
+  updated_by: notes.updatedBy,
+  updated_at: notes.updatedAt,
+  size: sql<number>`char_length(${notes.body})`.mapWith(Number),
+};
+
+const versionColumns = {
+  version: noteVersions.version,
+  action: noteVersions.action,
+  scope: noteVersions.scope,
+  name: noteVersions.name,
+  format: noteVersions.format,
+  by: noteVersions.by,
+  at: noteVersions.at,
+  size: sql<number>`char_length(${noteVersions.body})`.mapWith(Number),
 };
 
 const eventColumns = { run_id: events.runId, seq: events.seq, type: events.type, data: events.data };
@@ -188,6 +210,107 @@ export const dbRepo: Repo = {
     // mysql2 connects with FOUND_ROWS, so an unchanged name still counts.
     const [res] = await getAppDb().update(agents).set({ name }).where(and(eq(agents.id, id), eq(agents.owner, owner)));
     return res.affectedRows > 0;
+  },
+
+  notes(owner, scope): Promise<NoteInfo[]> {
+    return getAppDb()
+      .select(noteInfoColumns)
+      .from(notes)
+      .where(scope ? and(eq(notes.owner, owner), eq(notes.scope, scope)) : eq(notes.owner, owner))
+      .orderBy(asc(notes.scope), asc(notes.name));
+  },
+
+  async note(owner, id): Promise<Note | undefined> {
+    const [row] = await getAppDb()
+      .select({ ...noteInfoColumns, body: notes.body, created_at: notes.createdAt })
+      .from(notes)
+      .where(and(eq(notes.owner, owner), eq(notes.id, id)));
+    return row;
+  },
+
+  noteHistory(owner, id): Promise<NoteVersion[]> {
+    return getAppDb()
+      .select(versionColumns)
+      .from(noteVersions)
+      .where(and(eq(noteVersions.owner, owner), eq(noteVersions.noteId, id)))
+      .orderBy(desc(noteVersions.version));
+  },
+
+  async noteVersion(owner, id, version) {
+    const [row] = await getAppDb()
+      .select({ ...versionColumns, body: noteVersions.body })
+      .from(noteVersions)
+      .where(and(eq(noteVersions.owner, owner), eq(noteVersions.noteId, id), eq(noteVersions.version, version)));
+    return row;
+  },
+
+  async writeNote(owner, w) {
+    try {
+      return await getAppDb().transaction(async (tx) => {
+        const where =
+          'id' in w
+            ? and(eq(notes.owner, owner), eq(notes.id, w.id))
+            : and(eq(notes.owner, owner), eq(notes.scope, w.scope), eq(notes.name, w.name));
+        const [cur] = await tx
+          .select({ id: notes.id, scope: notes.scope, name: notes.name, version: notes.version })
+          .from(notes)
+          .where(where)
+          .for('update');
+        if (!cur && 'id' in w) return 'missing' as const;
+        if (w.base !== undefined && w.base !== (cur?.version ?? 0)) return 'conflict' as const;
+        const row = { format: w.format, body: w.body, updatedBy: w.by };
+        let id: number, version: number, scope: string, name: string;
+        if (cur) {
+          ({ id, scope, name } = cur);
+          version = cur.version + 1;
+          await tx.update(notes).set({ ...row, version, updatedAt: new Date() }).where(eq(notes.id, id));
+        } else {
+          ({ scope, name } = w as { scope: string; name: string });
+          version = 1;
+          const [res] = await tx.insert(notes).values({ owner, scope, name, version, ...row });
+          id = res.insertId;
+        }
+        await tx.insert(noteVersions).values({ owner, noteId: id, version, action: 'write', scope, name, format: w.format, body: w.body, by: w.by });
+        return { id, version };
+      });
+    } catch (err) {
+      if (duplicateKey(err)) return 'taken';
+      throw err;
+    }
+  },
+
+  async renameNote(owner, id, name, by) {
+    try {
+      return await getAppDb().transaction(async (tx) => {
+        const [cur] = await tx
+          .select({ scope: notes.scope, format: notes.format, body: notes.body, version: notes.version })
+          .from(notes)
+          .where(and(eq(notes.owner, owner), eq(notes.id, id)))
+          .for('update');
+        if (!cur) return 'missing' as const;
+        const version = cur.version + 1;
+        await tx.update(notes).set({ name, version, updatedBy: by, updatedAt: new Date() }).where(eq(notes.id, id));
+        await tx.insert(noteVersions).values({ owner, noteId: id, version, action: 'rename', scope: cur.scope, name, format: cur.format, body: cur.body, by });
+        return { version };
+      });
+    } catch (err) {
+      if (duplicateKey(err)) return 'taken';
+      throw err;
+    }
+  },
+
+  deleteNote(owner, id, by) {
+    return getAppDb().transaction(async (tx) => {
+      const [cur] = await tx
+        .select({ scope: notes.scope, name: notes.name, format: notes.format, body: notes.body, version: notes.version })
+        .from(notes)
+        .where(and(eq(notes.owner, owner), eq(notes.id, id)))
+        .for('update');
+      if (!cur) return false;
+      await tx.delete(notes).where(eq(notes.id, id));
+      await tx.insert(noteVersions).values({ owner, noteId: id, version: cur.version + 1, action: 'delete', scope: cur.scope, name: cur.name, format: cur.format, body: cur.body, by });
+      return true;
+    });
   },
 
   asks(owner): Promise<Ask[]> {

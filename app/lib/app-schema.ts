@@ -3,6 +3,7 @@ import {
   index,
   int,
   json,
+  mediumtext,
   mysqlEnum,
   mysqlTable,
   primaryKey,
@@ -132,4 +133,46 @@ export const asks = mysqlTable(
     why: varchar('why', { length: 500 }),
   },
   (t) => [primaryKey({ columns: [t.owner, t.runId, t.waitSeq] })],
+);
+
+// notes are the notebook: named documents, markdown or JSON, that agents
+// (and the person) keep under a scope: 'factory' (the person's whole
+// factory), 'project:<id>' or 'agent:<id>'. Agents organize them however
+// they like; a name may hold slashes. version counts every write, rename
+// and delete, each kept in note_versions.
+export const notes = mysqlTable(
+  'notes',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    owner: varchar('owner', { length: 255 }).notNull(),
+    scope: varchar('scope', { length: 32 }).notNull(),
+    name: varchar('name', { length: 200 }).notNull(),
+    format: mysqlEnum('format', ['markdown', 'json']).notNull(),
+    body: mediumtext('body').notNull(),
+    version: int('version').notNull(),
+    updatedBy: varchar('updated_by', { length: 32 }).notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('notes_owner_scope_name').on(t.owner, t.scope, t.name)],
+);
+
+// note_versions is each note's history: one row per write, rename or
+// delete, with the note as it was after it. A deleted note's history stays.
+export const noteVersions = mysqlTable(
+  'note_versions',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    owner: varchar('owner', { length: 255 }).notNull(),
+    noteId: bigint('note_id', { mode: 'number', unsigned: true }).notNull(),
+    version: int('version').notNull(),
+    action: mysqlEnum('action', ['write', 'rename', 'delete']).notNull(),
+    scope: varchar('scope', { length: 32 }).notNull(),
+    name: varchar('name', { length: 200 }).notNull(),
+    format: mysqlEnum('format', ['markdown', 'json']).notNull(),
+    body: mediumtext('body').notNull(),
+    by: varchar('by', { length: 32 }).notNull(),
+    at: timestamp('at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('note_versions_owner_note_version').on(t.owner, t.noteId, t.version)],
 );

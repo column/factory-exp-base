@@ -43,6 +43,13 @@
       "when": 1797019486733,
       "tag": "0005_agent_names",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1797019996582,
+      "tag": "0006_notebook",
+      "breakpoints": true
     }
   ]
 }

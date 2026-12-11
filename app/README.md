@@ -31,9 +31,10 @@ One page, **Command** (`/`):
   you, one that failed or ran out of turns, or a request that couldn't
   apply). `j`/`k` move between them. Tasks under no project show as
   Unfiled while they're recent. Your agents are listed at the foot by
-  name; a click opens one in a side panel (`?agent=`) with its chat, and
-  a double-click renames it. New agent starts one from a role in your
-  repo's `agents/`; New project creates the project with its lead.
+  name; a click opens one in a side panel (`?agent=`) with its chat and
+  its notebook, and a double-click renames it. New agent starts one from a
+  role in your repo's `agents/`; New project creates the project with its
+  lead.
 - **The project's lead** (its newest agent with the `lead` role) fills the
   rest: its Home session in a frame, to talk to in place (`LeadSlot`),
   with its name under it, renamed in place.
@@ -41,6 +42,8 @@ One page, **Command** (`/`):
 - **Asks**: only while something in the project waits on you, a thin line
   above the lead with the question and its answers. Answer it, or leave it
   to the lead.
+- **Notebook**, in the project's header: a side panel (`?proj=`) with
+  the project's brief, repo and lead, and its notebook to browse and edit.
 - **Tasks**, folded away below the lead: each task opens in a side panel
   with its history, its agent, and Stop.
 - **A health dot** in the corner: green, or red when the last tick failed
@@ -68,6 +71,12 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
 | `GET /api/schema` | The newest migration the database has, so the tick holds back an app that needs a newer one |
+| `GET /api/notebook?scope=` | The documents in a notebook, without bodies: `factory`, `project:<id or name>` or `agent:<id>`; no scope lists every scope |
+| `PUT /api/notebook` | Writes a document: `{scope, name, body, format?, base_version?, by?}` makes or updates it by name, `{id, body, ...}` by id. `format` is `markdown` (default) or `json`, and a JSON body may be the JSON itself. `base_version` refuses a write on top of one the writer hasn't read (409). `by` is the writing agent's id |
+| `GET /api/notebook/:id` | A document with its body; `?version=n` for an earlier version |
+| `GET /api/notebook/:id/history` | Every version, newest first, even after a delete |
+| `PATCH /api/notebook/:id` | Renames: `{name, by?}`; 409 when the scope has one by that name |
+| `DELETE /api/notebook/:id?by=` | Deletes a document; its history stays |
 | `GET /api/events?run=` | A run's event log |
 | `POST /api/events` | Appends one event; 409 when the run already has that seq |
 | `GET /api/runs` | One line per run, folded from the events |
@@ -95,6 +104,11 @@ migrations in `drizzle/`):
   started here. A project's lead is its newest agent with the `lead` role.
   An agent with no name goes by one from its role and project, such as
   "Payments lead".
+- `notes`: the notebook. Named documents, markdown or JSON, under a scope
+  (`factory`, `project:<id>` or `agent:<id>`), unique by name in it.
+  Agents keep them as they like; nothing imposes sections.
+- `note_versions`: every write, rename and delete of a note, with the note
+  as it was after it.
 - `asks`: each question the conductor put to a lead (a run's wait), and
   whether and why the lead left it for you. Needs you shows a task "with
   lead" until the lead answers or leaves it.

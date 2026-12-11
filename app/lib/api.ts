@@ -77,6 +77,47 @@ export const LEAD = 'lead';
 // left_at and why are set when the lead left it for the person.
 export type Ask = { run_id: string; wait_seq: number; agent_id: number; asked_at: Date; left_at: Date | null; why: string | null };
 
+export type NoteFormat = 'markdown' | 'json';
+
+// NoteInfo is a document in a notebook, without its body. scope is
+// 'factory', 'project:<id>' or 'agent:<id>'; updated_by is 'person' or
+// 'agent:<id>'.
+export type NoteInfo = {
+  id: number;
+  scope: string;
+  name: string;
+  format: NoteFormat;
+  version: number;
+  updated_by: string;
+  updated_at: Date;
+  size: number; // the body's length
+};
+
+export type Note = NoteInfo & { body: string; created_at: Date };
+
+// NoteVersion is one entry in a document's history: the document as it was
+// after a write, a rename or its delete.
+export type NoteVersion = {
+  version: number;
+  action: 'write' | 'rename' | 'delete';
+  scope: string;
+  name: string;
+  format: NoteFormat;
+  by: string;
+  at: Date;
+  size: number;
+};
+
+// NoteWrite is one write to a notebook: to the document with id, or to the
+// one named name in scope, made if there is none. base is the version the
+// writer last read; a write on top of another one is refused.
+export type NoteWrite = ({ id: number } | { scope: string; name: string }) & {
+  format: NoteFormat;
+  body: string;
+  by: string;
+  base?: number;
+};
+
 // Repo is the app's tables. Every method reads or writes only the given
 // owner's rows.
 export interface Repo {
@@ -125,6 +166,21 @@ export interface Repo {
   // renameAgent sets an agent's name, or clears it with null; false when
   // the owner has no such agent.
   renameAgent(owner: string, id: number, name: string | null): Promise<boolean>;
+  // notes lists the documents in one scope, or in every scope, by name.
+  notes(owner: string, scope?: string): Promise<NoteInfo[]>;
+  note(owner: string, id: number): Promise<Note | undefined>;
+  // noteHistory lists a document's versions, newest first, even once it
+  // was deleted.
+  noteHistory(owner: string, id: number): Promise<NoteVersion[]>;
+  noteVersion(owner: string, id: number, version: number): Promise<(NoteVersion & { body: string }) | undefined>;
+  // writeNote returns the document's id and new version; 'missing' when
+  // there is no document with that id, 'conflict' when base isn't its
+  // version, and 'taken' when two writers made the same name at once.
+  writeNote(owner: string, w: NoteWrite): Promise<{ id: number; version: number } | 'missing' | 'conflict' | 'taken'>;
+  renameNote(owner: string, id: number, name: string, by: string): Promise<{ version: number } | 'missing' | 'taken'>;
+  // deleteNote removes a document and keeps its history; false when there
+  // is no such document.
+  deleteNote(owner: string, id: number, by: string): Promise<boolean>;
   // asks returns the questions put to leads, oldest first.
   asks(owner: string): Promise<Ask[]>;
   // addAsk records a question put to a lead; asking again changes nothing.
@@ -723,6 +779,165 @@ export async function postLeave(repo: Repo, owner: string, body: unknown): Promi
   if (!p.success) return bad(p.error);
   const found = await repo.leaveAsk(owner, p.data.run_id, p.data.wait_seq, p.data.why);
   return found ? ok({ ok: true }) : { status: 404, body: { error: 'no such question' } };
+}
+
+// MAX_NOTE is the most a document's body holds, in bytes.
+export const MAX_NOTE = 512 * 1024;
+
+// noteScope makes a notebook scope canonical: 'factory', 'project:<id>'
+// (or the project's name) or 'agent:<id>', for a project or agent the owner
+// has.
+export function noteScope(raw: string, projects: Pick<Project, 'id' | 'name'>[], agents: Pick<Agent, 'id'>[]): string | { error: string } {
+  raw = raw.trim();
+  if (raw === 'factory') return raw;
+  const m = /^(project|agent):(.+)$/.exec(raw);
+  if (m?.[1] === 'project') {
+    const p = projects.find((p) => String(p.id) === m[2] || p.name === m[2]);
+    return p ? `project:${p.id}` : { error: `no project ${m[2]}` };
+  }
+  if (m?.[1] === 'agent') {
+    const a = agents.find((a) => String(a.id) === m[2]);
+    return a ? `agent:${a.id}` : { error: `no agent ${m[2]}` };
+  }
+  return { error: "a scope is 'factory', 'project:<id or name>' or 'agent:<id>'" };
+}
+
+// noteName checks a document's name: one line, at most 200 characters.
+// Slashes are fine; agents may use them as folders.
+export function noteName(name: string): string | { error: string } {
+  name = name.trim();
+  if (!name || name.length > 200) return { error: 'a document name is 1 to 200 characters' };
+  if (/\p{Cc}/u.test(name)) return { error: 'a document name is one line of plain text' };
+  return name;
+}
+
+// noteBody checks a document's body against its format. A JSON document
+// may come as JSON itself, which is kept pretty-printed.
+export function noteBody(format: NoteFormat | undefined, body: unknown): { format: NoteFormat; body: string } | { error: string } {
+  if (typeof body !== 'string') {
+    if (format === 'markdown' || body === undefined) return { error: 'a markdown body is a string' };
+    body = JSON.stringify(body, null, 2);
+    format = 'json';
+  }
+  const text = body as string;
+  if (Buffer.byteLength(text) > MAX_NOTE) return { error: `a document is at most ${MAX_NOTE / 1024} KB` };
+  if (format === 'json') {
+    try {
+      JSON.parse(text);
+    } catch {
+      return { error: 'the body is not valid JSON' };
+    }
+  }
+  return { format: format ?? 'markdown', body: text };
+}
+
+const by = z.union([z.number().int().min(1), z.literal('person')]).optional();
+const byLabel = (b: number | 'person' | undefined) => (typeof b === 'number' ? `agent:${b}` : 'person');
+
+const noteWriteBody = z.object({
+  id: z.number().int().min(1).optional(),
+  scope: z.string().max(100).optional(),
+  name: z.string().max(400).optional(),
+  format: z.enum(['markdown', 'json']).optional(),
+  body: z.unknown(),
+  base_version: z.number().int().min(1).optional(),
+  by,
+});
+
+const noteId = (id: string) => {
+  const n = Number(id);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+};
+
+// GET /api/notebook?scope=: the documents in a scope, or in every scope,
+// without their bodies.
+export async function getNotes(repo: Repo, owner: string, url: URL): Promise<Result> {
+  const raw = url.searchParams.get('scope');
+  if (!raw) return ok({ notes: await repo.notes(owner) });
+  const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+  const scope = noteScope(raw, projects, agents);
+  if (typeof scope !== 'string') return bad(scope.error);
+  return ok({ scope, notes: await repo.notes(owner, scope) });
+}
+
+// GET /api/notebook/:id, or ?version=n for an earlier version.
+export async function getNote(repo: Repo, owner: string, id: string, url: URL): Promise<Result> {
+  const n = noteId(id);
+  if (!n) return bad('bad document id');
+  const v = url.searchParams.get('version');
+  if (v) {
+    const version = noteId(v);
+    const row = version && (await repo.noteVersion(owner, n, version));
+    return row ? ok({ id: n, ...row }) : { status: 404, body: { error: 'no such version' } };
+  }
+  const note = await repo.note(owner, n);
+  return note ? ok(note) : { status: 404, body: { error: 'no such document' } };
+}
+
+// GET /api/notebook/:id/history: every version of a document, newest
+// first.
+export async function getNoteHistory(repo: Repo, owner: string, id: string): Promise<Result> {
+  const n = noteId(id);
+  if (!n) return bad('bad document id');
+  const versions = await repo.noteHistory(owner, n);
+  return versions.length ? ok({ versions }) : { status: 404, body: { error: 'no such document' } };
+}
+
+// PUT /api/notebook: writes a document, by id or by scope and name (made
+// when there is none). With base_version, the write is refused with a 409
+// when the document has changed since.
+export async function putNote(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = noteWriteBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const d = p.data;
+  const b = noteBody(d.format, d.body);
+  if ('error' in b) return bad(b.error);
+  let target: { id: number } | { scope: string; name: string };
+  if (d.id) target = { id: d.id };
+  else {
+    if (!d.scope || d.name === undefined) return bad('a write names a document: its id, or its scope and name');
+    const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+    const scope = noteScope(d.scope, projects, agents);
+    if (typeof scope !== 'string') return bad(scope.error);
+    const name = noteName(d.name);
+    if (typeof name !== 'string') return bad(name.error);
+    target = { scope, name };
+  }
+  const r = await repo.writeNote(owner, { ...target, ...b, by: byLabel(d.by), base: d.base_version });
+  if (r === 'missing') return { status: 404, body: { error: 'no such document' } };
+  if (r === 'conflict') return { status: 409, body: { error: 'the document changed since that version: read it again' } };
+  if (r === 'taken') return { status: 409, body: { error: 'another write made that document just now: try again' } };
+  return ok({ ok: true, ...r });
+}
+
+const renameNoteBody = z.object({ name: z.string().max(400), by });
+
+// PATCH /api/notebook/:id: renames a document; 409 when its scope has one
+// by that name.
+export async function patchNote(repo: Repo, owner: string, id: string, body: unknown): Promise<Result> {
+  const n = noteId(id);
+  if (!n) return bad('bad document id');
+  const p = renameNoteBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const name = noteName(p.data.name);
+  if (typeof name !== 'string') return bad(name.error);
+  const r = await repo.renameNote(owner, n, name, byLabel(p.data.by));
+  if (r === 'missing') return { status: 404, body: { error: 'no such document' } };
+  if (r === 'taken') return { status: 409, body: { error: `there is already a document named ${name} there` } };
+  return ok({ ok: true, ...r });
+}
+
+// DELETE /api/notebook/:id, with ?by=<agent id> from an agent. The
+// document's history stays.
+export async function deleteNote(repo: Repo, owner: string, id: string, url: URL): Promise<Result> {
+  const n = noteId(id);
+  if (!n) return bad('bad document id');
+  const raw = url.searchParams.get('by');
+  const agent = raw ? noteId(raw) : undefined;
+  if (raw && !agent) return bad('by is your agent id');
+  return (await repo.deleteNote(owner, n, byLabel(agent)))
+    ? ok({ ok: true })
+    : { status: 404, body: { error: 'no such document' } };
 }
 
 // newRunId makes a run id: the time in UTC, then random hex. conductor/dev.go

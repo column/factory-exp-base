@@ -2,7 +2,21 @@
 
 import { revalidatePath } from 'next/cache';
 
-import { agentInput, LEAD, nameInput, projectInput, runIdPattern } from '@/lib/api';
+import {
+  agentInput,
+  deleteNote,
+  getNote,
+  getNoteHistory,
+  LEAD,
+  nameInput,
+  patchNote,
+  projectInput,
+  putNote,
+  runIdPattern,
+  type Note,
+  type NoteFormat,
+  type NoteVersion,
+} from '@/lib/api';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
 
@@ -84,4 +98,49 @@ export async function renameAgent(id: number, name: string) {
   if (n && typeof n === 'object') throw new Error(n.error);
   if (!(await dbRepo.renameAgent(await owner(), id, n))) throw new Error('no such agent');
   revalidatePath('/');
+}
+
+// The notebook from the pages: the same handlers agents call through the
+// API, as the person. Each returns what the API would, or an error to show.
+
+type Failed = { error: string };
+
+const failed = (r: { status: number; body: unknown }): Failed | undefined =>
+  r.status >= 400 ? { error: (r.body as Failed).error ?? 'something went wrong' } : undefined;
+
+const url = (q = '') => new URL(`http://app/${q}`);
+
+export async function readNote(id: number, version?: number): Promise<(Note & { action?: NoteVersion['action'] }) | Failed> {
+  const r = await getNote(dbRepo, await owner(), String(id), url(version ? `?version=${version}` : ''));
+  return failed(r) ?? (r.body as Note);
+}
+
+export async function noteHistory(id: number): Promise<NoteVersion[] | Failed> {
+  const r = await getNoteHistory(dbRepo, await owner(), String(id));
+  return failed(r) ?? (r.body as { versions: NoteVersion[] }).versions;
+}
+
+// writeNote writes a document by id on top of base, or makes one by scope
+// and name.
+export async function writeNote(
+  target: { id: number; base?: number } | { scope: string; name: string },
+  format: NoteFormat,
+  body: string,
+): Promise<{ id: number; version: number } | Failed> {
+  const w = 'id' in target ? { id: target.id, base_version: target.base } : target;
+  const r = await putNote(dbRepo, await owner(), { ...w, format, body, by: 'person' });
+  revalidatePath('/');
+  return failed(r) ?? (r.body as { id: number; version: number });
+}
+
+export async function renameNote(id: number, name: string): Promise<{ version: number } | Failed> {
+  const r = await patchNote(dbRepo, await owner(), String(id), { name, by: 'person' });
+  revalidatePath('/');
+  return failed(r) ?? (r.body as { version: number });
+}
+
+export async function removeNote(id: number): Promise<{ ok: true } | Failed> {
+  const r = await deleteNote(dbRepo, await owner(), String(id), url());
+  revalidatePath('/');
+  return failed(r) ?? { ok: true };
 }

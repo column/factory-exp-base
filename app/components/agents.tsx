@@ -18,7 +18,7 @@ export function Agents({ agents }: { agents: RailAgent[] }) {
   if (agents.length === 0) return null;
   const open = (id: number) => {
     const p = new URLSearchParams(params);
-    p.delete('run');
+    for (const k of ['run', 'proj', 'tab']) p.delete(k);
     p.set('agent', String(id));
     router.push(`${pathname}?${p}`, { scroll: false });
   };

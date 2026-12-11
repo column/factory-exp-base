@@ -1,4 +1,6 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { NotebookPen } from 'lucide-react';
 
 import { Asks } from '@/components/asks';
 import { HealthDot } from '@/components/health-dot';
@@ -6,12 +8,15 @@ import { Keys } from '@/components/keys';
 import { LeadSlot } from '@/components/lead-slot';
 import { NewProject } from '@/components/new-project';
 import { projectHref, ProjectRail } from '@/components/project-rail';
+import { AgentName } from '@/components/agent-name';
 import { AgentPanel } from '@/components/agent-panel';
+import { ProjectPanel } from '@/components/project-panel';
 import { RunPanel } from '@/components/run-panel';
 import { SideSheet } from '@/components/side-sheet';
 import { Tasks } from '@/components/tasks';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, deriveRuns, history, LEAD, runIdPattern, type RequestRow } from '@/lib/api';
+import { Button } from '@/components/ui/button';
+import { agentName, deriveRuns, history, LEAD, leadOf, runIdPattern, type RequestRow } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
@@ -20,7 +25,8 @@ import { health, lanes, needsYou } from '@/lib/view';
 // The command view: the person's projects down the left, and the selected
 // one's lead to talk to, with what waits on them there above it and its
 // tasks folded away below. ?project= picks the project; ?run= opens a task
-// beside it, and ?agent= an agent.
+// beside it, ?agent= an agent (&tab=notebook for its notebook), and ?proj=
+// a project's details and notebook.
 export const dynamic = 'force-dynamic';
 
 const screen = 'h-[calc(100svh_-_var(--column-nav-height,0px))]';
@@ -29,11 +35,13 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const session = await getCurrentSession();
   if (!session) return <Padded><NoUser /></Padded>;
   const owner = session.user;
-  const { project: picked, run: open, agent: openAgent, all } = await searchParams;
+  const { project: picked, run: open, agent: openAgent, proj: openProject, tab, all } = await searchParams;
   const now = new Date();
   let data;
   try {
-    const [events, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents] = await Promise.all([
+    // The notebook of the agent or project open beside the page, if any.
+    const scope = open ? undefined : openAgent ? `agent:${openAgent}` : openProject ? `project:${openProject}` : undefined;
+    const [events, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents, notes] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.roles(owner),
@@ -44,13 +52,14 @@ export default async function Command({ searchParams }: { searchParams: Promise<
       dbRepo.heartbeats(owner),
       dbRepo.projects(owner),
       open && runIdPattern.test(open) ? dbRepo.events(owner, open) : Promise.resolve([]),
+      scope ? dbRepo.notes(owner, scope) : Promise.resolve([]),
     ]);
-    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, openEvents };
+    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, openEvents, notes };
   } catch (err) {
     logger.warn({ err }, 'failed to load the command view');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
-  const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents } = data;
+  const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents, notes } = data;
   const rail = lanes(runs, projects, now, all === '1', agents);
   const canLead = roles.includes(LEAD);
   const pulse = health(beats, now);
@@ -91,6 +100,9 @@ export default async function Command({ searchParams }: { searchParams: Promise<
     .map((q) => ({ ...q, task: runs.find((r) => r.run_id === q.run_id)?.task }));
   const opened = history(openEvents);
   const agent = agents.find((a) => String(a.id) === openAgent);
+  const project = projects.find((p) => String(p.id) === openProject);
+  const projectLead = project && leadOf(agents, project.id);
+  const who: Record<string, string> = { person: 'you', ...Object.fromEntries(agents.map((a) => [`agent:${a.id}`, agentName(a, projects)])) };
   const leadName = lane.lead ? agentName(lane.lead, projects) : undefined;
 
   return (
@@ -114,6 +126,14 @@ export default async function Command({ searchParams }: { searchParams: Promise<
               </p>
             ) : null}
           </div>
+          {lane.project ? (
+            <Button asChild size="xs" variant="muted">
+              <Link href={`${projectHref(lane.effort)}&proj=${lane.project.id}`} scroll={false}>
+                <NotebookPen />
+                Notebook
+              </Link>
+            </Button>
+          ) : null}
           {dot}
         </header>
         {pulse.failed ? (
@@ -147,7 +167,16 @@ export default async function Command({ searchParams }: { searchParams: Promise<
         </SideSheet>
       ) : agent ? (
         <SideSheet param="agent" wide>
-          <AgentPanel agent={agent} projects={projects} />
+          <AgentPanel agent={agent} projects={projects} notes={notes} who={who} tab={tab} />
+        </SideSheet>
+      ) : project ? (
+        <SideSheet param="proj" wide>
+          <ProjectPanel
+            project={project}
+            lead={projectLead ? <AgentName id={projectLead.id} name={agentName(projectLead, projects)} /> : undefined}
+            notes={notes}
+            who={who}
+          />
         </SideSheet>
       ) : null}
     </div>

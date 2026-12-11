@@ -1,6 +1,9 @@
 // What the pages show, folded from runs, requests and heartbeats. Plain
 // functions with relative imports, so `npm test` reaches them.
 import { leadOf, outcomes, type Agent, type Ask, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { span, time } from './time';
+
+export { ago, span } from './time';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -13,8 +16,6 @@ const DAY = 24 * 60 * MIN;
 export const RECENT = 3 * DAY;
 
 export const active = (r: Run) => r.status === 'running' || r.status === 'waiting';
-
-const time = (iso: string) => (iso ? Date.parse(iso) : 0);
 
 // Health is whether the conductor is alive, from its heartbeats.
 export type Health = {
@@ -101,22 +102,6 @@ export function needsYou(
     ended: runs.filter((r) => (r.status === 'failed' || r.status === 'exhausted') && within(time(r.updated_at))),
     refused: recent.filter((q) => q.error && q.applied_at && within(q.applied_at.getTime())),
   };
-}
-
-// ago says how long ago t was, briefly: 40s, 3m, 2h, 5d.
-export function ago(t: Date | string, now: Date): string {
-  return span(now.getTime() - (typeof t === 'string' ? time(t) : t.getTime()));
-}
-
-// span says how long ms is, briefly.
-export function span(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return m % 60 && h < 10 ? `${h}h ${m % 60}m` : `${h}h`;
-  return `${Math.floor(h / 24)}d`;
 }
 
 // elapsed is how long a run has taken: so far, or until it ended.
