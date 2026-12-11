@@ -42,6 +42,7 @@ type Handoff struct {
 	Own      *Output     `json:"own,omitempty"`      // this role's last output
 	Scripts  []ScriptRun `json:"scripts,omitempty"`  // scripts since this role last acted
 	Note     string      `json:"note,omitempty"`     // the person's note after an answer
+	NoteBy   string      `json:"note_by,omitempty"`  // who answered, when not the person
 
 	// Script turns. Previous is set for them too: the last actor's output.
 	Command string `json:"command,omitempty"`

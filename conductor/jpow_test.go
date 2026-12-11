@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"factory/loops/provider"
+	"factory/loops/runner"
 )
 
 // fakeSessions is the Sessions API in memory, behind the same Do the proxy
@@ -483,5 +484,68 @@ func TestCreateAgent(t *testing.T) {
 	c.JPow = nil
 	if err := c.createAgent(context.Background(), req); err == nil || !strings.Contains(err.Error(), "dev mode") {
 		t.Fatalf("dev: %v", err)
+	}
+}
+
+// A task that needs a person goes to its project's lead first, once per
+// wait; a busy lead is asked on a later pass; the lead's answer moves the
+// task on and the next agent hears who answered.
+func TestLeadIsAsked(t *testing.T) {
+	c, dev, out := newConductor(t, buildReviewRepo(t))
+	f := newFakeSessions()
+	c.JPow = &JPow{API: f.api(), Person: "Charles", Poll: 10 * time.Millisecond}
+	c.Drive = 200 * time.Millisecond
+	lead := Agent{Role: "lead", Session: "lead-1"}
+	lead.Project = &struct {
+		Name  string `json:"name"`
+		Brief string `json:"brief"`
+		Repo  string `json:"repo"`
+	}{"docs", "", ""}
+	dev.AddAgent(lead, "")
+	f.sessions["lead-1"] = &fakeSession{status: "idle"}
+	dev.Do(context.Background(), "POST", "/api/requests/1/applied", []byte(`{}`)) // the lead exists already
+
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "tighten the README", "effort": "docs"})
+	tick(t, c)
+	// The lead is busy talking to Charles when the builder gets stuck.
+	f.add("lead-1", SessionEvent{Type: "user_message_chunk", Text: "what's next?"})
+	f.reply("api-1", `{"outcome": "stuck", "note": "which README?"}`)
+	tick(t, c)
+	tick(t, c)
+	run := runOf(t, c, start.RunID)
+	if run.Status != "waiting" || len(f.sessions["lead-1"].events) != 1 {
+		t.Fatalf("run = %+v, lead events %d\n%s", run, len(f.sessions["lead-1"].events), out)
+	}
+	f.reply("lead-1", "Next is the README.")
+	tick(t, c)
+	tick(t, c) // asked once
+	evs := f.sessions["lead-1"].events
+	q := evs[len(evs)-1].Text
+	for _, want := range []string{fmt.Sprintf("factory-question: %s/%d", run.ID, run.WaitSeq), "project docs", "tighten the README",
+		"Waiting at: you", "go: goes to build", "drop: goes to cancelled", "the builder at build, outcome stuck", "which README?",
+		"--app factory-exp --data @- /api/requests", `"wait_seq": ` + fmt.Sprint(run.WaitSeq), `"outcome": "<drop|go>"`, `"by": "lead"`, "/api/asks/leave"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("question lacks %q:\n%s", want, q)
+		}
+	}
+	if n := strings.Count(fmt.Sprint(evs), "factory-question"); n != 1 {
+		t.Fatalf("asked %d times", n)
+	}
+	st, _ := dev.load()
+	if len(st.Asks) != 1 || st.Asks[0].AgentID != 1 {
+		t.Fatalf("asks = %+v", st.Asks)
+	}
+
+	// The lead answers.
+	dev.AddRequest("answer", run.ID, map[string]any{"outcome": "go", "note": "the top-level one", "wait_seq": run.WaitSeq, "by": "lead"})
+	tick(t, c)
+	events, _ := c.App.Events(context.Background(), run.ID)
+	if a := events[run.WaitSeq]; a.Type != runner.Answered || a.By != "lead" {
+		t.Fatalf("answer = %+v", a)
+	}
+	// The builder resumes its session, and hears who answered.
+	b := f.sessions["api-1"].events
+	if last := b[len(b)-1].Text; !strings.Contains(last, "## Note from lead, answering for Charles\n\nthe top-level one") {
+		t.Fatalf("builder's hand-off:\n%s", last)
 	}
 }

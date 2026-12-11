@@ -51,6 +51,9 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
+| `POST /api/requests` | An answer from outside the pages, such as a lead's: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`. 409 when the task moved on or already has an answer on its way |
+| `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
+| `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
 | `GET /api/agents` | Your agents, each with its project's name, brief and repo |
 | `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
@@ -80,6 +83,9 @@ migrations in `drizzle/`):
   before agents and unused.
 - `agents`: role, project and JPow session of each agent you started here.
   A project's lead is its newest agent with the `lead` role.
+- `asks`: each question the conductor put to a lead (a run's wait), and
+  whether and why the lead left it for you. Needs you shows a task "with
+  lead" until the lead answers or leaves it.
 
 Every row's `owner` is the `X-Column-User` of whoever wrote it, and every
 read is scoped to the caller, so each person sees only their own runs.

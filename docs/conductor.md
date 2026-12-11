@@ -61,6 +61,33 @@ project's name, brief and repo, and the first message. Each step checks
 whether an earlier pass did it. A project's lead is its newest agent with
 the `lead` role.
 
+## Questions go to the lead first
+
+When a task waits on a person and its project has a lead, the conductor
+puts the question to the lead first (`conductor/leads.go`), once per wait:
+the task, the step and why it stopped, the answers it takes and where each
+leads, the last agent output, and the exact calls to answer it or leave it
+for the person:
+
+```sh
+internalappsproxy-client --app factory-exp --data @- /api/requests <<'EOF'
+{"kind": "answer", "run_id": "...", "wait_seq": 7, "outcome": "go", "note": "...", "by": "lead"}
+EOF
+internalappsproxy-client --app factory-exp --data @- /api/asks/leave <<'EOF'
+{"run_id": "...", "wait_seq": 7, "why": "one line for the person"}
+EOF
+```
+
+The lead's session acts as the person, so the app takes its answer like
+theirs, but marked `by: lead`: the runner records who answered, the next
+agent's hand-off says the note is the lead's, and the answer doesn't count
+as the person stepping in. When the lead is busy (its session refuses the
+message), the next pass asks again; a lead whose session has closed isn't
+asked. `PUT /api/asks` records each question, so it is asked once. Until
+the lead answers, Needs you shows the task "with lead"; the person can
+answer at any time, and the first answer wins: the app refuses an answer
+while another is pending or once the task moved on.
+
 ## Agent turns
 
 A role with `provider: jpow` takes its turns in JPow sessions owned by the

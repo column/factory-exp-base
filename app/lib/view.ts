@@ -1,6 +1,6 @@
 // What the pages show, folded from runs, requests and heartbeats. Plain
 // functions with relative imports, so `npm test` reaches them.
-import { leadOf, outcomes, type Agent, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { leadOf, outcomes, type Agent, type Ask, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -68,7 +68,10 @@ export function lanes(runs: Run[], projects: Project[], now: Date, all = false, 
     .sort((a, b) => Number(!a.effort) - Number(!b.effort) || latest(b) - latest(a));
 }
 
-export type Waiting = Run & { outcomes: string[]; pending?: string };
+// Waiting is a task waiting on the person. lead is set when the conductor
+// asked the project's lead: "asked" until the lead answers or leaves it for
+// the person, with why.
+export type Waiting = Run & { outcomes: string[]; pending?: string; lead?: 'asked' | 'left'; why?: string };
 
 // NeedsYou is what waits on the person: runs to answer, runs that failed or
 // ran out of turns, and requests the conductor could not apply.
@@ -80,16 +83,21 @@ export function needsYou(
   pending: RequestRow[],
   recent: RequestRow[],
   now: Date,
+  asks: Ask[] = [],
 ): NeedsYou {
   const within = (t: number) => now.getTime() - t <= RECENT;
   return {
     waiting: runs
       .filter((r) => r.status === 'waiting')
-      .map((r) => ({
-        ...r,
-        outcomes: outcomes(recipes, r.recipe, r.state),
-        pending: pending.find((q) => q.run_id === r.run_id && q.kind !== 'start')?.kind,
-      })),
+      .map((r): Waiting => {
+        const ask = asks.find((a) => a.run_id === r.run_id && a.wait_seq === r.wait_seq);
+        return {
+          ...r,
+          outcomes: outcomes(recipes, r.recipe, r.state),
+          pending: pending.find((q) => q.run_id === r.run_id && q.kind !== 'start')?.kind,
+          ...(ask ? { lead: ask.left_at ? 'left' : 'asked', why: ask.why ?? undefined } : {}),
+        };
+      }),
     ended: runs.filter((r) => (r.status === 'failed' || r.status === 'exhausted') && within(time(r.updated_at))),
     refused: recent.filter((q) => q.error && q.applied_at && within(q.applied_at.getTime())),
   };

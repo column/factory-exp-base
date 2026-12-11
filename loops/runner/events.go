@@ -58,6 +58,7 @@ type Event struct {
 	// answer
 	Outcome string `json:"outcome,omitempty"`
 	Note    string `json:"note,omitempty"`
+	By      string `json:"by,omitempty"` // who answered, when not the person who owns the run
 
 	// run_ended
 	End string `json:"end,omitempty"`

@@ -78,7 +78,8 @@ type Run struct {
 	ID      string `json:"run_id"`
 	Recipe  string `json:"recipe"`
 	Task    string `json:"task"`
-	Status  string `json:"status"` // running, waiting, or how it ended
+	Effort  string `json:"effort,omitempty"` // its project's name
+	Status  string `json:"status"`           // running, waiting, or how it ended
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 	PR      string `json:"pr,omitempty"`
@@ -150,6 +151,25 @@ func (a App) Agents(ctx context.Context) ([]Agent, error) {
 	var out struct{ Agents []Agent }
 	err := a.call(ctx, "GET", "/api/agents", nil, &out)
 	return out.Agents, err
+}
+
+// Ask is a question the conductor put to a project's lead: a run's wait.
+type Ask struct {
+	RunID   string `json:"run_id"`
+	WaitSeq int    `json:"wait_seq"`
+	AgentID int64  `json:"agent_id"`
+}
+
+// Asks returns the questions put to leads.
+func (a App) Asks(ctx context.Context) ([]Ask, error) {
+	var out struct{ Asks []Ask }
+	err := a.call(ctx, "GET", "/api/asks", nil, &out)
+	return out.Asks, err
+}
+
+// AddAsk records that a lead was asked about a wait.
+func (a App) AddAsk(ctx context.Context, ask Ask) error {
+	return a.call(ctx, "PUT", "/api/asks", ask, nil)
 }
 
 // SetAgentSession records the session created for an agent.

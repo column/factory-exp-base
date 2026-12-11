@@ -52,7 +52,11 @@ func Handoff(in provider.Handoff, marker, person string) string {
 		}
 	}
 	if in.Note != "" {
-		p("## Note from %s\n\n%s\n\n", person, strings.TrimSpace(in.Note))
+		from := person
+		if in.NoteBy != "" {
+			from = fmt.Sprintf("%s, answering for %s", in.NoteBy, person)
+		}
+		p("## Note from %s\n\n%s\n\n", from, strings.TrimSpace(in.Note))
 	}
 
 	p("## Rules\n\n")

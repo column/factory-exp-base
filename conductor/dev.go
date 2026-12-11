@@ -49,6 +49,7 @@ type devState struct {
 	Roles      []string                   `json:"roles,omitempty"`
 	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
 	Agents     []Agent                    `json:"agents,omitempty"`
+	Asks       []Ask                      `json:"asks,omitempty"`
 }
 
 var (
@@ -134,6 +135,17 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			return nil, &StatusError{Status: 409, Body: `{"error":"seq_taken"}`}
 		}
 		st.Events = append(st.Events, devEvent{in, time.Now().UTC()})
+		out = map[string]bool{"ok": true}
+	case route == "GET /api/asks":
+		out = map[string]any{"asks": append([]Ask{}, st.Asks...)}
+	case route == "PUT /api/asks":
+		var in Ask
+		if err := json.Unmarshal(body, &in); err != nil || in.RunID == "" || in.WaitSeq < 1 || in.AgentID < 1 {
+			return nil, &StatusError{Status: 400, Body: "run_id, wait_seq and agent_id are required"}
+		}
+		if !slices.ContainsFunc(st.Asks, func(a Ask) bool { return a.RunID == in.RunID && a.WaitSeq == in.WaitSeq }) {
+			st.Asks = append(st.Asks, in)
+		}
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/agents":
 		out = map[string]any{"agents": append([]Agent{}, st.Agents...)}
@@ -287,7 +299,7 @@ func deriveRuns(events []devEvent) []Run {
 		r.Status, r.WaitSeq = "running", 0
 		switch ev.Type {
 		case runner.RunStarted:
-			r.Recipe, r.Task = ev.Recipe, ev.Task
+			r.Recipe, r.Task, r.Effort = ev.Recipe, ev.Task, ev.Effort
 		case runner.StateEntered:
 			r.State, r.Reason = ev.State, ev.Reason
 		case runner.Waiting:
