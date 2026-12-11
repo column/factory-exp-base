@@ -58,6 +58,12 @@ func (r *Runner) Drive(ctx context.Context) (string, error) {
 
 // Answer records a person's answer to a waiting run and drives it on.
 func (r *Runner) Answer(ctx context.Context, outcome, note string) (string, error) {
+	return r.AnswerAs(ctx, "", outcome, note)
+}
+
+// AnswerAs records an answer given on the person's behalf by someone they
+// named, such as an agent they trust with the question, and drives on.
+func (r *Runner) AnswerAs(ctx context.Context, by, outcome, note string) (string, error) {
 	return r.locked(ctx, func(d *drive) error {
 		if d.s.phase != phWaiting {
 			return fmt.Errorf("run is not waiting on a person")
@@ -66,7 +72,7 @@ func (r *Runner) Answer(ctx context.Context, outcome, note string) (string, erro
 		if _, ok := st.Target(outcome); !ok {
 			return fmt.Errorf("state %s takes one of %v", d.s.cur, st.Outcomes())
 		}
-		return d.emit(&Event{Type: Answered, State: d.s.cur, Outcome: outcome, Note: note})
+		return d.emit(&Event{Type: Answered, State: d.s.cur, Outcome: outcome, Note: note, By: by})
 	})
 }
 
@@ -435,7 +441,7 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 		case e.Kind == kindHuman && !slices.ContainsFunc(h[since+i:], func(x entry) bool {
 			return x.Kind == kindActor && x.Result.Status == provider.Completed
 		}):
-			in.Note = e.Result.Note
+			in.Note, in.NoteBy = e.Result.Note, e.By
 		}
 	}
 	return in
@@ -476,7 +482,11 @@ func (d *drive) report(ev *Event) {
 		fmt.Fprintf(d.Out, "waiting on a person in %s%s\n  answer with: loop answer %s <%s> \"<note>\"\n",
 			ev.State, suffix(ev.Reason), d.ID, strings.Join(st.Outcomes(), "|"))
 	case Answered:
-		fmt.Fprintf(d.Out, "   answer: %s%s\n", ev.Outcome, suffix(ev.Note))
+		by := ""
+		if ev.By != "" {
+			by = " by " + ev.By
+		}
+		fmt.Fprintf(d.Out, "   answer%s: %s%s\n", by, ev.Outcome, suffix(ev.Note))
 	case RunEnded:
 		fmt.Fprintf(d.Out, "run ended: %s%s\n", ev.End, suffix(ev.Reason))
 	}

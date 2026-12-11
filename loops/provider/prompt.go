@@ -96,7 +96,11 @@ func (l Local) prompt(in Handoff, worktree string) string {
 		}
 	}
 	if in.Note != "" {
-		p("## Note from the person\n\n%s\n\n", in.Note)
+		from := "the person"
+		if in.NoteBy != "" {
+			from = in.NoteBy + ", answering for the person"
+		}
+		p("## Note from %s\n\n%s\n\n", from, in.Note)
 	}
 	p("## How to end your turn\n\nYour final message is a JSON object with two fields, outcome and note.\n")
 	p("- outcome is one of: %s. Use \"stuck\" only if you cannot go on without a person.\n", strings.Join(in.Outcomes, ", "))

@@ -171,7 +171,7 @@ function StepLine({ step, now }: { step: Step; now: Date }) {
     case 'answer':
       return line(
         <>
-          You answered <Badge variant="outline">{step.outcome}</Badge>
+          {step.by ? 'The lead answered' : 'You answered'} <Badge variant="outline">{step.outcome}</Badge>
         </>,
         step.note ? <p className="text-paragraph-sm whitespace-pre-wrap text-muted-foreground">{step.note}</p> : null,
       );

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   type Agent,
+  type Ask,
   type EventRow,
   type Heartbeat,
   type Kind,
@@ -19,6 +20,11 @@ import {
   homeSession,
   homeUrl,
   agentInput,
+  deriveRuns,
+  getAsks,
+  postLeave,
+  postRequest,
+  putAsk,
   getAgents,
   leadOf,
   postAgentSession,
@@ -50,6 +56,7 @@ function memRepo(): Repo {
   const beats = new Map<string, Heartbeat>();
   const projects: (Project & { owner: string })[] = [];
   const agents: (Agent & { owner: string })[] = [];
+  const asks: (Ask & { owner: string })[] = [];
   const roles = new Map<string, string[]>();
   const strip = <T extends { owner: string }>({ owner: _, ...row }: T) => row;
   return {
@@ -110,6 +117,18 @@ function memRepo(): Repo {
       agents.push({ owner, id: agents.length + 1, role, project_id: projectId, session_id: null, created_at: new Date() });
       await this.addRequest(owner, 'create_agent', null, { agent_id: agents.length, message });
       return agents.length;
+    },
+    async asks(owner) {
+      return asks.filter((a) => a.owner === owner).map(strip);
+    },
+    async addAsk(owner, runId, waitSeq, agentId) {
+      if (asks.some((a) => a.owner === owner && a.run_id === runId && a.wait_seq === waitSeq)) return;
+      asks.push({ owner, run_id: runId, wait_seq: waitSeq, agent_id: agentId, asked_at: new Date(), left_at: null, why: null });
+    },
+    async leaveAsk(owner, runId, waitSeq, why) {
+      const a = asks.find((a) => a.owner === owner && a.run_id === runId && a.wait_seq === waitSeq);
+      if (a) Object.assign(a, { left_at: new Date(), why });
+      return !!a;
     },
     async setAgentSession(owner, id, session) {
       const a = agents.find((a) => a.owner === owner && a.id === id && (a.session_id ?? session) === session);
@@ -544,4 +563,49 @@ test('the schema endpoint says which migration the database has, for holding bac
   const res = await getSchema(memRepo());
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, { latest: 1797014694779 });
+});
+
+test('a lead answers a waiting task through the API, and the first answer wins', async () => {
+  const repo = memRepo();
+  await post(repo, 'ann', heartbeat.slice(0, 7)); // waiting in you, at seq 7
+  await repo.putRecipes('ann', fixture, []);
+  const answer = { kind: 'answer', run_id: run, wait_seq: 7, outcome: 'done', note: 'the brief covers it', by: 'lead' };
+  assert.equal((await postRequest(repo, 'ann', { ...answer, outcome: 'ship' })).status, 400, 'an outcome the step takes');
+  assert.equal((await postRequest(repo, 'ann', { ...answer, wait_seq: 6 })).status, 409, 'the wait the task is in now');
+  assert.equal((await postRequest(repo, 'ann', { ...answer, by: 'bob' })).status, 400);
+  assert.equal((await postRequest(repo, 'bob', answer)).status, 404, 'only the owner\'s tasks');
+  assert.equal((await postRequest(repo, 'ann', answer)).status, 202);
+  assert.equal((await postRequest(repo, 'ann', { ...answer, outcome: 'again', by: undefined })).status, 409, 'one answer at a time');
+  const [q] = await repo.pendingRequests('ann');
+  assert.deepEqual([q.kind, q.run_id, q.data], ['answer', run, { outcome: 'done', note: 'the brief covers it', wait_seq: 7, by: 'lead' }]);
+});
+
+test('asks: asked once per wait, "with lead" until the lead answers or leaves it', async () => {
+  const repo = memRepo();
+  await post(repo, 'ann', heartbeat.slice(0, 7));
+  await repo.putRecipes('ann', fixture, []);
+  const ask = { run_id: run, wait_seq: 7, agent_id: 1 };
+  assert.equal((await putAsk(repo, 'ann', ask)).status, 200);
+  assert.equal((await putAsk(repo, 'ann', { ...ask, agent_id: 2 })).status, 200, 'asking again changes nothing');
+  assert.equal((await putAsk(repo, 'ann', { ...ask, wait_seq: 0 })).status, 400);
+  const asks = ((await getAsks(repo, 'ann')).body as { asks: Ask[] }).asks;
+  assert.deepEqual(asks.map((a) => [a.run_id, a.wait_seq, a.agent_id]), [[run, 7, 1]]);
+
+  const runs = deriveRuns((await repo.events('ann')) as EventRow[]);
+  const waiting = (a: Ask[]) => needsYou(runs, fixture, [], [], new Date(), a).waiting[0];
+  assert.equal(waiting(asks).lead, 'asked');
+  assert.equal(waiting([]).lead, undefined);
+
+  assert.equal((await postLeave(repo, 'ann', { run_id: run, wait_seq: 7, why: '' })).status, 400, 'a why is required');
+  assert.equal((await postLeave(repo, 'ann', { run_id: run, wait_seq: 8, why: 'x' })).status, 404);
+  assert.equal((await postLeave(repo, 'ann', { run_id: run, wait_seq: 7, why: 'It changes the scope.' })).status, 200);
+  const left = waiting(await repo.asks('ann'));
+  assert.deepEqual([left.lead, left.why], ['left', 'It changes the scope.']);
+});
+
+test('a lead\'s answer is not a step-in, and the history says who answered', () => {
+  const events = [...(heartbeat.slice(0, 7) as EventRow[]), { run_id: run, seq: 8, type: 'answer', data: { state: 'you', outcome: 'done', by: 'lead' } }];
+  assert.deepEqual(stepIns(events), []);
+  const a = history(events)!.steps.find((s) => s.kind === 'answer');
+  assert.equal(a?.kind === 'answer' && a.by, 'lead');
 });

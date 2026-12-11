@@ -28,23 +28,24 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const now = new Date();
   let data;
   try {
-    const [events, recipes, roles, agents, pending, recent, beats, projects, openEvents] = await Promise.all([
+    const [events, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.roles(owner),
       dbRepo.agents(owner),
+      dbRepo.asks(owner),
       dbRepo.pendingRequests(owner),
       dbRepo.recentRequests(owner, 100),
       dbRepo.heartbeats(owner),
       dbRepo.projects(owner),
       open && runIdPattern.test(open) ? dbRepo.events(owner, open) : Promise.resolve([]),
     ]);
-    data = { runs: deriveRuns(events), recipes, roles, agents, pending, recent, beats, projects, openEvents };
+    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, openEvents };
   } catch (err) {
     logger.warn({ err }, 'failed to load the command view');
     return <NoDatabase error={err instanceof Error ? err.message : String(err)} />;
   }
-  const { runs, recipes, roles, agents, pending, recent, beats, projects, openEvents } = data;
+  const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents } = data;
   const map = lanes(runs, projects, now, all === '1', agents);
   const opened = history(openEvents);
 
@@ -73,7 +74,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
           </span>
         </div>
       </div>
-      <NeedsYou needs={needsYou(runs, recipes, pending, recent, now)} now={now} failed={pulse.failed} since={pulse.tick?.at} />
+      <NeedsYou needs={needsYou(runs, recipes, pending, recent, now, asks)} now={now} failed={pulse.failed} since={pulse.tick?.at} />
       {map.length ? (
         <RunMap lanes={map} recipes={recipes} now={now} all={all === '1'} canLead={roles.includes(LEAD)} />
       ) : (

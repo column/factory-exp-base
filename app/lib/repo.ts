@@ -2,8 +2,8 @@ import 'server-only';
 
 import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
 
-import type { Agent, EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
-import { agents, events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
+import type { Agent, Ask, EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
+import { agents, asks, events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
 import { getAppDb } from '@/lib/db';
 
 const requestColumns = {
@@ -172,6 +172,33 @@ export const dbRepo: Repo = {
       .where(
         and(eq(agents.id, id), eq(agents.owner, owner), or(isNull(agents.sessionId), eq(agents.sessionId, session))),
       );
+    return res.affectedRows > 0;
+  },
+
+  asks(owner): Promise<Ask[]> {
+    return getAppDb()
+      .select({
+        run_id: asks.runId,
+        wait_seq: asks.waitSeq,
+        agent_id: asks.agentId,
+        asked_at: asks.askedAt,
+        left_at: asks.leftAt,
+        why: asks.why,
+      })
+      .from(asks)
+      .where(eq(asks.owner, owner))
+      .orderBy(asc(asks.askedAt));
+  },
+
+  async addAsk(owner, runId, waitSeq, agentId) {
+    await getAppDb().insert(asks).values({ owner, runId, waitSeq, agentId }).onDuplicateKeyUpdate({ set: { owner } });
+  },
+
+  async leaveAsk(owner, runId, waitSeq, why) {
+    const [res] = await getAppDb()
+      .update(asks)
+      .set({ leftAt: new Date(), why })
+      .where(and(eq(asks.owner, owner), eq(asks.runId, runId), eq(asks.waitSeq, waitSeq)));
     return res.affectedRows > 0;
   },
 };

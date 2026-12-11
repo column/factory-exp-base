@@ -112,3 +112,21 @@ export const agents = mysqlTable(
   },
   (t) => [index('agents_owner').on(t.owner, t.archivedAt)],
 );
+
+// asks are the questions the conductor put to a project's lead: one per
+// wait of a run, unique so it asks once. The lead answers through POST
+// /api/requests like anyone, or leaves the question for the person with a
+// one-line why.
+export const asks = mysqlTable(
+  'asks',
+  {
+    owner: varchar('owner', { length: 255 }).notNull(),
+    runId: varchar('run_id', { length: 64 }).notNull(),
+    waitSeq: int('wait_seq').notNull(),
+    agentId: bigint('agent_id', { mode: 'number', unsigned: true }).notNull(),
+    askedAt: timestamp('asked_at').notNull().defaultNow(),
+    leftAt: timestamp('left_at'),
+    why: varchar('why', { length: 500 }),
+  },
+  (t) => [primaryKey({ columns: [t.owner, t.runId, t.waitSeq] })],
+);

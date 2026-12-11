@@ -65,6 +65,10 @@ export type Agent = { id: number; role: string; project_id: number | null; sessi
 // LEAD is the role that makes an agent its project's lead.
 export const LEAD = 'lead';
 
+// Ask is a question the conductor put to a project's lead: a run's wait.
+// left_at and why are set when the lead left it for the person.
+export type Ask = { run_id: string; wait_seq: number; agent_id: number; asked_at: Date; left_at: Date | null; why: string | null };
+
 // Repo is the app's tables. Every method reads or writes only the given
 // owner's rows.
 export interface Repo {
@@ -102,6 +106,13 @@ export interface Repo {
   // setAgentSession records an agent's session once: it returns false when
   // the owner has no such agent, or it already has another session.
   setAgentSession(owner: string, id: number, session: string): Promise<boolean>;
+  // asks returns the questions put to leads, oldest first.
+  asks(owner: string): Promise<Ask[]>;
+  // addAsk records a question put to a lead; asking again changes nothing.
+  addAsk(owner: string, runId: string, waitSeq: number, agentId: number): Promise<void>;
+  // leaveAsk marks a question left for the person; false when there is no
+  // such question.
+  leaveAsk(owner: string, runId: string, waitSeq: number, why: string): Promise<boolean>;
 }
 
 // Turn is one turn of a run as its events tell it so far.
@@ -386,6 +397,7 @@ type EventData = {
   session?: string;
   outcome?: string;
   note?: string;
+  by?: string;
   handle?: { session?: string; url?: string };
   result?: {
     status?: string;
@@ -406,7 +418,7 @@ export type Step =
   | { kind: 'turn'; at: string; turn: Turn }
   | { kind: 'limit'; at: string; state: string; reason: string }
   | { kind: 'wait'; at: string; state: string; reason?: string }
-  | { kind: 'answer'; at: string; state: string; outcome: string; note?: string }
+  | { kind: 'answer'; at: string; state: string; outcome: string; note?: string; by?: string }
   | { kind: 'end'; at: string; end: string; reason?: string };
 
 type Folded = { run: Run; steps: Step[]; open: Map<number, Turn> };
@@ -489,7 +501,14 @@ function fold(f: Folded, row: EventRow) {
       f.steps.push({ kind: 'wait', at, state: ev.state ?? r.state, reason: r.reason });
       break;
     case 'answer':
-      f.steps.push({ kind: 'answer', at, state: ev.state ?? r.state, outcome: ev.outcome ?? '', note: ev.note || undefined });
+      f.steps.push({
+        kind: 'answer',
+        at,
+        state: ev.state ?? r.state,
+        outcome: ev.outcome ?? '',
+        note: ev.note || undefined,
+        ...(ev.by ? { by: ev.by } : {}),
+      });
       break;
     case 'run_ended':
       r.status = ev.end ?? 'ended';
@@ -542,8 +561,8 @@ export function history(events: EventRow[]): { run: Run; steps: Step[] } | undef
 export type StepIn = { run_id: string; recipe: string; state: string; kind: 'answer' | 'stop' | 'session' };
 
 // stepIns finds every answer, stop and session intervention in the events.
-// A stop ends a run cancelled with a reason; a recipe's own final cancelled
-// state ends it with none.
+// An answer a lead gave isn't the person's. A stop ends a run cancelled with
+// a reason; a recipe's own final cancelled state ends it with none.
 export function stepIns(events: EventRow[]): StepIn[] {
   const at = new Map<string, { recipe: string; state: string }>();
   const out: StepIn[] = [];
@@ -553,7 +572,7 @@ export function stepIns(events: EventRow[]): StepIn[] {
     at.set(row.run_id, r);
     if (row.type === 'run_started') r.recipe = ev.recipe ?? '';
     if (row.type === 'state_entered') r.state = ev.state ?? '';
-    if (row.type === 'answer') out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'answer' });
+    if (row.type === 'answer' && !ev.by) out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'answer' });
     for (const _ of row.type === 'turn_finished' ? (ev.result?.interventions ?? []) : []) {
       out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'session' });
     }
@@ -568,6 +587,64 @@ export function stepIns(events: EventRow[]): StepIn[] {
 export function outcomes(recipes: RecipeInfo[], recipe: string, state: string): string[] {
   const on = recipes.find((r) => r.name === recipe)?.states.find((s) => s.name === state)?.on;
   return on ? Object.keys(on).sort() : [];
+}
+
+const answerBody = z.object({
+  kind: z.literal('answer'),
+  run_id: z.string().regex(runIdPattern),
+  wait_seq: z.number().int().min(1),
+  outcome: z.string().min(1).max(64),
+  note: z.string().max(4000).optional(),
+  by: z.literal(LEAD).optional(),
+});
+
+// POST /api/requests: an answer from outside the pages, such as a project's
+// lead answering the question the conductor put to it. It must answer the
+// wait the run is in now, with an outcome the step takes; the first answer
+// wins, so one is refused while another is pending or once the run moved on.
+export async function postRequest(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = answerBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const { run_id, wait_seq, outcome, note, by } = p.data;
+  const [events, recipes, pending] = await Promise.all([repo.events(owner, run_id), repo.recipes(owner), repo.pendingRequests(owner)]);
+  const run = history(events)?.run;
+  if (!run) return { status: 404, body: { error: 'no such task' } };
+  if (run.status !== 'waiting' || run.wait_seq !== wait_seq) {
+    return { status: 409, body: { error: 'the task is no longer waiting there: it was answered or moved on' } };
+  }
+  if (pending.some((q) => q.run_id === run_id && q.kind !== 'start')) {
+    return { status: 409, body: { error: 'the task already has an answer or a stop on its way' } };
+  }
+  const allowed = outcomes(recipes, run.recipe, run.state);
+  if (!allowed.includes(outcome)) return bad(`outcome must be one of: ${allowed.join(', ')}`);
+  await repo.addRequest(owner, 'answer', run_id, { outcome, note: note ?? '', wait_seq, ...(by ? { by } : {}) });
+  return { status: 202, body: { ok: true } };
+}
+
+const askBody = z.object({ run_id: z.string().regex(runIdPattern), wait_seq: z.number().int().min(1), agent_id: z.number().int().min(1) });
+
+// GET /api/asks: the questions the conductor put to leads.
+export async function getAsks(repo: Repo, owner: string): Promise<Result> {
+  return ok({ asks: await repo.asks(owner) });
+}
+
+// PUT /api/asks: the conductor records that it asked a lead about a wait.
+export async function putAsk(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = askBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  await repo.addAsk(owner, p.data.run_id, p.data.wait_seq, p.data.agent_id);
+  return ok({ ok: true });
+}
+
+const leaveBody = z.object({ run_id: z.string().regex(runIdPattern), wait_seq: z.number().int().min(1), why: z.string().trim().min(1).max(500) });
+
+// POST /api/asks/leave: a lead leaves a question for the person, with a
+// one-line why that Needs you shows.
+export async function postLeave(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = leaveBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const found = await repo.leaveAsk(owner, p.data.run_id, p.data.wait_seq, p.data.why);
+  return found ? ok({ ok: true }) : { status: 404, body: { error: 'no such question' } };
 }
 
 // newRunId makes a run id: the time in UTC, then random hex. conductor/dev.go

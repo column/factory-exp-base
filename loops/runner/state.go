@@ -26,6 +26,7 @@ type entry struct {
 	Role    string
 	Kind    string
 	Resumed bool
+	By      string // who answered, for an answer given on the person's behalf
 	Result  provider.Result
 }
 
@@ -88,7 +89,7 @@ func (s *state) apply(ev Event) {
 	case Waiting:
 		s.phase = phWaiting
 	case Answered:
-		s.history = append(s.history, entry{State: ev.State, Kind: kindHuman,
+		s.history = append(s.history, entry{State: ev.State, Kind: kindHuman, By: ev.By,
 			Result: provider.Result{Status: provider.Completed, Outcome: ev.Outcome, Note: ev.Note}})
 		clear(s.entries)
 		s.turns, s.phase = 0, phDone

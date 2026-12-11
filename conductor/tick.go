@@ -74,6 +74,9 @@ type Conductor struct {
 	AppName string
 	Exec    Exec
 
+	closed map[string]bool // lead sessions found closed, which are never asked again
+	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
+
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
 }
@@ -217,6 +220,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 			errs = append(errs, fmt.Errorf("run %s: %w", run.ID, err))
 		}
 	}
+	if err := c.askLeads(ctx, runs); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -243,6 +249,7 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 	var d struct {
 		Recipe, Task, Effort, Outcome, Note string
 		Repo, Base                          string // the repo a start works in, and the branch its task's branch starts from
+		By                                  string // who answered, when not the person: "lead"
 		WaitSeq                             int    `json:"wait_seq"`
 	}
 	if err := json.Unmarshal(req.Data, &d); err != nil {
@@ -291,13 +298,16 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		case w == len(events)-1:
 		case events[w+1].Type != runner.Answered:
 			return fmt.Errorf("the run is no longer waiting where this answer was given (event %d)", d.WaitSeq)
-		case events[w+1].Outcome == d.Outcome && events[w+1].Note == d.Note:
+		case events[w+1].Outcome == d.Outcome && events[w+1].Note == d.Note && events[w+1].By == d.By:
 			return nil // applied by an earlier tick
 		default:
 			return fmt.Errorf("that wait was already answered with %s", events[w+1].Outcome)
 		}
 		fmt.Fprintf(c.Out, "request %d: answer %s with %s\n", req.ID, req.RunID, d.Outcome)
-		drive = func(ctx context.Context) (string, error) { return r.Answer(ctx, d.Outcome, d.Note) }
+		if d.By != "" && d.By != "lead" {
+			return fmt.Errorf("bad answerer %q", d.By)
+		}
+		drive = func(ctx context.Context) (string, error) { return r.AnswerAs(ctx, d.By, d.Outcome, d.Note) }
 	case "stop":
 		reason := "stopped from the factory app"
 		if d.Note != "" {

@@ -24,8 +24,13 @@ export function NeedsYou({ needs, now, failed, since }: { needs: Needs; now: Dat
         ) : null}
         {waiting.map((r) => (
           <RunRow key={r.run_id} run={r.run_id} point={homeUrl(r.point?.url)} className="space-y-2 rounded-none p-3">
-            <Title task={r.task} detail={`${r.recipe} · waiting at ${r.state}${r.effort ? ` · ${r.effort}` : ''}`} when={ago(r.updated_at, now)} />
+            <Title
+              task={r.task}
+              detail={`${r.recipe} · ${r.lead === 'asked' && !r.pending ? 'with lead' : 'waiting'} at ${r.state}${r.effort ? ` · ${r.effort}` : ''}`}
+              when={ago(r.updated_at, now)}
+            />
             {r.reason ? <p className="text-paragraph-sm text-muted-foreground">Why: {r.reason}</p> : null}
+            {r.lead === 'left' && r.why ? <p className="text-paragraph-sm">Lead left it for you: {r.why}</p> : null}
             <AnswerForm run={r.run_id} waitSeq={r.wait_seq} outcomes={r.outcomes} pending={r.pending} />
           </RunRow>
         ))}
