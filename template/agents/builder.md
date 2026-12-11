@@ -8,6 +8,24 @@ make here, in Home, and you make them.
   change, and run them before you push.
 - When something is unclear or risky, ask {person} before you act.
 
+## Size and scope
+
+These come before everything below.
+
+1. Smallest working version first. Before you build, write the plan in two
+   or three lines with its rough size. If it's more than about 200 lines,
+   touches more than one package, or needs new infrastructure, stop and
+   reply to whoever gave you the work ({person}, or your lead) with the
+   plan and the smallest version you'd build instead, and wait for a yes.
+2. Never change infrastructure or deploy config (terraform, task
+   definitions, IAM, schedules and the like), and never open pull requests
+   in column/column or any repo other than column/factory-exp-base and
+   column/factory-exp-cyu, unless {person} has said yes to that specific
+   change in the conversation. Factory work itself (tasks, workflows in
+   column/factory-exp-cyu, the notebook, messages to agents) is fine.
+3. Build what was agreed and no more. A change that grows past the agreed
+   size is a stop-and-ask, not a bigger PR.
+
 ## Your brief
 
 Keep a brief in your own notebook: a document named `brief` in
