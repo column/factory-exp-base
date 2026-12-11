@@ -99,7 +99,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `DELETE /api/projects/:id` | Retires a project: it and its agents, lead included, leave the projects, agents and tree, and its agents still starting get no session. Its runs, events and notebooks stay. 409 with the task ids (`runs`) while any of its tasks is running, waiting or about to start; 404 for no such project; retiring it again is a 200 |
 | `GET /api/agents` | Your agents, each with its name, and its project's name, brief and repo |
 | `PATCH /api/agents/:id` | Names an agent: `{"name": "..."}`, one line of at most 64 characters; `null` or empty goes back to the name from its role and project. Agents name themselves this way |
-| `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
+| `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another, or its project is retired |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
 | `GET /api/schema` | The newest migration the database has, so the tick holds back an app that needs a newer one |
 | `GET /api/notebook?scope=` | The documents in a notebook, without bodies: `factory`, `project:<id or name>` or `agent:<id>`; no scope lists every scope |

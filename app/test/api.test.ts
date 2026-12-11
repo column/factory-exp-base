@@ -887,4 +887,6 @@ test('retiring a project: refused while its tasks run, then it and its agents le
   assert.deepEqual(r, { status: 409, body: { error: 'docs belongs to a retired project: pick another name' } });
   assert.equal((await postProject(repo, 'ann', { name: 'Pay', brief: '' })).status, 409);
   assert.deepEqual((await postProject(repo, 'ann', { name: 'Pay', brief: '' })).body, { error: 'you already have a project named Pay' });
+  assert.deepEqual(await postAgentSession(repo, 'ann', '3', { session_id: 's-3' }), { status: 409, body: { error: "the agent's project is retired" } });
+  assert.equal((await postAgentSession(repo, 'ann', '2', { session_id: 's-2' })).status, 200);
 });

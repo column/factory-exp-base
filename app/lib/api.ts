@@ -468,12 +468,17 @@ const agentSessionBody = z.object({ session_id: z.string().refine((s) => session
 
 // POST /api/agents/:id/session: the conductor records the session it
 // created for an agent. Recording the same one again is fine; another is a
-// 409, so an agent never changes sessions under the person.
+// 409, so an agent never changes sessions under the person. So is one for
+// an agent of a retired project, which gets none.
 export async function postAgentSession(repo: Repo, owner: string, id: string, body: unknown): Promise<Result> {
   const n = Number(id);
   if (!Number.isSafeInteger(n) || n < 1) return bad('bad agent id');
   const p = agentSessionBody.safeParse(body);
   if (!p.success) return bad(p.error);
+  const live = (await repo.agents(owner)).some((a) => a.id === n);
+  if (!live && (await repo.agents(owner, true)).some((a) => a.id === n)) {
+    return { status: 409, body: { error: "the agent's project is retired" } };
+  }
   if (await repo.setAgentSession(owner, n, p.data.session_id)) return ok({ ok: true });
   const exists = (await repo.agents(owner, true)).some((a) => a.id === n);
   return exists ? { status: 409, body: { error: 'the agent has another session' } } : { status: 404, body: { error: 'no such agent' } };
@@ -870,7 +875,8 @@ export async function postProject(repo: Repo, owner: string, body: unknown): Pro
 // it, or a retired one, which keeps its name so its runs stay filed under
 // it.
 export async function takenName(repo: Repo, owner: string, name: string): Promise<string> {
-  const p = (await repo.projects(owner, true)).find((p) => p.name === name);
+  // The unique key compares names without case, as MySQL does.
+  const p = (await repo.projects(owner, true)).find((p) => p.name.toLowerCase() === name.toLowerCase());
   return p?.retired_at
     ? `${name} belongs to a retired project: pick another name`
     : `you already have a project named ${name}`;
@@ -882,30 +888,36 @@ export async function takenName(repo: Repo, owner: string, name: string): Promis
 // its tasks isn't finished, waiting on a person included, or is about to
 // start. Retiring a retired project again changes nothing. The project's
 // agents that have no session yet never get one: their create_agent requests
-// are dropped.
+// are dropped, again on a retry.
+//
+// ponytail: a start that checks the project just before it is retired can
+// still land just after. Lock the project row in both if that ever happens.
 export async function deleteProject(repo: Repo, owner: string, id: string, now = new Date()): Promise<Result> {
   const n = Number(id);
   if (!Number.isSafeInteger(n) || n < 1) return bad('bad project id');
   const p = (await repo.projects(owner, true)).find((p) => p.id === n);
   if (!p) return { status: 404, body: { error: 'no such project' } };
-  if (p.retired_at) return ok({ ok: true, retired_at: p.retired_at });
-  const [events, pending, agents] = await Promise.all([repo.events(owner), repo.pendingRequests(owner), repo.agents(owner, true)]);
-  const open = deriveRuns(events)
-    .filter((r) => r.effort === p.name && active(r))
-    .map((r) => r.run_id);
-  for (const q of pending) {
-    const effort = (q.data as { effort?: string } | null)?.effort;
-    if (q.kind === 'start' && effort === p.name && q.run_id && !open.includes(q.run_id)) open.push(q.run_id);
+  // Pending requests first: the conductor posts a run's first event before
+  // it marks the start applied, so a start is in one or the other.
+  const pending = await repo.pendingRequests(owner);
+  if (!p.retired_at) {
+    const open = deriveRuns(await repo.events(owner))
+      .filter((r) => r.effort === p.name && active(r))
+      .map((r) => r.run_id);
+    for (const q of pending) {
+      const effort = (q.data as { effort?: string } | null)?.effort;
+      if (q.kind === 'start' && effort === p.name && q.run_id && !open.includes(q.run_id)) open.push(q.run_id);
+    }
+    if (open.length) {
+      return { status: 409, body: { error: `${p.name} has tasks that aren't finished: ${open.join(', ')}. Stop them or let them end first`, runs: open } };
+    }
+    await repo.retireProject(owner, p.id, now);
   }
-  if (open.length) {
-    return { status: 409, body: { error: `${p.name} has tasks that aren't finished: ${open.join(', ')}. Stop them or let them end first`, runs: open } };
-  }
-  const mine = new Set(agents.filter((a) => a.project_id === p.id).map((a) => a.id));
-  await repo.retireProject(owner, p.id, now);
+  const mine = new Set((await repo.agents(owner, true)).filter((a) => a.project_id === p.id).map((a) => a.id));
   for (const q of pending) {
     if (q.kind === 'create_agent' && mine.has((q.data as { agent_id?: number } | null)?.agent_id ?? 0)) await repo.markApplied(owner, q.id, null);
   }
-  return ok({ ok: true, retired_at: now });
+  return ok({ ok: true, retired_at: p.retired_at ?? now });
 }
 
 // MAX_NOTE is the most a document's body holds, in bytes.

@@ -170,6 +170,8 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			return nil, &StatusError{Status: 404, Body: "no such agent"}
 		case in.Session == "":
 			return nil, &StatusError{Status: 400, Body: "session_id is required"}
+		case st.Agents[i].Project != nil && slices.Contains(st.Retired, st.Agents[i].Project.Name):
+			return nil, &StatusError{Status: 409, Body: "the agent's project is retired"}
 		case st.Agents[i].Session != "" && st.Agents[i].Session != in.Session:
 			return nil, &StatusError{Status: 409, Body: "the agent has another session"}
 		}
