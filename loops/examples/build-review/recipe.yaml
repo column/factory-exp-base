@@ -1,0 +1,17 @@
+name: build-review
+roles:
+  builder:  {prompt: builder.md, provider: claude, access: write, resume: true}
+  reviewer: {prompt: reviewer.md, provider: codex, access: read}
+start: build
+escalate: you       # where stuck, error and spent limits go
+max_turns: 20
+states:
+  build:     {actor: builder, next: test}
+  test:      {run: "go test ./...", on: {ok: review, fail: fix}, max: 5}
+  review:    {actor: reviewer, on: {approve: push, changes: fix}, max: 3}
+  fix:       {actor: builder, next: test}
+  push:      {run: "./push-and-open-pr.sh", on: {ok: checks}, once: true}
+  checks:    {run: "gh pr checks --required --watch", timeout: 30m, on: {ok: done, fail: fix}}
+  you:       {actor: human, on: {go: build, drop: cancelled}}
+  done:      {final: succeeded}
+  cancelled: {final: cancelled}

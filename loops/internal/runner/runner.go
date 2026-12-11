@@ -1,0 +1,459 @@
+// Package runner walks a recipe for one run. The event log is the only record
+// of the run's state: every step appends an event and applies it to the
+// in-memory state, and a later runner rebuilds the same state by replaying
+// the log.
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"agentloops/internal/provider"
+	"agentloops/internal/recipe"
+)
+
+const (
+	maxAttempts    = 3 // tries of an agent turn that fails for infrastructure reasons
+	scriptTimeout  = 10 * time.Minute
+	agentTimeout   = 30 * time.Minute
+	cancelDeadline = 30 * time.Second
+)
+
+type Runner struct {
+	ID        string
+	Dir       string // the run's store: events.jsonl, recipe/, turns/, lock
+	Recipe    *recipe.Recipe
+	Providers map[string]provider.Provider // by name; "shell" runs run: states
+	Out       io.Writer                    // progress lines
+	// RetryDelay is the backoff unit between attempts of a failed agent turn.
+	RetryDelay time.Duration
+}
+
+// Begin records a new run and drives it.
+func (r *Runner) Begin(ctx context.Context, task string, ws provider.Workspace) (string, error) {
+	if err := r.CheckBindings(); err != nil {
+		return "", err
+	}
+	return r.locked(ctx, func(d *drive) error {
+		if len(d.events) > 0 {
+			return fmt.Errorf("run %s already started", r.ID)
+		}
+		return d.emit(&Event{Type: RunStarted, Task: task, Recipe: r.Recipe.Name, Workspace: &ws})
+	})
+}
+
+// Drive continues a run from its event log, reattaching to a turn that is
+// still running.
+func (r *Runner) Drive(ctx context.Context) (string, error) {
+	return r.locked(ctx, nil)
+}
+
+// Answer records a person's answer to a waiting run and drives it on.
+func (r *Runner) Answer(ctx context.Context, outcome, note string) (string, error) {
+	return r.locked(ctx, func(d *drive) error {
+		if d.s.phase != phWaiting {
+			return fmt.Errorf("run is not waiting on a person")
+		}
+		st := r.Recipe.States[d.s.cur]
+		if _, ok := st.Target(outcome); !ok {
+			return fmt.Errorf("state %s takes one of %v", d.s.cur, st.Outcomes())
+		}
+		return d.emit(&Event{Type: Answered, State: d.s.cur, Outcome: outcome, Note: note})
+	})
+}
+
+// Summary is a run's state as its event log shows it.
+type Summary struct {
+	Task    string
+	Status  string // running, waiting, or how the run ended
+	State   string
+	Reason  string // why the run is in State, or why it ended
+	Turns   int
+	Pending *Event // the running turn, if any
+	Head    string
+}
+
+// Summary replays the event log without taking the lock.
+func (r *Runner) Summary() (Summary, error) {
+	events, _, err := readEvents(r.Dir)
+	if err != nil {
+		return Summary{}, err
+	}
+	s := newState()
+	for _, ev := range events {
+		s.apply(ev)
+	}
+	out := Summary{Task: s.task, Status: "running", State: s.cur, Reason: s.reason, Turns: s.lastTurn, Pending: s.pending, Head: s.ws.Head}
+	switch s.phase {
+	case phEnded:
+		out.Status = s.end
+		out.Reason = events[len(events)-1].Reason
+	case phWaiting:
+		out.Status = "waiting"
+	}
+	return out, nil
+}
+
+// CheckBindings makes sure every role's provider exists.
+func (r *Runner) CheckBindings() error {
+	for name, role := range r.Recipe.Roles {
+		if r.Providers[role.Provider] == nil {
+			return fmt.Errorf("role %s: no provider %q", name, role.Provider)
+		}
+	}
+	for name, st := range r.Recipe.States {
+		if st.Run != "" && r.Providers["shell"] == nil {
+			return fmt.Errorf("state %s: no shell provider", name)
+		}
+	}
+	return nil
+}
+
+func (r *Runner) locked(ctx context.Context, first func(*drive) error) (string, error) {
+	lock, err := lockRun(r.Dir)
+	if err != nil {
+		return "", err
+	}
+	defer unlockRun(lock)
+	log, events, err := openLog(r.Dir)
+	if err != nil {
+		return "", err
+	}
+	defer log.f.Close()
+	d := &drive{Runner: r, log: log, events: events, s: newState()}
+	for _, ev := range events {
+		d.s.apply(ev)
+	}
+	if first != nil {
+		if err := first(d); err != nil {
+			return "", err
+		}
+	}
+	if len(d.events) == 0 {
+		return "", fmt.Errorf("run %s has no events", r.ID)
+	}
+	return d.run(ctx)
+}
+
+type drive struct {
+	*Runner
+	log    *eventLog
+	events []Event
+	s      *state
+}
+
+func (d *drive) emit(ev *Event) error {
+	if err := d.log.append(ev); err != nil {
+		return err
+	}
+	d.events = append(d.events, *ev)
+	d.s.apply(*ev)
+	d.report(ev)
+	return nil
+}
+
+// run steps the run until it ends, waits on a person, or ctx is done.
+func (d *drive) run(ctx context.Context) (string, error) {
+	for {
+		var err error
+		switch d.s.phase {
+		case phEnded:
+			return d.s.end, nil
+		case phWaiting:
+			return "waiting", nil
+		case phEnter:
+			err = d.enter(d.Recipe.Start, "")
+		case phReady:
+			err = d.ready(ctx)
+		case phTurn:
+			err = d.wait(ctx)
+		case phDone:
+			err = d.decide(ctx)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return "running", ctx.Err()
+			}
+			return "running", err
+		}
+	}
+}
+
+// enter moves the run into a state, unless the state's max is spent.
+func (d *drive) enter(name, reason string) error {
+	st := d.Recipe.States[name]
+	if st.Max > 0 && d.s.entries[name] >= st.Max {
+		if err := d.emit(&Event{Type: LimitSpent, State: name, Reason: "max"}); err != nil {
+			return err
+		}
+		return d.escalate(fmt.Sprintf("%s: its max of %d is spent", name, st.Max), "exhausted")
+	}
+	return d.emit(&Event{Type: StateEntered, State: name, Reason: reason})
+}
+
+// escalate goes to the recipe's escalate state (a person or a final state),
+// or ends the run when there is none.
+func (d *drive) escalate(reason, end string) error {
+	esc := d.Recipe.Escalate
+	if esc == "" {
+		return d.emit(&Event{Type: RunEnded, End: end, Reason: reason})
+	}
+	return d.emit(&Event{Type: StateEntered, State: esc, Reason: reason})
+}
+
+// ready acts on the state the run is in.
+func (d *drive) ready(ctx context.Context) error {
+	st := d.Recipe.States[d.s.cur]
+	switch {
+	case st.Final != "":
+		return d.emit(&Event{Type: RunEnded, End: st.Final})
+	case st.IsHuman():
+		return d.emit(&Event{Type: Waiting, State: d.s.cur, Reason: d.s.reason})
+	case d.s.turns >= d.Recipe.MaxTurns:
+		if err := d.emit(&Event{Type: LimitSpent, State: d.s.cur, Reason: "max_turns"}); err != nil {
+			return err
+		}
+		return d.escalate(fmt.Sprintf("the run's max_turns of %d is spent", d.Recipe.MaxTurns), "exhausted")
+	}
+	return d.start(ctx, st)
+}
+
+func (d *drive) start(ctx context.Context, st recipe.State) error {
+	turn := d.s.lastTurn + 1
+	ev := &Event{Type: TurnStarted, Turn: turn, State: d.s.cur, Provider: "shell"}
+	timeout := scriptTimeout
+	var role recipe.Role
+	if st.Actor != "" {
+		role = d.Recipe.Roles[st.Actor]
+		ev.Role, ev.Provider, timeout = st.Actor, role.Provider, agentTimeout
+	}
+	if st.Timeout > 0 {
+		timeout = st.Timeout
+	}
+	in := d.handoff(turn, st, timeout)
+	if err := d.saveTurnFile(turn, "handoff.json", in); err != nil {
+		return err
+	}
+	// Record the turn before anything starts, so a runner that dies in
+	// between leaves a turn with no handle, which recovery treats as lost,
+	// and the turn number is never used twice.
+	ev.Deadline = time.Now().Add(timeout).UTC()
+	if err := d.emit(ev); err != nil {
+		return err
+	}
+	p := d.Providers[ev.Provider]
+	var h provider.Handle
+	resumed := false
+	err := errors.New("not started")
+	if sess, ok := d.s.sessions[ev.Role]; ok && role.Resume && sess.provider == ev.Provider {
+		h, err = p.Resume(ctx, sess.id, in)
+		resumed = err == nil
+	}
+	if err != nil {
+		h, err = p.Start(ctx, in)
+	}
+	if err != nil {
+		return d.finish(provider.Result{Status: provider.Failed, Detail: "start: " + err.Error()})
+	}
+	return d.emit(&Event{Type: TurnHandle, Turn: turn, Handle: &h, Session: h.Session, Resumed: resumed})
+}
+
+// wait waits for the pending turn, from this runner or an earlier one.
+func (d *drive) wait(ctx context.Context) error {
+	t := d.s.pending
+	if t.Handle == nil {
+		return d.finish(provider.Result{Status: provider.Lost, Detail: "the runner stopped while the turn was starting"})
+	}
+	p := d.Providers[t.Provider]
+	wctx, cancel := context.WithDeadline(ctx, t.Deadline)
+	defer cancel()
+	res, err := p.Wait(wctx, *t.Handle)
+	if err == nil && res.Status == provider.Lost && time.Now().After(t.Deadline) {
+		// An earlier runner may have cancelled it for its timeout and died
+		// before saying so; either way it ran out of time.
+		res = provider.Result{Status: provider.TimedOut, Detail: "lost after its deadline " + t.Deadline.Format(time.RFC3339)}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err() // the runner is stopping; the turn keeps running
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			cctx, ccancel := context.WithTimeout(context.Background(), cancelDeadline)
+			defer ccancel()
+			detail := "timed out at " + t.Deadline.Format(time.RFC3339)
+			if cerr := p.Cancel(cctx, *t.Handle); cerr != nil {
+				detail += "; cancel: " + cerr.Error()
+			}
+			res = provider.Result{Status: provider.TimedOut, Detail: detail}
+		} else {
+			res = provider.Result{Status: provider.Failed, Detail: "wait: " + err.Error()}
+		}
+	}
+	return d.finish(res)
+}
+
+func (d *drive) finish(res provider.Result) error {
+	t := d.s.pending
+	if err := d.saveTurnFile(t.Turn, "result.json", res); err != nil {
+		return err
+	}
+	return d.emit(&Event{Type: TurnFinished, Turn: t.Turn, State: t.State, Role: t.Role, Provider: t.Provider, Result: &res})
+}
+
+// decide picks what follows the last finished turn or answer.
+func (d *drive) decide(ctx context.Context) error {
+	last := d.s.history[len(d.s.history)-1]
+	st := d.Recipe.States[last.State]
+	res := last.Result
+	fail := func(what string) error {
+		return d.escalate(fmt.Sprintf("%s: %s", last.State, what), "failed")
+	}
+	switch res.Status {
+	case provider.Lost, provider.Failed:
+		if st.Once {
+			return fail(fmt.Sprintf("turn %d %s in a once state; check whether its side effect happened: %s", last.Turn, res.Status, res.Detail))
+		}
+		if res.Status == provider.Lost {
+			return d.ready(ctx) // the turn never finished; run it again
+		}
+		if last.Resumed {
+			return d.ready(ctx) // the session could not resume; start fresh
+		}
+		if n := d.s.failures(last.State); last.Kind == kindActor && n < maxAttempts {
+			select {
+			case <-time.After(d.RetryDelay * time.Duration(n)):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return d.ready(ctx)
+		}
+		return fail("error: " + res.Detail)
+	case provider.TimedOut:
+		return fail("error: " + res.Detail)
+	}
+	if res.Outcome == recipe.Stuck {
+		return fail("stuck: " + res.Note)
+	}
+	target, ok := st.Target(res.Outcome)
+	if !ok {
+		why := fmt.Sprintf("outcome %q is not one of %v", res.Outcome, st.Outcomes())
+		if res.Detail != "" {
+			why += ": " + res.Detail
+		}
+		return fail("error: " + why)
+	}
+	return d.enter(target, "")
+}
+
+// handoff builds a turn's input from the run's history.
+func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provider.Handoff {
+	in := provider.Handoff{
+		Run: d.ID, Turn: turn, State: d.s.cur, Task: d.s.task,
+		Workspace: d.s.ws, Timeout: timeout,
+	}
+	if st.Run != "" {
+		in.Command = st.Run
+		return in
+	}
+	role := d.Recipe.Roles[st.Actor]
+	in.Role, in.Prompt, in.Access = st.Actor, role.PromptText, role.Access
+	in.Outcomes = append(st.Outcomes(), recipe.Stuck)
+
+	h := d.s.history
+	since := 0
+	for i := len(h) - 1; i >= 0; i-- {
+		e := h[i]
+		if e.Kind != kindActor || e.Result.Status != provider.Completed {
+			continue
+		}
+		out := &provider.Output{Turn: e.Turn, State: e.State, Role: e.Role, Outcome: e.Result.Outcome, Note: e.Result.Note}
+		if e.Role == st.Actor && in.Own == nil {
+			in.Own, since = out, i+1
+		} else if e.Role != st.Actor && in.Previous == nil {
+			in.Previous = out
+		}
+	}
+	for i, e := range h[since:] {
+		switch {
+		case e.Kind == kindScript && e.Result.Status == provider.Completed:
+			in.Scripts = append(in.Scripts, provider.ScriptRun{
+				Turn: e.Turn, State: e.State, Command: d.Recipe.States[e.State].Run,
+				Outcome: e.Result.Outcome, Tail: e.Result.Tail, Log: e.Result.Log,
+			})
+		case e.Kind == kindHuman && !slices.ContainsFunc(h[since+i:], func(x entry) bool {
+			return x.Kind == kindActor && x.Result.Status == provider.Completed
+		}):
+			in.Note = e.Result.Note
+		}
+	}
+	return in
+}
+
+func (d *drive) saveTurnFile(turn int, name string, v any) error {
+	dir := filepath.Join(d.Dir, "turns", strconv.Itoa(turn))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, name), append(b, '\n'), 0o644)
+}
+
+func (d *drive) report(ev *Event) {
+	if d.Out == nil {
+		return
+	}
+	switch ev.Type {
+	case StateEntered:
+		fmt.Fprintf(d.Out, "-> %s%s\n", ev.State, suffix(ev.Reason))
+	case TurnStarted:
+		who := ev.Provider
+		if ev.Role != "" {
+			who = ev.Role + " via " + ev.Provider
+		}
+		fmt.Fprintf(d.Out, "   turn %d: %s (%s)\n", ev.Turn, ev.State, who)
+	case TurnFinished:
+		r := ev.Result
+		what := string(r.Status)
+		if r.Status == provider.Completed {
+			what = "outcome " + r.Outcome
+		}
+		fmt.Fprintf(d.Out, "   turn %d: %s%s\n", ev.Turn, what, suffix(firstLine(r.Note+r.Detail)))
+	case LimitSpent:
+		fmt.Fprintf(d.Out, "   limit spent: %s %s\n", ev.State, ev.Reason)
+	case Waiting:
+		st := d.Recipe.States[ev.State]
+		fmt.Fprintf(d.Out, "waiting on a person in %s%s\n  answer with: loop answer %s <%s> \"<note>\"\n",
+			ev.State, suffix(ev.Reason), d.ID, strings.Join(st.Outcomes(), "|"))
+	case Answered:
+		fmt.Fprintf(d.Out, "   answer: %s%s\n", ev.Outcome, suffix(ev.Note))
+	case RunEnded:
+		fmt.Fprintf(d.Out, "run ended: %s%s\n", ev.End, suffix(ev.Reason))
+	}
+}
+
+func suffix(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + s + ")"
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	if len(s) > 120 {
+		s = s[:120] + "..."
+	}
+	return s
+}
