@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 
-import { agentInput, LEAD, projectInput, runIdPattern } from '@/lib/api';
+import { agentInput, LEAD, nameInput, projectInput, runIdPattern } from '@/lib/api';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
 
@@ -74,5 +74,15 @@ export async function newAgent(form: FormData) {
   const a = agentInput(field(form, 'role', 64), roles, field(form, 'project', 32), projects, field(form, 'message'));
   if (typeof a === 'string') throw new Error(a);
   await dbRepo.addAgent(who, a.role, a.projectId, a.message || (a.role === LEAD ? LEAD_HELLO : ''));
+  revalidatePath('/');
+}
+
+// renameAgent names an agent, the way the agent itself does through PATCH
+// /api/agents/:id. An empty name goes back to the one from its role and
+// project.
+export async function renameAgent(id: number, name: string) {
+  const n = nameInput(name);
+  if (n && typeof n === 'object') throw new Error(n.error);
+  if (!(await dbRepo.renameAgent(await owner(), id, n))) throw new Error('no such agent');
   revalidatePath('/');
 }

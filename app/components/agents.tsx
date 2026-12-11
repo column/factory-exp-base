@@ -1,40 +1,48 @@
-import { ArrowUpRight } from 'lucide-react';
+'use client';
 
-import { homeSession, type Agent, type Project } from '@/lib/api';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+
+import { AgentName } from '@/components/agent-name';
 
 // Agents lists the person's agents at the foot of the rail, newest first,
-// each with its role and project and a link to its session in Home.
-export function Agents({ agents, projects }: { agents: Agent[]; projects: Project[] }) {
+// each by name with its project. A click opens the agent beside the page
+// (?agent=); a double-click on its name renames it. The rail names them: a
+// client component can't import lib/api. project is set only beside a name
+// the agent was given, since the default one already says it.
+export type RailAgent = { id: number; name: string; project?: string; starting: boolean };
+
+export function Agents({ agents }: { agents: RailAgent[] }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
   if (agents.length === 0) return null;
+  const open = (id: number) => {
+    const p = new URLSearchParams(params);
+    p.delete('run');
+    p.set('agent', String(id));
+    router.push(`${pathname}?${p}`, { scroll: false });
+  };
   return (
     <section className="space-y-0.5 border-t border-sidebar-border pt-3">
       <h2 className="px-3 pb-1 text-paragraph-sm font-medium text-muted-foreground">Agents</h2>
       {[...agents].reverse().map((a) => {
-        const url = homeSession(a.session_id);
-        const project = projects.find((p) => p.id === a.project_id)?.name;
-        const label = (
-          <span className="min-w-0 flex-1 truncate">
-            {a.role}
-            {project ? <span className="text-muted-foreground"> · {project}</span> : null}
-            {url ? null : <span className="text-muted-foreground"> · starting</span>}
-          </span>
-        );
-        return url ? (
-          <a
+        const { name, project } = a;
+        return (
+          <div
             key={a.id}
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            title={a.session_id ?? undefined}
-            className="flex items-center gap-1 rounded-md px-3 py-1.5 text-sm hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+            role="link"
+            tabIndex={0}
+            aria-current={params.get('agent') === String(a.id) || undefined}
+            onClick={() => open(a.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && e.target === e.currentTarget) open(a.id);
+            }}
+            className="flex cursor-pointer items-center gap-1 rounded-md px-3 py-1.5 text-sm outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-1 focus-visible:ring-primary aria-[current]:bg-sidebar-accent"
           >
-            {label}
-            <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
-          </a>
-        ) : (
-          <p key={a.id} className="flex px-3 py-1.5 text-sm">
-            {label}
-          </p>
+            <AgentName key={name} id={a.id} name={name} onDouble className="flex-1" />
+            {project ? <span className="max-w-24 shrink-0 truncate text-muted-foreground">{project}</span> : null}
+            {a.starting ? <span className="shrink-0 text-muted-foreground">starting</span> : null}
+          </div>
         );
       })}
     </section>

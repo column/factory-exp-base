@@ -70,8 +70,8 @@ export function lanes(runs: Run[], projects: Project[], now: Date, all = false, 
 
 // Waiting is a task waiting on the person. lead is set when the conductor
 // asked the project's lead: "asked" until the lead answers or leaves it for
-// the person, with why.
-export type Waiting = Run & { outcomes: string[]; pending?: string; lead?: 'asked' | 'left'; why?: string };
+// the person, with why; asked is the agent that was asked.
+export type Waiting = Run & { outcomes: string[]; pending?: string; lead?: 'asked' | 'left'; why?: string; asked?: number };
 
 // NeedsYou is what waits on the person: runs to answer, runs that failed or
 // ran out of turns, and requests the conductor could not apply.
@@ -95,7 +95,7 @@ export function needsYou(
           ...r,
           outcomes: outcomes(recipes, r.recipe, r.state),
           pending: pending.find((q) => q.run_id === r.run_id && q.kind !== 'start')?.kind,
-          ...(ask ? { lead: ask.left_at ? 'left' : 'asked', why: ask.why ?? undefined } : {}),
+          ...(ask ? { lead: ask.left_at ? 'left' : 'asked', why: ask.why ?? undefined, asked: ask.agent_id } : {}),
         };
       }),
     ended: runs.filter((r) => (r.status === 'failed' || r.status === 'exhausted') && within(time(r.updated_at))),

@@ -6,11 +6,12 @@ import { Keys } from '@/components/keys';
 import { LeadSlot } from '@/components/lead-slot';
 import { NewProject } from '@/components/new-project';
 import { projectHref, ProjectRail } from '@/components/project-rail';
+import { AgentPanel } from '@/components/agent-panel';
 import { RunPanel } from '@/components/run-panel';
-import { RunSheet } from '@/components/run-sheet';
+import { SideSheet } from '@/components/side-sheet';
 import { Tasks } from '@/components/tasks';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { deriveRuns, history, LEAD, runIdPattern, type RequestRow } from '@/lib/api';
+import { agentName, deriveRuns, history, LEAD, runIdPattern, type RequestRow } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
@@ -19,7 +20,7 @@ import { health, lanes, needsYou } from '@/lib/view';
 // The command view: the person's projects down the left, and the selected
 // one's lead to talk to, with what waits on them there above it and its
 // tasks folded away below. ?project= picks the project; ?run= opens a task
-// beside it.
+// beside it, and ?agent= an agent.
 export const dynamic = 'force-dynamic';
 
 const screen = 'h-[calc(100svh_-_var(--column-nav-height,0px))]';
@@ -28,7 +29,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const session = await getCurrentSession();
   if (!session) return <Padded><NoUser /></Padded>;
   const owner = session.user;
-  const { project: picked, run: open, all } = await searchParams;
+  const { project: picked, run: open, agent: openAgent, all } = await searchParams;
   const now = new Date();
   let data;
   try {
@@ -89,6 +90,8 @@ export default async function Command({ searchParams }: { searchParams: Promise<
     .filter((q) => effortOf(q) === lane.effort)
     .map((q) => ({ ...q, task: runs.find((r) => r.run_id === q.run_id)?.task }));
   const opened = history(openEvents);
+  const agent = agents.find((a) => String(a.id) === openAgent);
+  const leadName = lane.lead ? agentName(lane.lead, projects) : undefined;
 
   return (
     <div className={`flex ${screen}`}>
@@ -121,7 +124,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
             The factory needs a look: {pulse.failed.split('\n')[0]}
           </p>
         ) : null}
-        <Asks waiting={needs.waiting.filter((r) => r.effort === lane.effort)} refused={refused} />
+        <Asks waiting={needs.waiting.filter((r) => r.effort === lane.effort)} refused={refused} lead={leadName} names={Object.fromEntries(agents.map((a) => [a.id, agentName(a, projects)]))} />
         {lane.project ? <LeadSlot key={lane.project.id} project={lane.project} lead={lane.lead} canLead={canLead} /> : null}
         <Tasks
           key={lane.effort}
@@ -133,7 +136,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
         />
       </div>
       {opened ? (
-        <RunSheet>
+        <SideSheet param="run">
           <RunPanel
             run={opened.run}
             steps={opened.steps}
@@ -141,7 +144,11 @@ export default async function Command({ searchParams }: { searchParams: Promise<
             pending={pending.find((q) => q.run_id === opened.run.run_id && q.kind !== 'start')?.kind}
             now={now}
           />
-        </RunSheet>
+        </SideSheet>
+      ) : agent ? (
+        <SideSheet param="agent" wide>
+          <AgentPanel agent={agent} projects={projects} />
+        </SideSheet>
       ) : null}
     </div>
   );

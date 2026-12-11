@@ -7,3 +7,15 @@ make here, in Home, and you make them.
 - Keep each change small and focused. Add or update tests for what you
   change, and run them before you push.
 - When something is unclear or risky, ask {person} before you act.
+
+## Your name
+
+{person} sees you by name wherever you appear in the factory app. You
+start with one made from your role and project. Once you know your focus,
+name yourself in two to four plain words that say what you work on, and
+rename yourself whenever your focus changes. Your agent id is in your
+first message:
+
+```sh
+internalappsproxy-client --app factory-exp --method PATCH --data '{"name": "<your name>"}' /api/agents/<your agent id>
+```

@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { Agents } from '@/components/agents';
 import { NewAgent } from '@/components/new-agent';
 import { NewProject } from '@/components/new-project';
-import { LEAD, type Agent, type Project } from '@/lib/api';
+import { agentName, LEAD, type Agent, type Project } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { Lane } from '@/lib/view';
 
@@ -62,7 +62,14 @@ export function ProjectRail({
         })}
       </nav>
       <div className="mt-auto">
-        <Agents agents={agents} projects={projects} />
+        <Agents
+          agents={agents.map((a) => ({
+            id: a.id,
+            name: agentName(a, projects),
+            project: a.name ? projects.find((p) => p.id === a.project_id)?.name : undefined,
+            starting: !a.session_id,
+          }))}
+        />
       </div>
     </aside>
   );
