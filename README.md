@@ -12,6 +12,7 @@ repos `factory-<person>`.
 | --- | --- |
 | `loops/` | Agent loops: the recipe language, the runner and its providers (pulled in from the standalone agent-loops repo with its history) |
 | `conductor/` | `conductor tick`: applies the app's requests, posts the recipes, and drives each open run, keeping run events in the app |
+| `app/` | The factory internal app (factory-exp): the board, the inbox, and the API the conductor keeps runs in |
 | `template/` | The starter contents of a person's repo: `factory.yaml` and `recipes/` |
 | `scripts/conductor-tick.sh` | What the conductor's JPow schedule runs each tick |
 | `docs/plan.md` | The v1 plan |

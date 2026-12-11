@@ -62,7 +62,7 @@ It passes when:
 
 - **The box stays warm across ticks.** `boot_id` and `hostname` stay the same from one run to the next, and `uptime` keeps growing. A new `boot_id` means JPow stopped the box between ticks; then check that `factory/` (the workspace) came back with the state directory in it.
 - **The box clones and builds.** The tick script got past `go build`. `go version` must be 1.26 or later, or able to download it (`GOTOOLCHAIN=auto`).
-- **A row lands in the app as the owner.** Start a `heartbeat` run from the board. After the next tick it shows in the inbox, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; after the next tick the board shows it succeeded.
+- **A row lands in the app as the owner.** Start a `heartbeat` run from the board. After the next tick it shows in the inbox, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; after the next tick the board shows it succeeded. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
 - **`gh pr checks` runs on the box.** It prints the PR's checks and exits 0, 1 or 8, not an authentication error. Scheduled sessions use `jpow-column[bot]` for git and `gh`, which needs read access to the repos whose checks it watches.
 
 ## Running a tick locally
