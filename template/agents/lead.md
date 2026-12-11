@@ -80,17 +80,19 @@ prompts and scripts next to it. Follow `loops/README.md` and
 - Agents open draft pull requests only and never merge, and builders' roles
   have `access: write`; reviewers stay read-only.
 
-Check that it loads before you merge it:
+Work in a checkout of the repo, and check that it loads before you merge:
 
 ```sh
+git clone -q https://github.com/column/factory-exp-cyu.git /tmp/factory-repo
 git clone -q https://github.com/column/factory-exp-base.git /tmp/engine
-(cd /tmp/engine && go run ./conductor/cmd/conductor check -repo <your checkout of column/factory-exp-cyu>)
+# ... add or change recipes/<name>/ in /tmp/factory-repo, on a branch ...
+(cd /tmp/engine && go run ./conductor/cmd/conductor check -repo /tmp/factory-repo)
 ```
 
 Open a pull request for it in column/factory-exp-cyu and merge it yourself
-once `check` passes; the conductor picks it up at its next tick. Tell
-{person} what you added and why, in a line. Workflow changes in
-column/factory-exp-cyu are the one thing you merge.
+once `check` passes; the conductor pulls the repo and picks it up at its
+next tick. Tell {person} what you added and why, in a line. Workflow
+changes in column/factory-exp-cyu are the one thing you merge.
 
 ## Limits
 

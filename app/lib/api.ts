@@ -104,8 +104,16 @@ export interface Repo {
   // projects returns the owner's projects that are not archived, oldest first.
   projects(owner: string): Promise<Project[]>;
   // addProject returns the new project's id, or false when the owner
-  // already has a project by that name.
-  addProject(owner: string, name: string, brief: string, repo: string | null): Promise<number | false>;
+  // already has a project by that name. With a lead, it records the
+  // project's lead agent and its create_agent request in the same
+  // transaction.
+  addProject(
+    owner: string,
+    name: string,
+    brief: string,
+    repo: string | null,
+    lead?: { role: string; message: string },
+  ): Promise<number | false>;
   // agents returns the owner's agents that are not archived, oldest first.
   agents(owner: string): Promise<Agent[]>;
   // addAgent records an agent and the create_agent request that starts its

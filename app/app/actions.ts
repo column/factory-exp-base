@@ -58,11 +58,10 @@ export async function addProject(form: FormData) {
   const p = projectInput(String(form.get('name') ?? ''), String(form.get('brief') ?? ''), String(form.get('repo') ?? ''));
   if (typeof p === 'string') throw new Error(p);
   if (!(await dbRepo.roles(who)).includes(LEAD)) throw new Error(`add a ${LEAD} role (agents/${LEAD}.md) to your repo first`);
-  const id = await dbRepo.addProject(who, p.name, p.brief, p.repo);
-  if (id === false) throw new Error(`you already have a project named ${p.name}`);
-  // A lead that fails to start leaves the project without one, and its
-  // page offers Create lead.
-  await dbRepo.addAgent(who, LEAD, id, field(form, 'message') || LEAD_HELLO);
+  const lead = { role: LEAD, message: field(form, 'message') || LEAD_HELLO };
+  if ((await dbRepo.addProject(who, p.name, p.brief, p.repo, lead)) === false) {
+    throw new Error(`you already have a project named ${p.name}`);
+  }
   revalidatePath('/');
 }
 
