@@ -34,6 +34,10 @@ Pages:
   `j`/`k` move, Enter opens, `o` opens the task's agent in Home, `n` starts
   a task. The conductor stays out of the UI copy: the only agents the UI
   offers are project leads and each task's agent.
+- **Workflows** (`/workflows`): each workflow drawn as its steps, with the
+  tasks at each step now, recent outcomes, and how often each step made you
+  step in. Pick a step to list its tasks. The right column is kept for a chat
+  with the workflow later.
 
 The pages only record requests. Nothing happens to a task until your
 conductor picks it up. Nothing in the app sends messages to sessions.
