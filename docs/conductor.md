@@ -212,7 +212,8 @@ A role with `provider: jpow` takes its turns in JPow sessions owned by the
 person (`conductor/jpow.go`), through `internalappsproxy-client
 remoteagentapi /api/sessions/...`, which acts as the conductor's owner:
 
-- **Start** creates a session and sends the hand-off (`conductor/handoff.go`)
+- **Start** creates a session with the role's agent config, then sends the
+  hand-off (`conductor/handoff.go`)
   as its first message: the task, the step, the role's prompt, the repo and
   the task's branch, `factory/<task id>` from its base, earlier outputs and
   the person's note. Its rules: commit with a `Factory-Run: <task id>`
@@ -227,7 +228,14 @@ remoteagentapi /api/sessions/...`, which acts as the conductor's owner:
 - **Resume** (a role with `resume: true`) sends the hand-off to the role's
   session from its last turn. When that session has closed, or is busy
   because the person is talking to it, the runner starts a fresh one.
+  A resumed session keeps the agent config it was created with.
 - **Cancel** aborts the session's turn.
+
+The role's `agent`, `model`, `effort`, `model_provider` and `fast` go on the
+create as `{"agent_config": {"agent", "model", "effort_level", "provider",
+"fast_mode"}}`, with only the fields the role sets; a role with none of them
+sends `{}`, and each field left out takes the platform's default. Agents
+started from the app take the defaults.
 
 ### Starts don't block a pass
 

@@ -1,10 +1,14 @@
 package conductor
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,6 +28,7 @@ type fakeSessions struct {
 	sessions map[string]*fakeSession
 	n        int
 	calls    []string
+	creates  []string // the body of each create, in order
 }
 
 type fakeSession struct {
@@ -71,6 +76,7 @@ func (f *fakeSessions) Do(_ context.Context, method, path string, body []byte) (
 	if method == "POST" && len(parts) == 1 {
 		f.mu.Lock()
 		f.n++
+		f.creates = append(f.creates, string(body))
 		id := fmt.Sprintf("api-%d", f.n)
 		f.sessions[id] = &fakeSession{status: "idle"}
 		f.mu.Unlock()
@@ -334,7 +340,7 @@ func TestSessionsThroughTheClient(t *testing.T) {
 		return []byte(`{"session":{"session_id":"api-1"}}`), nil, nil
 	}
 	api := SessionsAPI(run)
-	if id, err := api.Create(context.Background()); err != nil || id != "api-1" {
+	if id, err := api.Create(context.Background(), provider.AgentConfig{}); err != nil || id != "api-1" {
 		t.Fatalf("create = %q, %v", id, err)
 	}
 	err := api.Send(context.Background(), "api-1", "hi")
@@ -350,6 +356,45 @@ func TestSessionsThroughTheClient(t *testing.T) {
 	}
 }
 
+// Create sends only the agent config fields that are set, and no config at
+// all when none is.
+func TestSessionsCreateAgentConfig(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, r.Method+" "+r.URL.Path+" "+string(b))
+		fmt.Fprint(w, `{"session":{"session_id":"api-1","status":"initializing"}}`)
+	}))
+	defer srv.Close()
+	api := Sessions{Do: func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+		req, _ := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewReader(body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		return io.ReadAll(resp.Body)
+	}}
+	no := false
+	for _, config := range []provider.AgentConfig{
+		{},
+		{Agent: "claude-code", Model: "claude-fable-5-1"},
+		{Agent: "codex", Provider: "openai", Model: "gpt-5.5", EffortLevel: "high", FastMode: &no},
+	} {
+		if id, err := api.Create(context.Background(), config); err != nil || id != "api-1" {
+			t.Fatalf("create = %q, %v", id, err)
+		}
+	}
+	want := []string{
+		`POST /api/sessions {}`,
+		`POST /api/sessions {"agent_config":{"agent":"claude-code","model":"claude-fable-5-1"}}`,
+		`POST /api/sessions {"agent_config":{"agent":"codex","provider":"openai","model":"gpt-5.5","effort_level":"high","fast_mode":false}}`,
+	}
+	if strings.Join(bodies, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("requests:\n%s", strings.Join(bodies, "\n"))
+	}
+}
+
 // buildReviewRepo is a person's repo with build-review, gated by a check
 // that only needs the builder's PR.
 func buildReviewRepo(t *testing.T) string {
@@ -359,7 +404,7 @@ func buildReviewRepo(t *testing.T) string {
 	os.WriteFile(filepath.Join(dir, "recipe.yaml"), []byte(`name: build-review
 roles:
   builder:  {prompt: builder.md, provider: jpow, access: write, resume: true}
-  reviewer: {prompt: reviewer.md, provider: jpow}
+  reviewer: {prompt: reviewer.md, provider: jpow, agent: claude-code, model: claude-fable-5-1}
 start: build
 escalate: you
 max_turns: 20
@@ -421,6 +466,12 @@ func TestBuildReviewWithJPow(t *testing.T) {
 	run := runOf(t, c, start.RunID)
 	if run.Status != "succeeded" || run.PR != "https://github.com/column/factory-exp-cyu/pull/7" {
 		t.Fatalf("run = %+v\n%s", run, out)
+	}
+	// The builder's session takes the defaults, and its resumed fix creates
+	// none; each reviewer turn creates its session with the role's config.
+	reviewerConfig := `{"agent_config":{"agent":"claude-code","model":"claude-fable-5-1"}}`
+	if want := []string{`{}`, reviewerConfig, reviewerConfig}; strings.Join(f.creates, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("creates:\n%s", strings.Join(f.creates, "\n"))
 	}
 	events, _ := c.App.Events(context.Background(), start.RunID)
 	for _, ev := range events {
@@ -583,7 +634,7 @@ func TestLeadIsAsked(t *testing.T) {
 func TestCheck(t *testing.T) {
 	repo := buildReviewRepo(t)
 	var out strings.Builder
-	if err := (&Conductor{Repo: repo}).Check(&out); err != nil || !strings.Contains(out.String(), "workflow build-review: 7 steps, roles builder (jpow, write), reviewer (jpow, read)") {
+	if err := (&Conductor{Repo: repo}).Check(&out); err != nil || !strings.Contains(out.String(), "workflow build-review: 7 steps, roles builder (jpow, write), reviewer (jpow, read, claude-code, claude-fable-5-1)") {
 		t.Fatalf("check: %v\n%s", err, out.String())
 	}
 	bad := filepath.Join(repo, "recipes", "loop")

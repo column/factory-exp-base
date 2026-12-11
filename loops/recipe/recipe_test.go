@@ -79,6 +79,43 @@ func TestCycleWithMaxOrHumanLoads(t *testing.T) {
 	}
 }
 
+func TestRoleAgentConfig(t *testing.T) {
+	load := func(role string) (*Recipe, error) {
+		return Load(write(t, "name: x\nroles: {a: {prompt: a.md, "+role+"}}\nmax_turns: 5\n"+
+			"start: s\nstates:\n  s: {actor: a, next: d}\n  d: {final: succeeded}\n"))
+	}
+	r, err := load("provider: jpow, agent: claude-code, model: claude-fable-5-1, effort: high, model_provider: fireworks, fast: false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := r.Roles["a"]
+	if a.Agent != "claude-code" || *a.Model != "claude-fable-5-1" || a.Effort != "high" || a.ModelProvider != "fireworks" || a.Fast == nil || *a.Fast {
+		t.Fatalf("role: %+v", a)
+	}
+	if r, err := load("provider: jpow"); err != nil || r.Roles["a"].Model != nil || r.Roles["a"].Fast != nil {
+		t.Fatalf("no config: %v", err)
+	}
+	bad := map[string]string{
+		"bad agent":          "provider: jpow, agent: claude",
+		"bad provider":       "provider: jpow, model_provider: anthropic",
+		"empty model":        "provider: jpow, model: ''",
+		"codex with claude":  "provider: jpow, agent: codex, model: claude-fable-5-1",
+		"claude with gpt":    "provider: jpow, agent: claude-code, model: gpt-5.5",
+		"claude openrouter":  "provider: jpow, agent: claude-code, model_provider: openrouter",
+		"not jpow":           "provider: shell, model: claude-fable-5-1",
+		"unknown role field": "provider: jpow, modle: claude-fable-5-1",
+	}
+	for name, role := range bad {
+		t.Run(name, func(t *testing.T) {
+			_, err := load(role)
+			if err == nil {
+				t.Fatal("loaded")
+			}
+			t.Log(err)
+		})
+	}
+}
+
 func write(t *testing.T, src string) string {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte("prompt"), 0o644); err != nil {

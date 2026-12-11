@@ -470,6 +470,10 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 	}
 	role := d.Recipe.Roles[st.Actor]
 	in.Role, in.Prompt, in.Access = st.Actor, role.PromptText, role.Access
+	in.Agent = provider.AgentConfig{Agent: role.Agent, Provider: role.ModelProvider, EffortLevel: role.Effort, FastMode: role.Fast}
+	if role.Model != nil {
+		in.Agent.Model = strings.TrimSpace(*role.Model)
+	}
 	in.Outcomes = append(st.Outcomes(), recipe.Stuck)
 	for i, e := range h[since:] {
 		switch {

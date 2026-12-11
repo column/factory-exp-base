@@ -676,7 +676,14 @@ func (c *Conductor) Check(out io.Writer) error {
 		rec := recipes[info.Name]
 		roles := make([]string, 0, len(rec.Roles))
 		for name, r := range rec.Roles {
-			roles = append(roles, name+" ("+r.Provider+", "+r.Access+")")
+			desc := r.Provider + ", " + r.Access
+			if r.Agent != "" {
+				desc += ", " + r.Agent
+			}
+			if r.Model != nil {
+				desc += ", " + strings.TrimSpace(*r.Model)
+			}
+			roles = append(roles, name+" ("+desc+")")
 		}
 		sort.Strings(roles)
 		if len(roles) == 0 {
