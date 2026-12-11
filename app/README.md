@@ -172,6 +172,7 @@ INTERNALAPPSPROXY_INTERNALAPPSDB_URL=mysql://me@internalappsproxy-internalappsdb
 ```sh
 npm ci
 npm test       # the API handlers, without a database
+npm run typecheck  # tsc --noEmit
 npm run dev
 ```
 
