@@ -11,7 +11,7 @@ const APP_NAME = 'factory-exp';
 
 export const metadata: Metadata = {
   title: APP_NAME,
-  description: `${APP_NAME} internal app`,
+  description: 'Start factory runs and answer the ones waiting on you',
 };
 
 export default function RootLayout({

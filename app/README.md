@@ -1,93 +1,95 @@
 # factory-exp
 
-A starter project for a Column `web` internal app, built with Next.js, Tailwind
-CSS, the Column UI kit, Drizzle ORM, mysql2, and pino.
-
-The [internal apps documentation](https://internalapps.column.com/home/documentation)
-is the source of truth for registering, deploying, configuring, and granting
-access to apps. Start with the [web app guide](https://internalapps.column.com/home/documentation/apps).
-
-Rewrite this file as the app takes shape so it describes the app rather than the
-starter, and keep it concise.
+The Factory's internal app. People start runs here, follow them, and answer
+the runs that wait on them. Each person's conductor (a JPow schedule, see
+`docs/conductor.md` at the repo root) reads their requests from here, applies
+them, and keeps every run's event log here.
 
 ## Where this lives
 
-Replace this section with the app's provenance: the git repo and path this source
-is checked into, or a note that it isn't checked in anywhere and the platform
-holds the only copy. It's the first thing anyone — or any agent — picking the app
-up later needs, since the platform can serve the deployed source on request. See
-the [app README contract](https://internalapps.column.com/home/documentation/apps#app-readme).
+The source is checked into [column/factory-exp-base](https://github.com/column/factory-exp-base),
+in `app/`. Work from the repo, not from the deployed tarball. The plan is
+`docs/plan.md` there, and the conductor that calls this app is `conductor/`.
+
+## What it does
+
+Pages:
+
+- **Runs** (`/`): one line per run (recipe, task, state, status, PR), a form
+  to start a run, and your latest requests with what became of them.
+- **Inbox** (`/inbox`): the runs waiting on you, with a button per outcome,
+  a note for the next turn, and Stop.
+
+The pages only record requests. Nothing happens to a run until your conductor
+ticks.
+
+API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
+
+| Route | What it does |
+|---|---|
+| `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
+| `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
+| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, as your conductor last posted them |
+| `GET /api/events?run=` | A run's event log |
+| `POST /api/events` | Appends one event; 409 when the run already has that seq |
+| `GET /api/runs` | One line per run, folded from the events |
+| `GET /api/inbox` | The runs waiting on you, with their outcomes |
+
+The handlers are plain functions in `lib/api.ts`. `conductor/dev.go` emulates
+this API in a file for the conductor's dev mode, so keep the two in step.
+
+Data lives in the `factory_exp` schema of internal_apps_db (`lib/app-schema.ts`,
+migrations in `drizzle/`):
+
+- `events`: each run's event log, unique on `(run_id, seq)`. That key is what
+  stops two conductors from driving one run.
+- `requests`: starts, answers and stops, with when each was applied and the
+  error when it couldn't be.
+
+Every row's `owner` is the `X-Column-User` of whoever wrote it, and every
+read is scoped to the caller, so each person sees only their own runs.
+
+Recipes aren't stored: they live in each person's repo, and the conductor
+posts them each tick. The app keeps them in memory, so after a restart the
+start form is empty until the next tick.
 
 ## Run locally
 
-You need Node.js 20.9+ and npm 10+. Tailscale is also required when the app calls
-Column resources through internalappsproxy.
+You need Node.js 20.9+ and Tailscale. Put this in `.env.local`:
 
 ```sh
-nvm install  # installs and selects the version in .nvmrc
-npm ci       # installs the exact versions in package-lock.json
+LOCAL_USER=you@column.com
+INTERNALAPPSPROXY_INTERNALAPPSDB_URL=mysql://me@internalappsproxy-internalappsdb-live.tail3d4e4.ts.net:3306/
+```
+
+```sh
+npm ci
+npm test       # the API handlers, without a database
 npm run dev
 ```
 
-Open http://localhost:3000. Run `npm run build` before deploying.
+Schema changes: edit `lib/app-schema.ts`, then `npm run db:generate` and
+`npm run db:migrate` as `me`, which needs owner rights on `factory_exp`.
 
-Add only the local settings your app needs to `.env.local`:
+## Catalog entry (draft)
 
-- [Existing databases](https://internalapps.column.com/home/documentation/database-existing)
-  for the API DB, Trellis, ALM, or Dashboard.
-- [Internal Apps DB](https://internalapps.column.com/home/documentation/database-app)
-  for app-owned read/write tables.
-- [Resources](https://internalapps.column.com/home/documentation/resources)
-  for internal APIs and other Column-managed services.
-- [Proxy identity](https://internalapps.column.com/home/documentation/proxy#identity-headers)
-  for exercising user-dependent behavior locally.
-- [Environments](https://internalapps.column.com/home/documentation/environments)
-  for live and sandbox proxy URLs.
-
-The platform supplies production environment variables. Do not set `BASE_PATH`
-locally; it is compiled into deployed builds by the platform.
-
-## Starter project
-
-The starter demonstrates a transfer dashboard, a documents table with an S3
-download, and common Column UI components. Replace or delete examples as your
-app takes shape.
-
-Files to edit first:
-
-- `app/page.tsx` — replace the example dashboard with your main workflow.
-- `components/sidebar.tsx` — update navigation for your routes.
-- `lib/schema.ts` — declare the existing-database columns your app reads.
-- `lib/app-schema.ts` — declare app-owned tables when using Internal Apps DB.
-- `app/components/page.tsx` and `app/documents/page.tsx` — keep, adapt, or remove
-  the example routes.
-
-Reusable helpers:
-
-- `lib/db.ts` exposes `getDb()` for existing databases and `getAppDb()` for
-  Internal Apps DB.
-- `lib/resource-proxy.ts` builds proxy URLs and supplies the local-dev app
-  identity header.
-- `lib/session.ts` reads the signed-in user's proxy identity.
-- `lib/logger.ts` provides structured server-side logging; see the
-  [logging guide](https://internalapps.column.com/home/documentation/logging).
-- `lib/google.ts` and `components/google-error-modal.tsx` support the
-  [Google OAuth flow](https://internalapps.column.com/home/documentation/google-oauth).
-
-Keep `column.yaml`, `next.config.js`, and `app/health/route.ts` in place. They
-carry the app identity and web runtime settings expected by the platform.
+```json
+{
+  "description": "Start Factory runs from your recipes, follow their state and pull requests, and answer the runs waiting on you.",
+  "details": "**What you can do**\n- Start a run from one of your recipes, with a task\n- See every run with its recipe, state and pull request\n- Answer a run that is waiting on you, with a note for its next turn\n- Stop a run\n- Check whether your conductor applied each request, and why not",
+  "aliases": ["factory", "factory runs", "agent runs", "conductor inbox"],
+  "category": "Core Eng"
+}
+```
 
 ## Dependencies
 
-`package-lock.json` is required: the platform installs from it with `npm ci`
-and rejects uploads without it. Keep every dependency in `package.json` pinned
-to an exact version, and ship the updated lockfile with any dependency change.
-Before adding or bumping a package, confirm the version is at least a week old
-and has no open advisories ([osv.dev](https://osv.dev), `npm audit`). Keep the
-`overrides` block; it patches vulnerable transitive dependencies. See the
-[dependencies guide](https://internalapps.column.com/home/documentation/apps#dependencies).
+Exactly the template's, with its lockfile unchanged. On 2026-12-10 every pinned
+version was more than a week old and `npm audit` found nothing. The
+[dependencies guide](https://internalapps.column.com/home/documentation/apps#dependencies)
+has the rules for changing them.
 
 ## UI
 
-Build every screen from the vendored Column UI kit so the app looks like
-dashboard.column.com. `AGENTS.md` has the rules.
+Built from the vendored Column UI kit in `components/ui`, which stays as
+synced. `AGENTS.md` has the rules.

@@ -1,262 +1,184 @@
-import { Database } from 'lucide-react';
-import { and, asc, desc, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
+import Link from 'next/link';
+import { Play } from 'lucide-react';
 
-import {
-  HomeTabs,
-  type HourlyVolume,
-  type TransferRow,
-} from '@/components/home-tabs';
-import { DatabaseUnavailable } from '@/components/database-unavailable';
+import { startRun } from '@/app/actions';
 import { RefreshButton } from '@/components/refresh-button';
-import { TransferFilterForm } from '@/components/transfer-filter-form';
+import { RunStatus } from '@/components/run-status';
+import { NoDatabase, NoUser } from '@/components/unavailable';
 import { Badge } from '@/components/ui/badge';
-import { StatusIndicator } from '@/components/ui/status-indicator';
-import { getDb } from '@/lib/db';
+import { Button } from '@/components/ui/button';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Textarea } from '@/components/textarea';
+import { deriveRuns, prUrl, type RequestRow, type Run } from '@/lib/api';
 import logger from '@/lib/logger';
-import { wireTransfers } from '@/lib/schema';
-import { statusOptions } from '@/lib/transfer-options';
+import { dbRepo } from '@/lib/repo';
+import { recipes } from '@/lib/server';
+import { getCurrentSession } from '@/lib/session';
 
-const PAGE_SIZE = 10;
-const VOLUME_HOURS = 12;
-
-// `next build` imports server components to register routes. Without
-// force-dynamic Next would try to prerender this and fail when
-// INTERNALAPPSPROXY_DB_URL isn't set in the build env.
+// The board: one line per run, newest first, and a form to start one.
 export const dynamic = 'force-dynamic';
 
-function formatAmount(microsAmount: number, currency: string): string {
-  const value = microsAmount / 1_000_000;
+const when = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+
+export default async function Board() {
+  const session = await getCurrentSession();
+  if (!session) return <NoUser />;
+  let runs: Run[];
+  let requests: RequestRow[];
   try {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(value);
-  } catch {
-    return `${value.toFixed(2)} ${currency}`;
-  }
-}
-
-function formatTimestamp(date: Date): string {
-  return new Intl.DateTimeFormat('en-US', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
-}
-
-function formatHour(date: Date): string {
-  return new Intl.DateTimeFormat('en-US', {
-    hour: 'numeric',
-  }).format(date);
-}
-
-function shortId(id: string): string {
-  return id.length > 14 ? `${id.slice(0, 8)}...${id.slice(-4)}` : id;
-}
-
-function statusBadgeVariant(
-  status: string,
-): 'default' | 'secondary' | 'destructive' | 'outline' {
-  const s = status.toLowerCase();
-  if (s.includes('completed') || s.includes('settled')) return 'default';
-  if (s.includes('rejected') || s.includes('failed') || s.includes('returned')) {
-    return 'destructive';
-  }
-  if (
-    s.includes('pending') ||
-    s.includes('initiated') ||
-    s.includes('submitted') ||
-    s.includes('manual_review')
-  ) {
-    return 'secondary';
-  }
-  return 'outline';
-}
-
-function parseCursor(value: string | undefined): Date | null {
-  if (!value) return null;
-  const ts = Date.parse(value);
-  return Number.isNaN(ts) ? null : new Date(ts);
-}
-
-function normalizeDirection(
-  value: string | undefined,
-): 'all' | 'incoming' | 'outgoing' {
-  if (value === 'incoming' || value === 'outgoing') return value;
-  return 'all';
-}
-
-function normalizeStatus(value: string | undefined): string {
-  return statusOptions.some((option) => option.value === value) ? value! : 'all';
-}
-
-function buildPageHref(params: {
-  before?: Date;
-  direction: string;
-  status: string;
-}): string {
-  const query = new URLSearchParams();
-  if (params.direction !== 'all') query.set('direction', params.direction);
-  if (params.status !== 'all') query.set('status', params.status);
-  if (params.before) query.set('before', params.before.toISOString());
-  const qs = query.toString();
-  return qs ? `/?${qs}` : '/';
-}
-
-function filterConditions(direction: string, status: string): SQL[] {
-  const conditions: SQL[] = [];
-  if (direction === 'incoming') {
-    conditions.push(eq(wireTransfers.isIncoming, true));
-  } else if (direction === 'outgoing') {
-    conditions.push(eq(wireTransfers.isIncoming, false));
-  }
-  if (status !== 'all') conditions.push(eq(wireTransfers.status, status));
-  return conditions;
-}
-
-function buildHourlyVolume(
-  rows: { hour: string; amount: number }[],
-  start: Date,
-): HourlyVolume[] {
-  const byHour = new Map(
-    rows.map((row) => [row.hour, Number(row.amount) / 1_000_000]),
-  );
-
-  return Array.from({ length: VOLUME_HOURS }, (_, index) => {
-    const hour = new Date(start);
-    hour.setHours(start.getHours() + index, 0, 0, 0);
-    const key = hour.toISOString().slice(0, 13).replace('T', ' ');
-    return {
-      hour: formatHour(hour),
-      amount: byHour.get(key) ?? 0,
-    };
-  });
-}
-
-function loadTransfers(
-  recentConditions: SQL[],
-  baseConditions: SQL[],
-  volumeStart: Date,
-) {
-  const hourBucket = sql<string>`DATE_FORMAT(${wireTransfers.createdAt}, '%Y-%m-%d %H')`;
-  return Promise.all([
-    getDb()
-      .select({
-        id: wireTransfers.wireTransferId,
-        amount: wireTransfers.amount,
-        currency: wireTransfers.currency,
-        status: wireTransfers.status,
-        isIncoming: wireTransfers.isIncoming,
-        createdAt: wireTransfers.createdAt,
-      })
-      .from(wireTransfers)
-      .where(recentConditions.length > 0 ? and(...recentConditions) : undefined)
-      .orderBy(desc(wireTransfers.createdAt))
-      .limit(PAGE_SIZE + 1),
-    getDb()
-      .select({
-        hour: hourBucket,
-        amount: sql<number>`COALESCE(SUM(${wireTransfers.amount}), 0)`,
-      })
-      .from(wireTransfers)
-      .where(and(gte(wireTransfers.createdAt, volumeStart), ...baseConditions))
-      .groupBy(hourBucket)
-      .orderBy(asc(hourBucket)),
-  ]);
-}
-
-export default async function Home({
-  searchParams,
-}: {
-  searchParams: Promise<{
-    before?: string;
-    direction?: string;
-    status?: string;
-  }>;
-}) {
-  const { before, direction: rawDirection, status: rawStatus } = await searchParams;
-  const cursor = parseCursor(before);
-  const direction = normalizeDirection(rawDirection);
-  const status = normalizeStatus(rawStatus);
-  const baseConditions = filterConditions(direction, status);
-  const recentConditions = cursor
-    ? [...baseConditions, lt(wireTransfers.createdAt, cursor)]
-    : baseConditions;
-
-  const volumeStart = new Date();
-  volumeStart.setHours(volumeStart.getHours() - (VOLUME_HOURS - 1), 0, 0, 0);
-
-  let transfers: Awaited<ReturnType<typeof loadTransfers>>;
-  try {
-    transfers = await loadTransfers(recentConditions, baseConditions, volumeStart);
+    const [events, recent] = await Promise.all([
+      dbRepo.events(session.user),
+      dbRepo.recentRequests(session.user, 20),
+    ]);
+    runs = deriveRuns(events).reverse();
+    requests = recent;
   } catch (err) {
-    logger.warn({ err }, 'failed to load wire transfers');
-    return <DatabaseUnavailable error={err instanceof Error ? err.message : String(err)} />;
+    logger.warn({ err }, 'failed to load runs');
+    return <NoDatabase error={err instanceof Error ? err.message : String(err)} />;
   }
-  const [rows, volumeRows] = transfers;
-
-  const hasMore = rows.length > PAGE_SIZE;
-  const visible = hasMore ? rows.slice(0, PAGE_SIZE) : rows;
-  const oldest = visible[visible.length - 1]?.createdAt;
-  const olderHref = oldest
-    ? buildPageHref({ before: oldest, direction, status })
-    : null;
-  const latestHref = buildPageHref({ direction, status });
-
-  const transferRows: TransferRow[] = visible.map((row) => ({
-    id: row.id,
-    displayId: shortId(row.id),
-    direction: row.isIncoming ? 'Incoming' : 'Outgoing',
-    amount: formatAmount(row.amount, row.currency),
-    status: row.status,
-    badgeVariant: statusBadgeVariant(row.status),
-    created: formatTimestamp(row.createdAt),
-  }));
-  const hourlyVolume = buildHourlyVolume(volumeRows, volumeStart);
+  const recipeList = recipes.get(session.user) ?? [];
 
   return (
     <div className="space-y-8">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-headline">Runs</h1>
+          <p className="text-paragraph-sm text-muted-foreground">
+            Your conductor picks up new requests on its next tick.
+          </p>
+        </div>
+        <RefreshButton />
+      </div>
+
       <section className="grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
         <aside className="h-fit space-y-4 rounded-lg border p-4">
-          <div>
-            <h2 className="text-headline-sm">Filters</h2>
-            <p className="text-paragraph-sm text-muted-foreground">
-              Filters apply to recent transfers and hourly volume.
-            </p>
-          </div>
-          <TransferFilterForm direction={direction} status={status} />
+          <h2 className="text-headline-sm">Start a run</h2>
+          <form action={startRun}>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="recipe">Recipe</FieldLabel>
+                <NativeSelect id="recipe" name="recipe" required disabled={recipeList.length === 0}>
+                  {recipeList.map((r) => (
+                    <NativeSelectOption key={r.name} value={r.name}>
+                      {r.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                {recipeList.length === 0 ? (
+                  <FieldDescription>
+                    No recipes yet. Your conductor posts them from your repo each tick.
+                  </FieldDescription>
+                ) : null}
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="task">Task</FieldLabel>
+                <Textarea id="task" name="task" required maxLength={4000} rows={4} />
+              </Field>
+              <Button type="submit" disabled={recipeList.length === 0}>
+                <Play />
+                Start
+              </Button>
+            </FieldGroup>
+          </form>
         </aside>
 
-        <div className="space-y-4">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div>
-              <h2 className="text-headline-sm">Wire transfers</h2>
-              <p className="text-paragraph-sm text-muted-foreground">
-                Read from the API DB replica through internalappsproxy.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline">
-                <StatusIndicator mode="live" />
-                Live replica
-              </Badge>
-              <Badge variant="outline">
-                <Database />
-                wire_transfers
-              </Badge>
-              <RefreshButton />
-            </div>
-          </div>
+        <div className="space-y-8">
+          {runs.length === 0 ? (
+            <p className="rounded-lg border p-4 text-paragraph text-muted-foreground">
+              No runs yet.
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Run</TableHead>
+                  <TableHead>Recipe</TableHead>
+                  <TableHead>Task</TableHead>
+                  <TableHead>State</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>PR</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {runs.map((r) => {
+                  const pr = prUrl(r.pr);
+                  return (
+                    <TableRow key={r.run_id}>
+                      <TableCell className="font-mono text-paragraph-sm">{r.run_id}</TableCell>
+                      <TableCell>{r.recipe}</TableCell>
+                      <TableCell className="max-w-64 truncate" title={r.task}>
+                        {r.task}
+                      </TableCell>
+                      <TableCell>{r.state}</TableCell>
+                      <TableCell title={r.reason}>
+                        {r.status === 'waiting' ? (
+                          <Link href="/inbox">
+                            <RunStatus status={r.status} />
+                          </Link>
+                        ) : (
+                          <RunStatus status={r.status} />
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {pr ? (
+                          <a href={pr} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                            {pr.replace('https://github.com/', '')}
+                          </a>
+                        ) : (
+                          r.pr
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
 
-          <HomeTabs
-            rows={transferRows}
-            hourlyVolume={hourlyVolume}
-            hasMore={hasMore}
-            latestHref={latestHref}
-            olderHref={olderHref}
-            showLatest={Boolean(cursor)}
-          />
+          <div className="space-y-3">
+            <h2 className="text-headline-sm">Requests</h2>
+            {requests.length === 0 ? (
+              <p className="text-paragraph-sm text-muted-foreground">None yet.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Made</TableHead>
+                    <TableHead>Kind</TableHead>
+                    <TableHead>Run</TableHead>
+                    <TableHead>Result</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {requests.map((q) => (
+                    <TableRow key={q.id}>
+                      <TableCell className="text-muted-foreground">{when.format(q.created_at)}</TableCell>
+                      <TableCell>{q.kind}</TableCell>
+                      <TableCell className="font-mono text-paragraph-sm">{q.run_id}</TableCell>
+                      <TableCell className="max-w-96 whitespace-normal">
+                        {!q.applied_at ? (
+                          <Badge variant="secondary">pending</Badge>
+                        ) : q.error ? (
+                          <span className="text-destructive">{q.error}</span>
+                        ) : (
+                          <span className="text-muted-foreground">applied</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
         </div>
       </section>
     </div>

@@ -1,19 +1,50 @@
-import { int, mysqlTable, timestamp, varchar } from 'drizzle-orm/mysql-core';
+import {
+  bigint,
+  index,
+  int,
+  json,
+  mysqlEnum,
+  mysqlTable,
+  timestamp,
+  uniqueIndex,
+  varchar,
+} from 'drizzle-orm/mysql-core';
 
-// The internal_apps_db schema this app owns. Replace 'my_app' with the schema
-// you created in Home ("New database"). Schema names must match
-// ^[a-z][a-z0-9_]{0,63}$ — lowercase, starting with a letter, underscores not
-// hyphens — so they won't always equal your app name.
-//
-// getAppDb() (lib/db.ts) connects with this as the default database and
-// drizzle-kit (npm run db:generate + db:migrate) manages these tables, so your
-// own tables are plain mysqlTable. To read another team's schema you've been
-// granted, qualify it with mysqlSchema('their_schema') instead — you don't own
-// it, so don't migrate it.
-export const APP_DB_SCHEMA = 'my_app';
+// The internal_apps_db schema this app owns. Schema names can't hold a
+// hyphen, so it differs from the app name.
+export const APP_DB_SCHEMA = 'factory_exp';
 
-export const notes = mysqlTable('notes', {
-  id: int('id').autoincrement().primaryKey(),
-  body: varchar('body', { length: 1024 }).notNull(),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-});
+// events is each run's event log, written only by the conductor through POST
+// /api/events. The unique (run_id, seq) is what keeps two conductors from
+// both driving a run: the second one's append fails.
+export const events = mysqlTable(
+  'events',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    owner: varchar('owner', { length: 255 }).notNull(),
+    runId: varchar('run_id', { length: 64 }).notNull(),
+    seq: int('seq').notNull(),
+    type: varchar('type', { length: 32 }).notNull(),
+    data: json('data').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('events_run_seq').on(t.runId, t.seq), index('events_owner').on(t.owner)],
+);
+
+// requests are what people ask for on the board and in the inbox. The
+// conductor applies them and marks them applied, with an error when one can
+// never apply.
+export const requests = mysqlTable(
+  'requests',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    owner: varchar('owner', { length: 255 }).notNull(),
+    runId: varchar('run_id', { length: 64 }),
+    kind: mysqlEnum('kind', ['start', 'answer', 'stop']).notNull(),
+    data: json('data').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    appliedAt: timestamp('applied_at'),
+    error: varchar('error', { length: 1024 }),
+  },
+  (t) => [index('requests_owner_applied').on(t.owner, t.appliedAt)],
+);
