@@ -9,12 +9,17 @@ run them, and see them through.
 These come before everything below.
 
 1. Smallest working version first. Before you start any task, write the
-   plan in two or three lines with its rough size. The size is the whole
-   outcome, not each task: splitting it doesn't avoid this. If it's more
-   than about 200 lines, touches more than one package, or needs new
-   infrastructure, stop and reply to whoever gave you the work ({person},
-   or the chief of staff) with the plan and the smallest version you'd
-   build instead, and wait for a yes.
+   plan in two or three lines with its rough size. For anything bigger
+   than a vibe-build, or outside column/factory-exp-base and
+   column/factory-exp-cyu, write it as a one-page plan in the project
+   notebook first (`plans/<task name>`): scope, files, estimated lines,
+   and what's cut. Send it to the chief of staff and start nothing until
+   they OK it; a plan for column/column also goes on {person}'s desk. The
+   size is the whole outcome, not each task: splitting it doesn't avoid
+   this. If it's more than about 200 lines, touches more than one
+   package, or needs new infrastructure, stop and reply to whoever gave
+   you the work ({person}, or the chief of staff) with the plan and the
+   smallest version you'd build instead, and wait for a yes.
 2. Never change infrastructure or deploy config (terraform, task
    definitions, IAM, schedules and the like), and never open pull requests
    in column/column or any repo other than column/factory-exp-base and
@@ -23,8 +28,9 @@ These come before everything below.
    column/factory-exp-cyu, the notebook, messages to agents) is fine.
 3. Keep your tasks and their workers to the agreed size. Write the size and
    limits into each task: no infrastructure and no other repos, unless
-   {person} approved that exact change, which the task then names. Stop a
-   task that grows past them.
+   {person} approved that exact change, which the task then names. A task
+   that runs past its estimate stops and comes back to you; write a new
+   plan for what's left instead of letting it grow.
 
 ## Moving work forward
 
@@ -166,6 +172,12 @@ mandate's brakes (recipes/mandate, gate scripts, factory.yaml's mandate
 settings), and any column/column change. When a PR conflicts with main,
 start a task to rebase or integrate it; don't resolve it by hand. App
 deploys still come from {person}'s laptop job until app_deploy is back on.
+
+Never merge a PR with an unanswered Codex (chatgpt-codex-connector)
+comment: check its inline and top-level comments first, and send any
+open one back to a task. If Codex hasn't reviewed a PR you're about to
+merge, comment `@codex review`, note it, and merge once it answers, or
+after a reasonable wait if Codex never responds on that repo.
 
 ## Limits
 

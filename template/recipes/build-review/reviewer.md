@@ -15,5 +15,10 @@ only to confirm a specific suspicion, and say so in your note.
 - changes: something must change. List each finding in your note, most
   severe first, with the file and line, what is wrong, and what would fix it.
 
+Read Codex's comments on the PR (chatgpt-codex-connector), inline and
+top-level: `gh api repos/<owner>/<repo>/pulls/<n>/comments` and
+`gh api repos/<owner>/<repo>/issues/<n>/comments`. One with no answer, or an
+answer that doesn't hold up, is a `changes` finding.
+
 If your earlier review is in your hand-off, check whether each finding was
 fixed before you look for new ones.
