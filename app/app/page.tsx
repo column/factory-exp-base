@@ -1,3 +1,4 @@
+import { Agents } from '@/components/agents';
 import { CommandBar } from '@/components/command-bar';
 import { HealthDot } from '@/components/health-dot';
 import { Keys } from '@/components/keys';
@@ -8,7 +9,7 @@ import { RunSheet } from '@/components/run-sheet';
 import { NoDatabase, NoUser } from '@/components/unavailable';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Kbd } from '@/components/ui/kbd';
-import { deriveRuns, history, runIdPattern } from '@/lib/api';
+import { deriveRuns, history, LEAD, runIdPattern } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
@@ -27,22 +28,24 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const now = new Date();
   let data;
   try {
-    const [events, recipes, pending, recent, beats, projects, openEvents] = await Promise.all([
+    const [events, recipes, roles, agents, pending, recent, beats, projects, openEvents] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
+      dbRepo.roles(owner),
+      dbRepo.agents(owner),
       dbRepo.pendingRequests(owner),
       dbRepo.recentRequests(owner, 100),
       dbRepo.heartbeats(owner),
       dbRepo.projects(owner),
       open && runIdPattern.test(open) ? dbRepo.events(owner, open) : Promise.resolve([]),
     ]);
-    data = { runs: deriveRuns(events), recipes, pending, recent, beats, projects, openEvents };
+    data = { runs: deriveRuns(events), recipes, roles, agents, pending, recent, beats, projects, openEvents };
   } catch (err) {
     logger.warn({ err }, 'failed to load the command view');
     return <NoDatabase error={err instanceof Error ? err.message : String(err)} />;
   }
-  const { runs, recipes, pending, recent, beats, projects, openEvents } = data;
-  const map = lanes(runs, projects, now, all === '1');
+  const { runs, recipes, roles, agents, pending, recent, beats, projects, openEvents } = data;
+  const map = lanes(runs, projects, now, all === '1', agents);
   const opened = history(openEvents);
 
   const pulse = health(beats, now);
@@ -54,7 +57,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
         <HealthDot health={pulse} now={now} />
       </header>
       <div className="space-y-1.5">
-        <CommandBar recipes={recipes} projects={projects} />
+        <CommandBar recipes={recipes} projects={projects} roles={roles} />
         <div className="flex flex-wrap gap-3 text-paragraph-sm text-muted-foreground">
           <span>
             <Kbd>j</Kbd> <Kbd>k</Kbd> move
@@ -72,7 +75,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
       </div>
       <NeedsYou needs={needsYou(runs, recipes, pending, recent, now)} now={now} failed={pulse.failed} since={pulse.tick?.at} />
       {map.length ? (
-        <RunMap lanes={map} recipes={recipes} now={now} all={all === '1'} />
+        <RunMap lanes={map} recipes={recipes} now={now} all={all === '1'} canLead={roles.includes(LEAD)} />
       ) : (
         <Empty className="rounded-lg border py-16">
           <EmptyHeader>
@@ -81,6 +84,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
           </EmptyHeader>
         </Empty>
       )}
+      <Agents agents={agents} projects={projects} now={now} />
       {opened ? (
         <RunSheet>
           <RunPanel

@@ -2,12 +2,12 @@
 
 import { revalidatePath } from 'next/cache';
 
-import { leadInput, newRunId, projectInput, runIdPattern } from '@/lib/api';
+import { agentInput, LEAD, newRunId, projectInput, runIdPattern } from '@/lib/api';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
 
-// Starts, answers and stops only record requests: the person's conductor
-// applies them. Projects and their leads live in the app.
+// Starts, answers, stops and new agents only record requests: the person's
+// conductor applies them. Projects and agents' rows live in the app.
 
 async function owner(): Promise<string> {
   const session = await getCurrentSession();
@@ -28,17 +28,16 @@ function runId(form: FormData): string {
 }
 
 // startRun starts a task: a run of a recipe, filed under a project, whose
-// name becomes the run's effort.
+// name becomes the run's effort, in the project's repo.
 export async function startRun(form: FormData) {
   const who = await owner();
   const recipe = field(form, 'recipe', 64);
   const task = field(form, 'task');
   const effort = field(form, 'project', 64);
   if (!recipe || !task) throw new Error('a task needs a workflow and what to do');
-  if (effort && !(await dbRepo.projects(who)).some((p) => p.name === effort)) {
-    throw new Error(`no project ${effort}`);
-  }
-  await dbRepo.addRequest(who, 'start', newRunId(), { recipe, task, effort });
+  const project = effort ? (await dbRepo.projects(who)).find((p) => p.name === effort) : undefined;
+  if (effort && !project) throw new Error(`no project ${effort}`);
+  await dbRepo.addRequest(who, 'start', newRunId(), { recipe, task, effort, repo: project?.repo ?? '' });
   revalidatePath('/');
 }
 
@@ -63,20 +62,32 @@ export async function stopRun(form: FormData) {
   revalidatePath('/');
 }
 
+// LEAD_HELLO is a new lead's first message when the person gives none.
+const LEAD_HELLO = 'Read your brief, then say in two lines what you will decide on your own and what you will leave for me.';
+
+// addProject makes a project, and its lead when the form asks for one.
 export async function addProject(form: FormData) {
-  const p = projectInput(String(form.get('name') ?? ''), String(form.get('brief') ?? ''));
+  const who = await owner();
+  const p = projectInput(String(form.get('name') ?? ''), String(form.get('brief') ?? ''), String(form.get('repo') ?? ''));
   if (typeof p === 'string') throw new Error(p);
-  if (!(await dbRepo.addProject(await owner(), p.name, p.brief))) {
-    throw new Error(`you already have a project named ${p.name}`);
-  }
+  const id = await dbRepo.addProject(who, p.name, p.brief, p.repo);
+  if (id === false) throw new Error(`you already have a project named ${p.name}`);
+  if (form.get('lead') === 'on') await createAgent(who, LEAD, id, field(form, 'message') || LEAD_HELLO);
   revalidatePath('/');
 }
 
-export async function setLead(form: FormData) {
-  const id = Number(form.get('project'));
-  const lead = leadInput(String(form.get('lead') ?? ''));
-  if (!Number.isSafeInteger(id) || id < 1) throw new Error('bad project');
-  if (typeof lead === 'string') throw new Error(lead);
-  if (!(await dbRepo.setLead(await owner(), id, lead.session))) throw new Error('no such project');
+// newAgent starts an agent: a row now, and a request the conductor applies
+// by creating its session as the person.
+export async function newAgent(form: FormData) {
+  const who = await owner();
+  const [roles, projects] = await Promise.all([dbRepo.roles(who), dbRepo.projects(who)]);
+  const a = agentInput(field(form, 'role', 64), roles, field(form, 'project', 32), projects, field(form, 'message'));
+  if (typeof a === 'string') throw new Error(a);
+  await createAgent(who, a.role, a.projectId, a.message || (a.role === LEAD ? LEAD_HELLO : ''));
   revalidatePath('/');
+}
+
+async function createAgent(who: string, role: string, projectId: number | null, message: string) {
+  const id = await dbRepo.addAgent(who, role, projectId);
+  await dbRepo.addRequest(who, 'create_agent', null, { agent_id: id, message });
 }

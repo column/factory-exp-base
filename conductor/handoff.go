@@ -12,7 +12,7 @@ import (
 // first line is the marker that tells the provider the message is the
 // factory's. The session starts with no checkout, so it names the repo and
 // the task's branch, and the rules every factory agent works under. person
-// is whose factory it is.
+// is whose factory it is, and fills in {person} in the role's prompt.
 func Handoff(in provider.Handoff, marker, person string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
@@ -20,7 +20,7 @@ func Handoff(in provider.Handoff, marker, person string) string {
 	p("%s\n\n", marker)
 	p("You are taking one turn in %s's factory, as the %s on task %s. Work only on this turn, then end it as the last section says.\n\n", person, in.Role, in.Run)
 	p("## Task\n\n%s\n\n", strings.TrimSpace(in.Task))
-	p("## Step: %s\n\nYour role's instructions:\n\n%s\n\n", in.State, strings.TrimSpace(in.Prompt))
+	p("## Step: %s\n\nYour role's instructions:\n\n%s\n\n", in.State, strings.ReplaceAll(strings.TrimSpace(in.Prompt), "{person}", person))
 	if in.Access != "write" {
 		p("You are read-only for this step: do not change files, push, or comment on or approve anything on GitHub.\n\n")
 	}

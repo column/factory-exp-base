@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -338,8 +337,7 @@ func TestSessionsThroughTheClient(t *testing.T) {
 		t.Fatalf("create = %q, %v", id, err)
 	}
 	err := api.Send(context.Background(), "api-1", "hi")
-	var se *StatusError
-	if !errors.As(err, &se) || se.Status != 409 {
+	if sessionStatus(err) != 409 || appError(err) {
 		t.Fatalf("send = %v", err)
 	}
 	want := []string{
@@ -428,5 +426,62 @@ func TestBuildReviewWithJPow(t *testing.T) {
 		if ev.Type == "turn_handle" && ev.Handle.Session != "" && ev.Handle.URL != HomeURL(ev.Handle.Session) {
 			t.Fatalf("handle = %+v", ev.Handle)
 		}
+	}
+}
+
+// New agent: the conductor creates the session as the person, records it,
+// and sends the role's prompt, the project's brief and the first message,
+// once however often the request is applied.
+func TestCreateAgent(t *testing.T) {
+	repo := buildReviewRepo(t)
+	os.MkdirAll(filepath.Join(repo, "agents"), 0o755)
+	os.WriteFile(filepath.Join(repo, "agents", "lead.md"), []byte("You are {person}'s project lead."), 0o644)
+	os.WriteFile(filepath.Join(repo, "agents", "Not A Role.md"), []byte("x"), 0o644)
+	c, dev, out := newConductor(t, repo)
+	f := newFakeSessions()
+	c.JPow = &JPow{API: f.api(), Person: "Charles"}
+	lead := Agent{Role: "lead"}
+	lead.Project = &struct {
+		Name  string `json:"name"`
+		Brief string `json:"brief"`
+		Repo  string `json:"repo"`
+	}{"docs", "Keep the READMEs short.", "column/factory-exp-cyu"}
+	a, req, _ := dev.AddAgent(lead, "Say hi.")
+	stray, strayReq, _ := dev.AddAgent(Agent{Role: "chief"}, "")
+	tick(t, c)
+
+	st, _ := dev.load()
+	if st.Agents[0].Session != "api-1" || len(f.sessions) != 1 {
+		t.Fatalf("agents = %+v\n%s", st.Agents, out)
+	}
+	if e := requestError(t, dev, req.ID); e != "" {
+		t.Fatalf("create_agent: %s", e)
+	}
+	intro := f.sessions["api-1"].events[0].Text
+	for _, want := range []string{"You are Charles's project lead.", "## Your project: docs", "Keep the READMEs short.", "github.com/column/factory-exp-cyu",
+		fmt.Sprintf("You are agent %d", a.ID), "## From Charles\n\nSay hi."} {
+		if !strings.Contains(intro, want) {
+			t.Errorf("intro lacks %q:\n%s", want, intro)
+		}
+	}
+	if e := requestError(t, dev, strayReq.ID); !strings.Contains(e, `no role "chief"`) || st.Agents[stray.ID-1].Session != "" {
+		t.Fatalf("stray: %q", e)
+	}
+	if strings.Join(st.Roles, ",") != "lead" {
+		t.Fatalf("roles = %q", st.Roles)
+	}
+
+	// Applied again, as after a crash before it was marked applied.
+	if err := c.createAgent(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.sessions["api-1"].events); len(f.sessions) != 1 || n != 1 {
+		t.Fatalf("%d sessions, %d events", len(f.sessions), n)
+	}
+
+	// Dev mode has no JPow.
+	c.JPow = nil
+	if err := c.createAgent(context.Background(), req); err == nil || !strings.Contains(err.Error(), "dev mode") {
+		t.Fatalf("dev: %v", err)
 	}
 }

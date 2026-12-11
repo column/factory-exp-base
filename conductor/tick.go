@@ -66,9 +66,10 @@ type Conductor struct {
 	// provider. It is nil in dev mode, where those recipes can't start.
 	JPow *JPow
 
-	// Engine is the engine checkout the tick deploys the app from, if any,
-	// and AppName the app it deploys to, as factory.yaml names it. Exec runs
-	// git and internalappsproxy-client for that.
+	// Engine is the engine checkout the tick deploys the app from, if any.
+	// AppName is the factory app, as factory.yaml names it, which the tick
+	// deploys to and agents are told about. Exec runs git and
+	// internalappsproxy-client for deploys.
 	Engine  string
 	AppName string
 	Exec    Exec
@@ -162,12 +163,13 @@ func (c *Conductor) Watch(ctx context.Context, every time.Duration, changed func
 // mid-update doesn't drop one.
 func (c *Conductor) pass(ctx context.Context, post bool) error {
 	recipes, infos, errs := c.recipes()
-	body, err := json.Marshal(infos)
+	roles := c.roles()
+	body, err := json.Marshal([]any{infos, roles})
 	if err != nil {
 		return err
 	}
 	if post || (len(errs) == 0 && !bytes.Equal(body, c.posted)) {
-		if err := c.App.PutRecipes(ctx, infos); err != nil {
+		if err := c.App.PutRecipes(ctx, infos, roles); err != nil {
 			errs = append(errs, fmt.Errorf("post recipes: %w", err))
 		} else {
 			c.posted = body
@@ -179,7 +181,12 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	}
 	held := map[string]bool{} // runs whose request must be retried before they move
 	for _, req := range reqs {
-		err := c.apply(ctx, req, recipes)
+		var err error
+		if req.Kind == "create_agent" {
+			err = c.createAgent(ctx, req)
+		} else {
+			err = c.apply(ctx, req, recipes)
+		}
 		if appError(err) {
 			errs = append(errs, fmt.Errorf("request %d: %w", req.ID, err))
 			held[req.RunID] = true

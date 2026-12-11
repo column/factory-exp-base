@@ -42,7 +42,7 @@ export const requests = mysqlTable(
     id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
     owner: varchar('owner', { length: 255 }).notNull(),
     runId: varchar('run_id', { length: 64 }),
-    kind: mysqlEnum('kind', ['start', 'answer', 'stop']).notNull(),
+    kind: mysqlEnum('kind', ['start', 'answer', 'stop', 'create_agent']).notNull(),
     data: json('data').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     appliedAt: timestamp('applied_at'),
@@ -57,6 +57,7 @@ export const requests = mysqlTable(
 export const recipes = mysqlTable('recipes', {
   owner: varchar('owner', { length: 255 }).primaryKey(),
   data: json('data').notNull(),
+  roles: json('roles'), // the agent roles in the person's repo, agents/<role>.md
   updatedAt: timestamp('updated_at').notNull().defaultNow().onUpdateNow(),
 });
 
@@ -76,8 +77,9 @@ export const heartbeats = mysqlTable(
 );
 
 // projects are what a person's tasks belong to. A run's effort label is its
-// project's name, so a name is unique per owner and never changes. The lead
-// is a long-lived JPow session that holds the project's context.
+// project's name, so a name is unique per owner and never changes. repo is
+// where its tasks work, unless a task names another. Its lead is its newest
+// agent with the lead role; lead_session_id is from before agents, unused.
 export const projects = mysqlTable(
   'projects',
   {
@@ -85,9 +87,28 @@ export const projects = mysqlTable(
     owner: varchar('owner', { length: 255 }).notNull(),
     name: varchar('name', { length: 64 }).notNull(),
     brief: varchar('brief', { length: 1000 }).notNull(),
+    repo: varchar('repo', { length: 200 }),
     leadSessionId: varchar('lead_session_id', { length: 255 }),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     archivedAt: timestamp('archived_at'),
   },
   (t) => [uniqueIndex('projects_owner_name').on(t.owner, t.name)],
+);
+
+// agents are long-lived JPow sessions the person starts from the app, each
+// with a role from their repo's agents/ and maybe a project. The app writes
+// the row and a create_agent request; the conductor creates the session as
+// the person and records its id here.
+export const agents = mysqlTable(
+  'agents',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    owner: varchar('owner', { length: 255 }).notNull(),
+    role: varchar('role', { length: 64 }).notNull(),
+    projectId: bigint('project_id', { mode: 'number', unsigned: true }),
+    sessionId: varchar('session_id', { length: 255 }),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    archivedAt: timestamp('archived_at'),
+  },
+  (t) => [index('agents_owner').on(t.owner, t.archivedAt)],
 );

@@ -1,16 +1,17 @@
 import { Play } from 'lucide-react';
 
 import { startRun } from '@/app/actions';
+import { NewAgent } from '@/components/new-agent';
 import { NewProject } from '@/components/new-project';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Kbd } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import type { Project, RecipeInfo } from '@/lib/api';
+import { LEAD, type Project, type RecipeInfo } from '@/lib/api';
 
 // CommandBar starts a task in one line: a workflow, what to do, and the
 // project it belongs to. n focuses it.
-export function CommandBar({ recipes, projects }: { recipes: RecipeInfo[]; projects: Project[] }) {
+export function CommandBar({ recipes, projects, roles }: { recipes: RecipeInfo[]; projects: Project[]; roles: string[] }) {
   const none = recipes.length === 0;
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -49,7 +50,8 @@ export function CommandBar({ recipes, projects }: { recipes: RecipeInfo[]; proje
           Start task
         </Button>
       </form>
-      <NewProject />
+      <NewProject canLead={roles.includes(LEAD)} />
+      <NewAgent roles={roles} projects={projects} />
     </div>
   );
 }

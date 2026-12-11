@@ -1,55 +1,33 @@
-'use client';
+import { ArrowUpRight, UserPlus } from 'lucide-react';
 
-import { useState } from 'react';
-import { ArrowUpRight, Pencil } from 'lucide-react';
-
-import { setLead } from '@/app/actions';
+import { newAgent } from '@/app/actions';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { homeSession, LEAD, type Agent } from '@/lib/api';
 
-// Lead shows a project's lead agent, a long-lived session in Home, and lets
-// the person paste in a session id or its Home link.
-export function Lead({ project, session, url }: { project: number; session: string | null; url?: string }) {
-  const [editing, setEditing] = useState(false);
-  if (editing) {
+// Lead shows a project's lead agent with a link to its session in Home, or
+// offers to create one when the person's repo has the lead role.
+export function Lead({ project, lead, canLead }: { project: number; lead?: Agent; canLead: boolean }) {
+  const url = homeSession(lead?.session_id);
+  if (url) {
     return (
-      <form
-        className="flex items-center gap-1.5"
-        action={async (form) => {
-          await setLead(form);
-          setEditing(false);
-        }}
-      >
-        <input type="hidden" name="project" value={project} />
-        <Input
-          name="lead"
-          inputSize="sm"
-          defaultValue={session ?? ''}
-          placeholder="Session id or Home link"
-          aria-label="Lead session"
-          autoFocus
-          className="w-64"
-          onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
-        />
-        <Button type="submit" size="sm">
-          Save
-        </Button>
-      </form>
+      <Button asChild variant="secondary" size="xs">
+        <a href={url} target="_blank" rel="noreferrer" title={lead?.session_id ?? undefined}>
+          Open lead
+          <ArrowUpRight />
+        </a>
+      </Button>
     );
   }
+  if (lead) return <span>Lead starting</span>;
+  if (!canLead) return null;
   return (
-    <div className="flex items-center gap-1">
-      {url ? (
-        <Button asChild variant="secondary" size="xs">
-          <a href={url} target="_blank" rel="noreferrer" title={session ?? undefined}>
-            Open lead
-            <ArrowUpRight />
-          </a>
-        </Button>
-      ) : null}
-      <Button variant="muted" size="xs" onClick={() => setEditing(true)} aria-label={url ? 'Change lead' : 'Set lead'}>
-        {url ? <Pencil /> : 'Set lead'}
+    <form action={newAgent}>
+      <input type="hidden" name="role" value={LEAD} />
+      <input type="hidden" name="project" value={project} />
+      <Button type="submit" variant="muted" size="xs">
+        <UserPlus />
+        Create lead
       </Button>
-    </div>
+    </form>
   );
 }
