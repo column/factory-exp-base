@@ -41,6 +41,16 @@ import {
   runIdPattern,
   stepIns,
 } from '../lib/api';
+import {
+  type Note,
+  type NoteVersion,
+  deleteNote,
+  getNote,
+  getNoteHistory,
+  getNotes,
+  patchNote,
+  putNote,
+} from '../lib/api';
 import { RECENT, health, lanes, needsYou, span } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
@@ -59,6 +69,9 @@ function memRepo(): Repo {
   const agents: (Agent & { owner: string })[] = [];
   const asks: (Ask & { owner: string })[] = [];
   const roles = new Map<string, string[]>();
+  const notes: (Note & { owner: string })[] = [];
+  const versions: (NoteVersion & { owner: string; note_id: number; body: string })[] = [];
+  let noteIds = 0;
   const strip = <T extends { owner: string }>({ owner: _, ...row }: T) => row;
   return {
     async events(owner, runId) {
@@ -136,6 +149,59 @@ function memRepo(): Repo {
       const a = agents.find((a) => a.owner === owner && a.id === id);
       if (a) a.name = name;
       return !!a;
+    },
+    async notes(owner, scope) {
+      return notes
+        .filter((n) => n.owner === owner && (!scope || n.scope === scope))
+        .sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name))
+        .map(({ owner: _, body: __, created_at: ___, ...n }) => n);
+    },
+    async note(owner, id) {
+      const n = notes.find((n) => n.owner === owner && n.id === id);
+      return n && strip(n);
+    },
+    async noteHistory(owner, id) {
+      return versions
+        .filter((v) => v.owner === owner && v.note_id === id)
+        .reverse()
+        .map(({ owner: _, note_id: __, body: ___, ...v }) => v);
+    },
+    async noteVersion(owner, id, version) {
+      const v = versions.find((v) => v.owner === owner && v.note_id === id && v.version === version);
+      if (!v) return undefined;
+      const { owner: _, note_id: __, ...rest } = v;
+      return rest;
+    },
+    async writeNote(owner, w) {
+      let n = notes.find((n) => n.owner === owner && ('id' in w ? n.id === w.id : n.scope === w.scope && n.name === w.name));
+      if (!n && 'id' in w) return 'missing';
+      if (w.base !== undefined && w.base !== (n?.version ?? 0)) return 'conflict';
+      const now = new Date();
+      if (!n) {
+        const { scope, name } = w as { scope: string; name: string };
+        n = { owner, id: ++noteIds, scope, name, format: w.format, body: '', version: 0, updated_by: '', updated_at: now, size: 0, created_at: now };
+        notes.push(n);
+      }
+      Object.assign(n, { format: w.format, body: w.body, size: w.body.length, version: n.version + 1, updated_by: w.by, updated_at: now });
+      versions.push({ owner, note_id: n.id, version: n.version, action: 'write', scope: n.scope, name: n.name, format: n.format, body: n.body, by: w.by, at: now, size: n.size });
+      return { id: n.id, version: n.version };
+    },
+    async renameNote(owner, id, name, by, base) {
+      const n = notes.find((n) => n.owner === owner && n.id === id);
+      if (!n) return 'missing';
+      if (base !== undefined && base !== n.version) return 'conflict';
+      if (notes.some((o) => o !== n && o.owner === owner && o.scope === n.scope && o.name === name)) return 'taken';
+      Object.assign(n, { name, version: n.version + 1, updated_by: by });
+      versions.push({ owner, note_id: n.id, version: n.version, action: 'rename', scope: n.scope, name, format: n.format, body: n.body, by, at: new Date(), size: n.size });
+      return { version: n.version };
+    },
+    async deleteNote(owner, id, by, base) {
+      const i = notes.findIndex((n) => n.owner === owner && n.id === id);
+      if (i < 0) return 'missing';
+      if (base !== undefined && base !== notes[i].version) return 'conflict';
+      const [n] = notes.splice(i, 1);
+      versions.push({ owner, note_id: n.id, version: n.version + 1, action: 'delete', scope: n.scope, name: n.name, format: n.format, body: n.body, by, at: new Date(), size: n.size });
+      return 'ok';
     },
     async setAgentSession(owner, id, session) {
       const a = agents.find((a) => a.owner === owner && a.id === id && (a.session_id ?? session) === session);
@@ -616,4 +682,63 @@ test('a lead starts a task in its project through the API', async () => {
   const { run_id } = r.body as { run_id: string };
   const [q] = await repo.pendingRequests('ann');
   assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
+});
+
+test('the notebook: named documents under a scope, written by name or id, each version kept', async () => {
+  const repo = memRepo();
+  await repo.addProject('ann', 'Pay', 'Move ACH', null);
+  await repo.addAgent('ann', 'lead', 1, '');
+  const url = (q = '') => new URL(`http://x/api/notebook${q}`);
+  const put = (body: unknown, owner = 'ann') => putNote(repo, owner, body);
+
+  assert.deepEqual((await put({ scope: 'project:Pay', name: ' decisions ', body: '# Decisions\n- use the new ledger', by: 1 })).body, { ok: true, id: 1, version: 1 });
+  assert.deepEqual((await put({ scope: 'project:1', name: 'decisions', body: '# Decisions\n- ledger v2', base_version: 1, by: 1 })).body, { ok: true, id: 1, version: 2 }, 'the same document, by the project\'s id');
+  assert.equal((await put({ id: 1, body: 'stale', base_version: 1 })).status, 409, 'written on top of another write');
+  assert.deepEqual((await put({ scope: 'agent:1', name: 'state', body: { open: ['pr 12'] } })).body, { ok: true, id: 2, version: 1 }, 'JSON as JSON');
+  assert.equal((await put({ scope: 'factory', name: 'people/ben', format: 'json', body: '{"likes": "short PRs"}' })).status, 200);
+
+  assert.equal((await put({ scope: 'project:9', name: 'x', body: '' })).status, 400);
+  assert.equal((await put({ scope: 'agent:2', name: 'x', body: '' })).status, 400);
+  assert.equal((await put({ scope: 'team', name: 'x', body: '' })).status, 400);
+  assert.equal((await put({ scope: 'factory', name: '', body: '' })).status, 400);
+  assert.equal((await put({ scope: 'factory', name: 'a\nb', body: '' })).status, 400);
+  assert.equal((await put({ scope: 'factory', name: 'x', format: 'json', body: '{nope' })).status, 400);
+  assert.equal((await put({ scope: 'factory', name: 'x', body: 'x'.repeat(600 * 1024) })).status, 400);
+  assert.equal((await put({ scope: 'factory', body: '' })).status, 400, 'a write names a document');
+  assert.equal((await put({ id: 99, body: '' })).status, 404);
+  assert.equal((await put({ scope: 'project:1', name: 'decisions', body: 'mine' }, 'bob')).status, 400, "bob has no project 1");
+
+  const list = (await getNotes(repo, 'ann', url('?scope=project:Pay'))).body as { scope: string; notes: { name: string; version: number; updated_by: string; size: number }[] };
+  assert.equal(list.scope, 'project:1');
+  assert.deepEqual(list.notes.map((n) => [n.name, n.version, n.updated_by]), [['decisions', 2, 'agent:1']]);
+  assert.equal(((await getNotes(repo, 'ann', url())).body as { notes: unknown[] }).notes.length, 3, 'every scope');
+  assert.deepEqual((await getNotes(repo, 'bob', url())).body, { notes: [] });
+
+  const doc = (await getNote(repo, 'ann', '2', url())).body as Note;
+  assert.equal(doc.format, 'json');
+  assert.deepEqual(JSON.parse(doc.body), { open: ['pr 12'] });
+  assert.equal((await getNote(repo, 'bob', '2', url())).status, 404);
+
+  assert.equal((await patchNote(repo, 'ann', '1', { name: 'decisions/2026', by: 1 })).status, 200);
+  await put({ scope: 'project:1', name: 'notes', body: '' });
+  assert.equal((await patchNote(repo, 'ann', '4', { name: 'decisions/2026' })).status, 409);
+  assert.equal((await patchNote(repo, 'bob', '1', { name: 'mine' })).status, 404);
+
+  assert.equal((await put({ scope: 'project:1', name: 'notes', body: 'x', base_version: 0 })).status, 409, 'base_version 0 only makes a document');
+  assert.equal((await put({ scope: 'project:1', name: 'fresh', body: 'x', base_version: 0 })).status, 200);
+  assert.equal((await put({ scope: 'factory', name: 'x', body: '', by: 7 })).status, 400, 'by names one of your agents');
+  assert.equal((await patchNote(repo, 'ann', '1', { name: 'd', base_version: 1 })).status, 409, 'renamed on top of another write');
+  assert.equal((await deleteNote(repo, 'ann', '1', url('?base_version=1'))).status, 409);
+  assert.equal((await deleteNote(repo, 'ann', '1', url('?by=1&base_version=3'))).status, 200);
+  assert.equal((await getNote(repo, 'ann', '1', url())).status, 404);
+  const history = (await getNoteHistory(repo, 'ann', '1')).body as { versions: NoteVersion[] };
+  assert.deepEqual(history.versions.map((v) => [v.version, v.action, v.name, v.by]), [
+    [4, 'delete', 'decisions/2026', 'agent:1'],
+    [3, 'rename', 'decisions/2026', 'agent:1'],
+    [2, 'write', 'decisions', 'agent:1'],
+    [1, 'write', 'decisions', 'agent:1'],
+  ]);
+  assert.equal(((await getNote(repo, 'ann', '1', url('?version=1'))).body as { body: string }).body, '# Decisions\n- use the new ledger');
+  assert.equal((await getNoteHistory(repo, 'bob', '1')).status, 404);
+  assert.equal((await deleteNote(repo, 'ann', '1', url())).status, 404);
 });
