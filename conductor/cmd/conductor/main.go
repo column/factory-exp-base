@@ -60,24 +60,31 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	var app conductor.App
+	var cfg conductor.Config
 	devApp := &conductor.DevApp{Path: filepath.Join(*state, "app.json")}
 	if *dev {
 		app = conductor.App{Do: devApp.Do}
+		cfg, _ = conductor.LoadConfig(*repo) // only for the tick interval
 	} else if cmd != "request" {
-		cfg, err := conductor.LoadConfig(*repo)
-		if err != nil {
+		var err error
+		if cfg, err = conductor.LoadConfig(*repo); err != nil {
 			return err
 		}
 		app = conductor.App{Do: conductor.Proxy(cfg.App, conductor.RunCommand)}
 	}
+	if cfg.Tick == 0 {
+		cfg.Tick = 10 * time.Minute
+	}
+	c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out,
+		Interval: cfg.Tick}
 
 	switch cmd {
 	case "tick":
 		if fs.NArg() != 0 {
 			return errors.New(usage)
 		}
-		c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out}
 		return c.Tick(ctx)
+
 	case "runs":
 		runs, err := app.Runs(ctx)
 		for _, r := range runs {

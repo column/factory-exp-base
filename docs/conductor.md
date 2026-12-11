@@ -8,10 +8,11 @@ builds `conductor`, and runs `conductor tick` against the person's repo.
 
 A tick:
 
-1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), so the board can offer them;
-2. applies the requests people made on the board and in the inbox (start, answer, stop), and marks each one applied, with an error if it can never apply;
+1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), each with its graph (states, their kind and max, transitions, and the escalate state), so the app can offer and draw them;
+2. applies the requests people made in the app (start, answer, stop), and marks each one applied, with an error if it can never apply;
 3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next tick;
-4. exits.
+4. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the command view can say the conductor is alive and when the next tick is due;
+5. exits.
 
 Every run's events live in the app, which keeps each person's `(run, seq)`
 unique, and a tick holds a lock in the state directory while it runs, so a
@@ -21,7 +22,10 @@ under `factory/state/runs/<run>/`. Script turns run in that directory; a
 recipe's own scripts are at `recipe/<script>`.
 
 Milestone 1 has the shell and human providers only. A `build-review` start
-fails with `no provider "jpow"` until milestone 2.
+fails with `no provider "jpow"` until milestone 2. Then the jpow provider
+sets each agent turn's handle to its session id and its link in Home,
+`https://internalapps.column.com/home/jpow/sessions/<session id, escaped>`,
+which the command view shows as the task's agent.
 
 ## The schedule
 
@@ -63,7 +67,7 @@ It passes when:
 
 - **The box stays warm across ticks.** `boot_id` and `hostname` stay the same from one run to the next, and `uptime` keeps growing. A new `boot_id` means JPow stopped the box between ticks; then check that `factory/` (the workspace) came back with the state directory in it.
 - **The box clones and builds.** The tick script got past `go build`. `go version` must be 1.26 or later, or able to download it (`GOTOOLCHAIN=auto`).
-- **A row lands in the app as the owner.** Start a `heartbeat` run from the board. After the next tick it shows in the inbox, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; after the next tick the board shows it succeeded. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
+- **A row lands in the app as the owner.** Start a `heartbeat` run from the command view. Once the conductor applies it, the run shows under Needs you, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; the run then shows succeeded. The header shows the tick that applied it. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
 - **`gh pr checks` runs on the box.** It prints the PR's checks and exits 0, 1 or 8, not an authentication error. Scheduled sessions use `jpow-column[bot]` for git and `gh`, which needs read access to the repos whose checks it watches.
 
 ## Running a tick locally
@@ -80,4 +84,4 @@ go build -o /tmp/conductor ./conductor/cmd/conductor
 /tmp/conductor tick -dev            # the run ends: succeeded
 ```
 
-`conductor request stop <run>` stops a run the same way the inbox's Stop does.
+`conductor request stop <run>` stops a run the same way the app's Stop does.

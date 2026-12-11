@@ -161,8 +161,18 @@ func events(t *testing.T, r *Runner, typ string) []Event {
 func TestHappyPath(t *testing.T) {
 	f := newFake(happy())
 	r := newRunner(t, reference(t), f)
+	r.Effort = "bugs"
 	if got := begin(t, r); got != "succeeded" {
 		t.Fatalf("result = %s", got)
+	}
+	if got := events(t, r, RunStarted)[0].Effort; got != "bugs" {
+		t.Fatalf("effort = %q", got)
+	}
+	// A script turn names its command; an agent turn does not.
+	for _, ev := range events(t, r, TurnStarted) {
+		if want := r.Recipe.States[ev.State].Run; ev.Command != want {
+			t.Fatalf("turn %d in %s: command = %q, want %q", ev.Turn, ev.State, ev.Command, want)
+		}
 	}
 	var states []string
 	for _, ev := range events(t, r, StateEntered) {
