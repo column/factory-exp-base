@@ -12,7 +12,7 @@ A tick:
 1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), each with its graph (states, their kind and max, transitions, and the escalate state), so the app can offer and draw them;
 2. applies the requests people made in the app (start, answer, stop), and marks each one applied, with an error if it can never apply;
 3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
-4. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the command view can say the conductor is alive and when the next tick is due;
+4. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
 5. exits.
 
 ## The watcher
@@ -127,7 +127,7 @@ are recorded in the turn's result as interventions.
 
 Each agent turn's handle holds its session id and its link in Home,
 `https://internalapps.column.com/home/jpow/sessions/<session id, escaped>`,
-which the command view shows as the task's agent. A start request names the
+which the app shows as the task's agent. A start request names the
 task's repo (`owner/name`) and, optionally, the base branch; without one the
 agent branches from the repo's default branch. Dev mode has no jpow
 provider, so recipes that use it can't start there.
@@ -164,7 +164,7 @@ else deploys the app and runs its migrations, and they never show in the
 tick's heartbeat. The default is `conductor`.
 
 Whatever holds an update back goes first in the tick's heartbeat error: the
-health dot turns red and a red line above the lead in the command view says why.
+health dot turns red and a red line under the Chief of staff page's header says why.
 
 ## The schedule
 

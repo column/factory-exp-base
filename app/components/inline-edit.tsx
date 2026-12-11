@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 
 // InlineEdit is a short text renamed in place: click it (or focus it and
 // press Enter), type, and Enter or leaving the field saves; Escape keeps the
-// old one. Where a click on it already opens something, as in the rail,
+// old one. Where a click on it already opens something, as in a list,
 // onDouble makes it a double-click. save throws, or returns an error, to
 // refuse; the text then goes back.
 export function InlineEdit({

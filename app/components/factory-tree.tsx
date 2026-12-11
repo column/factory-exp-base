@@ -16,8 +16,9 @@ import type { Dot, Tree, TreeProject, TreeTask } from '@/lib/view';
 // tasks, and each task's agent and step. Every level folds; a dot shows
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Clicking a node opens its side panel.
-// Arrow keys move between nodes and fold them; Enter opens one.
-export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; at: string }) {
+// Arrow keys move between nodes and fold them; Enter opens one. actions sit
+// in the header, such as New project and New agent.
+export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person: string; at: string; actions?: React.ReactNode }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const [folds, setFolds] = useState<Record<string, boolean>>({});
@@ -73,6 +74,7 @@ export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; 
           {counts.working ? <Count dot="working" n={counts.working} label="working" /> : null}
           {!tree.dot ? <span>Quiet</span> : null}
         </p>
+        {actions}
       </header>
       <ul role="tree" aria-label="Your factory" className="min-h-0 flex-1 overflow-y-auto p-3">
         <li role="treeitem" aria-expanded={rootOpen}>
@@ -164,15 +166,11 @@ function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n
     children: p.tasks.length
       ? p.tasks.map((t) => <TaskNode key={t.run_id} task={t} node={node} now={now} />)
       : null,
-    after:
-      p.older && p.effort ? (
-        <Link
-          href={`/command?project=${encodeURIComponent(p.effort)}&all=1`}
-          className="block py-1 pl-7 text-paragraph-sm text-muted-foreground hover:text-foreground"
-        >
-          {p.older} older {p.older === 1 ? 'task' : 'tasks'}
-        </Link>
-      ) : null,
+    after: p.older ? (
+      <p className="py-1 pl-7 text-paragraph-sm text-muted-foreground">
+        and {p.older} older {p.older === 1 ? 'task' : 'tasks'}
+      </p>
+    ) : null,
   });
 }
 

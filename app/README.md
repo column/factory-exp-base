@@ -24,7 +24,7 @@ state and session. Workflows (recipes) are for the agents, through
 `GET /api/recipes`: the UI never shows or names them, nor the
 conductor.
 
-Two pages, in a slim sidebar.
+One page, in a slim sidebar.
 
 **Chief of staff** (`/`), the top:
 
@@ -34,47 +34,32 @@ Two pages, in a slim sidebar.
   leads, makes projects with their leads when work fits none, follows up,
   and tells you only what needs you. Its name renames in place; Notebook
   opens its own.
+- **A health dot** in the chat's header: green, or red when the last tick
+  failed or none came for two intervals (click it for the last tick, the
+  next one, and whether the watcher is alive). A failed tick also shows as
+  a red line under the header.
 - **Your factory as a tree** on the right (`FactoryTree`, from `tree()` in
   `lib/view.ts`): you and your chief of staff at the root, then each
-  project with its lead, its tasks, and each task's agent and step. Every
-  level folds (kept per browser); a dot shows the most urgent thing under
-  a node, so a task waiting on you marks its project and the root. Arrow
-  keys move and fold. A click opens the node's side panel over the chat,
-  and the tree stays clickable: you opens your factory's notebook, an
-  agent its chat and notebook, a project its notebook, a task its
-  details, and a task's agent its chat.
+  project with its lead, its tasks, and each task's agent and step. Tasks
+  under no project show as Unfiled while they're recent; tasks that ended
+  a while ago are counted, not shown. Every level folds (kept per
+  browser); a dot shows the most urgent thing under a node: `you` on a
+  task waiting on you (or one its lead left for you) and on a project with
+  a request that couldn't apply, `failed`, `lead` while a question is with
+  the lead, `working`. It marks its project and the root. Arrow keys move
+  and fold. A click opens the node's side panel over the chat, and the
+  tree stays clickable: you opens your factory's notebook, an agent its
+  chat and notebook, a project its notebook, a task its details (where a
+  waiting task is answered, and any task stopped), and a task's agent its
+  chat.
+- **New project** and **New agent**, in the tree's header. New project
+  creates the project with its lead; New agent starts one from a role in
+  your repo's `agents/`.
 
-**Command** (`/command`), the projects and their leads:
-
-- **Projects** down the left, with New project and New agent at the top
-  and a dot on each project where something needs you (a task waiting on
-  you, one that failed or ran out of turns, or a request that couldn't
-  apply). `j`/`k` move between them. Tasks under no project show as
-  Unfiled while they're recent. Your agents are listed at the foot by
-  name; a click opens one in a side panel (`?agent=`) with its chat and
-  its notebook, and a double-click renames it. New agent starts one from a
-  role in your repo's `agents/`; New project creates the project with its
-  lead.
-- **The project's lead** (its newest agent with the `lead` role) fills the
-  rest: its Home session in a frame, to talk to in place (`LeadSlot`),
-  with its name under it, renamed in place.
-  Without one, a line offers Create lead.
-- **Asks**: only while something in the project waits on you, a thin line
-  above the lead with the question and its answers. Answer it, or leave it
-  to the lead.
-- **Notebook**, in the project's header: a side panel (`?proj=`) with
-  the project's brief, repo and lead, and its notebook to browse and edit.
-- **Tasks**, folded away below the lead: each task opens in a side panel
-  with its history, its agent, and Stop.
-- **A health dot** in the corner: green, or red when the last tick failed
-  or none came for two intervals (click it for the last tick, the next one,
-  and whether the watcher is alive). A failed tick also shows as a red line
-  above the lead.
-
-`/workflows` and `/inbox` go to `/`. Side panels are search params on
-either page (`components/panels.tsx`): `?run=`, `?turn=<task>` (the
-task's agent), `?agent=` (`&tab=notebook`), `?proj=` and
-`?notebook=factory`.
+`/command`, `/workflows` and `/inbox` go to `/`; `/command` keeps the side
+panel its link had open. Side panels are search params
+(`components/panels.tsx`): `?run=`, `?turn=<task>` (the task's agent),
+`?agent=` (`&tab=notebook`), `?proj=` and `?notebook=factory`.
 
 The pages only record requests. Nothing happens to a task until your
 conductor picks it up. Nothing in the app sends messages to sessions.
@@ -136,7 +121,7 @@ migrations in `drizzle/`):
 - `note_versions`: every write, rename and delete of a note, with the note
   as it was after it.
 - `asks`: each question the conductor put to a lead (a run's wait), and
-  whether and why the lead left it for you. Needs you shows a task "with
+  whether and why the lead left it for you. The tree shows a task "with
   lead" until the lead answers or leaves it.
 
 Every row's `owner` is the `X-Column-User` of whoever wrote it, and every

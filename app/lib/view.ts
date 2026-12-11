@@ -40,13 +40,13 @@ export function health(beats: Heartbeat[], now: Date): Health {
   };
 }
 
-// Lane is one project in the rail: its runs, and the project and its lead
+// Lane is one project in the tree: its runs, and the project and its lead
 // when the effort names one. Runs started with an effort that names no
 // project still get a lane, and runs with none share the last.
 export type Lane = { effort: string; project?: Project; lead?: Agent; runs: Run[]; older: number };
 
 // lanes groups runs by effort: every project, even one with no runs yet, by
-// name so the rail holds still, then other efforts, then runs without one.
+// name so the tree holds still, then other efforts, then runs without one.
 // A run that ended more than RECENT ago is counted in older and left off,
 // unless all is set; an effort that isn't a project shows only while it has
 // a run that isn't.
@@ -206,3 +206,17 @@ export function tree(
   };
 }
 
+
+// fromCommand is where a link to the old Command page (/command) goes now:
+// the Chief of staff page, keeping the params that open a side panel there
+// and dropping Command's own (?project=, ?all=).
+export function fromCommand(params: Record<string, string | string[] | undefined>): string {
+  const keep = new URLSearchParams();
+  for (const k of ['run', 'turn', 'agent', 'proj', 'notebook', 'tab']) {
+    const v = params[k];
+    const one = Array.isArray(v) ? v[0] : v;
+    if (one) keep.set(k, one);
+  }
+  const q = keep.toString();
+  return q ? `/?${q}` : '/';
+}
