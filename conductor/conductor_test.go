@@ -481,3 +481,38 @@ func TestRecipesFixture(t *testing.T) {
 		t.Fatalf("app/test/recipes.json is out of date; it should be:\n%s", want)
 	}
 }
+
+func TestAppDeploySetting(t *testing.T) {
+	for _, tc := range []struct{ line, want, err string }{
+		{"", "conductor", ""},
+		{"app_deploy: conductor\n", "conductor", ""},
+		{"app_deploy: off\n", "off", ""},
+		{"app_deploy: laptop\n", "", "want conductor or off"},
+	} {
+		repo := t.TempDir()
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+tc.line), 0o644)
+		cfg, err := LoadConfig(repo)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: err = %v", tc.line, err)
+			}
+			continue
+		}
+		if err != nil || cfg.AppDeploy != tc.want {
+			t.Errorf("%q: %q, %v", tc.line, cfg.AppDeploy, err)
+		}
+	}
+}
+
+// With app_deploy off there is no engine to deploy from, but an engine
+// commit that failed its checks still holds the factory back.
+func TestEngineFailedWithoutDeploys(t *testing.T) {
+	c := &Conductor{State: t.TempDir()}
+	if err := c.updates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(c.State, engineFailed), []byte("abc123\ndef456\ngo test failed\n"), 0o644)
+	if err := c.updates(context.Background()); err == nil || !strings.Contains(err.Error(), "engine abc123 failed its checks") {
+		t.Fatalf("updates = %v", err)
+	}
+}

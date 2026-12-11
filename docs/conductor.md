@@ -159,6 +159,10 @@ Merging to main is the only step. Each tick:
   reports (`GET /api/schema`), the tick waits until the person runs
   `npm run db:migrate` in `app/`, then deploys.
 
+With `app_deploy: off` in factory.yaml, the tick does neither: something
+else deploys the app and runs its migrations, and they never show in the
+tick's heartbeat. The default is `conductor`.
+
 Whatever holds an update back goes first in the tick's heartbeat error: the
 health dot turns red and a red line above the lead in the command view says why.
 

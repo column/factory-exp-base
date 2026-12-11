@@ -5,6 +5,7 @@ person: Charles Yu
 engine_repo: column/factory-exp-base # the shared engine: loops, the conductor, the app
 engine_ref: main
 app: factory-exp # the factory app's name on the internal apps platform
+app_deploy: conductor # who deploys the app: conductor (each tick, when app/ changed) or off (something else does)
 tick: 10m # the conductor schedule's interval; set it on the schedule too
 revert_window: 168h # the mandate reverts a change that did not lower interventions within this
 closed_pr_weight: 3 # a closed PR counts as this many interventions

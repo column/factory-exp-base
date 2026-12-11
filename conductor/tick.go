@@ -33,6 +33,11 @@ type Config struct {
 	Tick           time.Duration `yaml:"tick"`
 	RevertWindow   time.Duration `yaml:"revert_window"`
 	ClosedPRWeight int           `yaml:"closed_pr_weight"`
+	// AppDeploy is who deploys the factory app: "conductor" (the default),
+	// where a tick uploads app/ when it changed and holds it for a
+	// migration, or "off", where something else does and the tick neither
+	// uploads nor checks migrations.
+	AppDeploy string `yaml:"app_deploy"`
 }
 
 // LoadConfig reads factory.yaml from a person's repo checkout.
@@ -49,6 +54,13 @@ func LoadConfig(repo string) (Config, error) {
 	}
 	if c.App == "" {
 		return c, errors.New("factory.yaml: app is not set")
+	}
+	switch c.AppDeploy {
+	case "":
+		c.AppDeploy = "conductor"
+	case "conductor", "off":
+	default:
+		return c, fmt.Errorf("factory.yaml: app_deploy is %q; want conductor or off", c.AppDeploy)
 	}
 	return c, nil
 }
