@@ -114,7 +114,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
         </div>
       </section>
       <section className={`flex shrink-0 flex-col ${TREE_WIDTH}`}>
-        <FactoryTree tree={factory} person={session.displayName ?? owner.split('@')[0]} />
+        <FactoryTree tree={factory} person={session.displayName ?? owner.split('@')[0]} at={now.toISOString()} />
       </section>
       <Panels owner={owner} open={open} runs={runs} agents={agents} projects={projects} recipes={recipes} pending={pending} now={now} overChat />
     </div>

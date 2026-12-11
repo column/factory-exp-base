@@ -196,22 +196,16 @@ export const dbRepo: Repo = {
     });
   },
 
-  ensureAgent(owner, role, message) {
-    return getAppDb().transaction(async (tx) => {
-      // Locking the owner's agents (and the gap after them) makes a second
-      // caller wait here, then find the first one's agent.
-      const mine = await tx
-        .select({ id: agents.id, role: agents.role, archivedAt: agents.archivedAt })
-        .from(agents)
-        .where(eq(agents.owner, owner))
-        .orderBy(asc(agents.id))
-        .for('update');
-      const found = mine.filter((a) => a.role === role && !a.archivedAt).at(-1);
-      if (found) return found.id;
-      const [res] = await tx.insert(agents).values({ owner, role });
-      await tx.insert(requests).values({ owner, runId: null, kind: 'create_agent', data: { agent_id: res.insertId, message } });
-      return res.insertId;
-    });
+  async ensureAgent(owner, role, message) {
+    // Two first visits at once can deadlock on the lock below; the one
+    // InnoDB rolls back finds the other's agent when it tries again.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await ensureAgentOnce(owner, role, message);
+      } catch (err) {
+        if (attempt > 2 || !hasCode(err, 'ER_LOCK_DEADLOCK')) throw err;
+      }
+    }
   },
 
   async setAgentSession(owner, id, session) {
@@ -361,10 +355,36 @@ export const dbRepo: Repo = {
   },
 };
 
+// ensureAgentOnce is one try of dbRepo.ensureAgent. Locking the owner's
+// agents (and the gap after them) makes a second caller wait, then find the
+// first one's agent; under READ COMMITTED, with no gap locks, two first
+// visits at the same instant could each make one, and the pages use the
+// newest.
+function ensureAgentOnce(owner: string, role: string, message: string): Promise<number> {
+  return getAppDb().transaction(async (tx) => {
+    const mine = await tx
+      .select({ id: agents.id, role: agents.role, archivedAt: agents.archivedAt })
+      .from(agents)
+      .where(eq(agents.owner, owner))
+      .orderBy(asc(agents.id))
+      .for('update');
+    const found = mine.filter((a) => a.role === role && !a.archivedAt).at(-1);
+    if (found) return found.id;
+    const [res] = await tx.insert(agents).values({ owner, role });
+    await tx.insert(requests).values({ owner, runId: null, kind: 'create_agent', data: { agent_id: res.insertId, message } });
+    return res.insertId;
+  });
+}
+
 // duplicateKey reports a MySQL unique-key violation, which drizzle may wrap.
 function duplicateKey(err: unknown): boolean {
+  return hasCode(err, 'ER_DUP_ENTRY');
+}
+
+// hasCode reports a MySQL error with that code, which drizzle may wrap.
+function hasCode(err: unknown, code: string): boolean {
   for (let e = err as { code?: string; cause?: unknown } | undefined; e; e = e.cause as typeof e) {
-    if (e.code === 'ER_DUP_ENTRY') return true;
+    if (e.code === code) return true;
   }
   return false;
 }

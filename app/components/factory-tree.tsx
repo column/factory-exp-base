@@ -17,7 +17,7 @@ import type { Dot, Tree, TreeProject, TreeTask } from '@/lib/view';
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Clicking a node opens its side panel.
 // Arrow keys move between nodes and fold them; Enter opens one.
-export function FactoryTree({ tree, person }: { tree: Tree; person: string }) {
+export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; at: string }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const [folds, setFolds] = useState<Record<string, boolean>>({});
@@ -28,7 +28,8 @@ export function FactoryTree({ tree, person }: { tree: Tree; person: string }) {
       // nothing kept
     }
   }, []);
-  const now = new Date();
+  // The server's time, so the page hydrates with the same ages it drew.
+  const now = new Date(at);
 
   const href = (set: Record<string, string>) => {
     const p = new URLSearchParams(params);
@@ -49,6 +50,7 @@ export function FactoryTree({ tree, person }: { tree: Tree; person: string }) {
 
   const node = (n: NodeProps) => <Node key={n.id} {...n} href={href} current={current} isOpen={isOpen} fold={fold} />;
   const counts = count(tree);
+  const rootOpen = isOpen('root', true);
 
   return (
     <div
@@ -69,13 +71,29 @@ export function FactoryTree({ tree, person }: { tree: Tree; person: string }) {
           {counts.failed ? <Count dot="failed" n={counts.failed} label="failed" /> : null}
           {counts.lead ? <Count dot="lead" n={counts.lead} label="with leads" /> : null}
           {counts.working ? <Count dot="working" n={counts.working} label="working" /> : null}
-          {!counts.you && !counts.failed && !counts.lead && !counts.working ? <span>Quiet</span> : null}
+          {!tree.dot ? <span>Quiet</span> : null}
         </p>
       </header>
       <ul role="tree" aria-label="Your factory" className="min-h-0 flex-1 overflow-y-auto p-3">
-        <li role="treeitem" aria-expanded>
-          <div className="flex h-8 items-center gap-1.5 px-1">
-            <span className="w-4" />
+        <li role="treeitem" aria-expanded={rootOpen}>
+          <div
+            className="flex h-8 items-center gap-1.5 px-1"
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowRight' && !rootOpen) fold('root', true);
+              else if (e.key === 'ArrowLeft' && rootOpen) fold('root', false);
+              else return;
+              e.preventDefault();
+            }}
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={rootOpen ? 'Fold' : 'Unfold'}
+              onClick={() => fold('root', !rootOpen)}
+              className="grid size-4 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <ChevronRight className={cn('size-3.5 transition-transform duration-150', rootOpen && 'rotate-90')} />
+            </button>
             <DotMark dot={tree.dot} />
             <Link
               data-node
@@ -104,7 +122,7 @@ export function FactoryTree({ tree, person }: { tree: Tree; person: string }) {
               </>
             ) : null}
           </div>
-          {tree.projects.length ? (
+          {!rootOpen ? null : tree.projects.length ? (
             <ul role="group">
               {tree.projects.map((p) => (
                 <ProjectNode key={p.effort || '-'} project={p} node={node} now={now} />
