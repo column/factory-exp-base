@@ -32,7 +32,9 @@ type StatusError struct {
 	Body   string
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("factory app: HTTP %d: %s", e.Status, e.Body) }
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("factory app: HTTP %d: %s", e.Status, e.Body)
+}
 
 // App is the factory app's API as the conductor uses it.
 type App struct{ Do Do }

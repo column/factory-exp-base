@@ -46,6 +46,9 @@ func Proxy(app string, run Exec) Do {
 			status, _ := strconv.Atoi(m[1])
 			return nil, &StatusError{Status: status, Body: msg}
 		}
-		return nil, fmt.Errorf("internalappsproxy-client %s %s: %v: %s", method, path, err, msg)
+		if msg != "" {
+			err = fmt.Errorf("%w: %s", err, msg)
+		}
+		return nil, fmt.Errorf("internalappsproxy-client: %w", err)
 	}
 }
