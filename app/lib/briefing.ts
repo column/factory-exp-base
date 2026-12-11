@@ -94,9 +94,10 @@ const safeDecode = (s: string) => {
 };
 
 // svgImage says whether an image link is a diagram the briefing draws: an
-// .svg over https, or on this app's own origin.
+// .svg on internalapps, where the diagram app serves them, or on this
+// app's own origin. Nowhere else, so a doc can't make the page call out.
 export function svgImage(src: string): boolean {
-  return /^(https:\/\/|\/(?!\/))[^\s"'<>]*\.svg([?#][^\s"'<>]*)?$/i.test(src);
+  return /^(https:\/\/internalapps(-sandbox)?\.column\.com\/|\/(?![\/\\]))[^\s"'<>\\]*\.svg([?#][^\s"'<>]*)?$/i.test(src);
 }
 
 // The SVG elements a diagram keeps. Others lose their tag and keep what is
@@ -205,8 +206,11 @@ function cleanAttrs(element: string, raw: string): string {
 // cleanCss drops what a stylesheet could fetch or run: @import, and url()
 // to anything but an id in the drawing.
 function cleanCss(css: string): string {
-  return escapeText(
-    css
+  return escapeAll(
+    decodeEntities(css)
+      .replace(/\/\*[\s\S]*?(\*\/|$)/g, '')
+      .replace(/\\[0-9a-f]{1,6}\s?/gi, (e) => String.fromCodePoint(parseInt(e.slice(1), 16) % 0x110000 || 0xfffd))
+      .replace(/\\(.)/g, '$1')
       .replace(/@import[^;]*;?/gi, '')
       .replace(/url\(\s*(?!['"]?#)[^)]*\)/gi, 'none')
       .replace(/expression\s*\(/gi, '(')
@@ -219,8 +223,13 @@ function decodeEntities(s: string): string {
     .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) % 0x110000))
     .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Number(d) % 0x110000))
     .replace(/&colon;/gi, ':')
-    .replace(/&tab;|&newline;/gi, '');
+    .replace(/&tab;|&newline;/gi, '')
+    .replace(/&(lt|gt|quot|apos);/g, (_, n: string) => ({ lt: '<', gt: '>', quot: '"', apos: "'" })[n] ?? '')
+    .replace(/&amp;/g, '&');
 }
+
+// escapeAll escapes text that is decoded already, entities and all.
+const escapeAll = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // escapeText keeps entities a drawing already escaped and escapes any
 // other & and every <.

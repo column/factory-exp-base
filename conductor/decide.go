@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// errLeadBusy keeps a decide request pending: its lead is in a turn, and
-// hears the decision on a later pass.
+// errLeadBusy keeps a decide request pending: its lead is in a turn, or
+// still starting, and hears the decision on a later pass.
 var errLeadBusy = errors.New("the lead is busy")
 
 // errSessions keeps a request pending when the sessions API failed: the
@@ -45,6 +45,11 @@ func (c *Conductor) decide(ctx context.Context, req Request) error {
 	}
 	lead := c.leadOf(agents, d.Project)
 	if lead == nil {
+		if slices.ContainsFunc(agents, func(a Agent) bool {
+			return a.Role == "lead" && a.Project != nil && a.Project.Name == d.Project && a.Session == ""
+		}) {
+			return errLeadBusy // its lead is starting: tell it once it has a session
+		}
 		return fmt.Errorf("project %q has no lead with a session to tell", d.Project)
 	}
 	api := c.JPow.API

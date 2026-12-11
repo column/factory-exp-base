@@ -100,7 +100,7 @@ a briefing, not a log; drop what {person} has seen and settled.
 - Link a task as `[name](task:name)`: it opens that task in the app.
 - Use GFM tables where a list would be hard to scan.
 - A diagram helps when the shape matters: a ```mermaid block, an inline
-  ```svg block, or `![what it shows](https://...svg)` from the diagram app.
+  ```svg block, or `![what it shows](https://internalapps.column.com/...svg)` from the diagram app.
   They draw inline.
 - Leads' open decisions (`decisions/<slug>` in a project's notebook) show
   under Needs you on their own, with their buttons. Don't copy them in;

@@ -182,7 +182,7 @@ function memRepo(): Repo {
       const { owner: _, note_id: __, ...rest } = v;
       return rest;
     },
-    async writeNote(owner, w) {
+    async writeNote(owner, w, request) {
       let n = notes.find((n) => n.owner === owner && ('id' in w ? n.id === w.id : n.scope === w.scope && n.name === w.name));
       if (!n && 'id' in w) return 'missing';
       if (w.base !== undefined && w.base !== (n?.version ?? 0)) return 'conflict';
@@ -194,6 +194,7 @@ function memRepo(): Repo {
       }
       Object.assign(n, { format: w.format, body: w.body, size: w.body.length, version: n.version + 1, updated_by: w.by, updated_at: now });
       versions.push({ owner, note_id: n.id, version: n.version, action: 'write', scope: n.scope, name: n.name, format: n.format, body: n.body, by: w.by, at: now, size: n.size });
+      if (request) await this.addRequest(owner, request.kind, null, request.data);
       return { id: n.id, version: n.version };
     },
     async renameNote(owner, id, name, by, base) {
@@ -897,7 +898,11 @@ test('svg: a drawing keeps its shapes and loses anything that runs or reaches ou
   assert.equal(sanitizeSvg('<script>x</script>'), '');
   assert.equal(sanitizeSvg('<svg><rect>'), '<svg xmlns="http://www.w3.org/2000/svg"><rect></rect></svg>', 'closed for it');
   assert.ok(svgImage('https://internalapps.column.com/diagram/d/1.svg') && svgImage('/diagram/x.svg?v=2'));
-  assert.ok(!svgImage('http://x/a.svg') && !svgImage('//e.vil/a.svg') && !svgImage('javascript:a.svg') && !svgImage('https://x/a.png'));
+  for (const src of ['https://e.vil/a.svg', 'https://internalapps.column.com.e.vil/a.svg', 'https://internalapps.column.com@e.vil/a.svg', 'http://internalapps.column.com/a.svg', '//e.vil/a.svg', '/\\e.vil/a.svg', 'javascript:a.svg', '/a.png']) {
+    assert.ok(!svgImage(src), src);
+  }
+  const css = sanitizeSvg('<svg><style>.a { fill: u&#x72;l(https://e.vil/x) } @\\69mport "https://e.vil/c.css"; .b { background: u\\72l(https://e.vil) }</style></svg>');
+  assert.ok(!css.includes('e.vil'), css);
 });
 
 test('task links: [name](task:name) opens the task on the main page; only http(s) and mailto go out', () => {

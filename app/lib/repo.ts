@@ -256,7 +256,7 @@ export const dbRepo: Repo = {
     return row;
   },
 
-  async writeNote(owner, w) {
+  async writeNote(owner, w, request) {
     try {
       return await getAppDb().transaction(async (tx) => {
         const where =
@@ -283,6 +283,7 @@ export const dbRepo: Repo = {
           id = res.insertId;
         }
         await tx.insert(noteVersions).values({ owner, noteId: id, version, action: 'write', scope, name, format: w.format, body: w.body, by: w.by });
+        if (request) await tx.insert(requests).values({ owner, runId: null, kind: request.kind, data: request.data });
         return { id, version };
       });
     } catch (err) {

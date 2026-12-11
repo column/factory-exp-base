@@ -66,6 +66,21 @@ func TestDecideTellsTheLead(t *testing.T) {
 		t.Fatalf("again: %v, %d events, want %d", err, len(f.sessions["lead-1"].events), n)
 	}
 
+	// A lead still starting hears it once it has a session.
+	starting := Agent{Role: "lead"}
+	starting.Project = &struct {
+		Name  string `json:"name"`
+		Brief string `json:"brief"`
+		Repo  string `json:"repo"`
+	}{"ops", "", ""}
+	dev.AddAgent(starting, "")
+	dev.Do(context.Background(), "POST", "/api/requests/3/applied", []byte(`{}`))
+	early, _ := dev.AddRequest("decide", "", map[string]any{"project": "ops", "note_id": 9, "note_version": 1, "choice": "approve"})
+	tick(t, c)
+	if !isPending(t, dev, early.ID) {
+		t.Fatalf("told a lead with no session\n%s", out)
+	}
+
 	// No lead to tell, or no sessions at all.
 	none, _ := dev.AddRequest("decide", "", map[string]any{"project": "nope", "note_id": 8, "note_version": 1, "choice": "approve"})
 	tick(t, c)

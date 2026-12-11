@@ -81,7 +81,7 @@ Notebook markdown (`components/markdown.tsx`) renders GFM tables, and:
   `/?task=<name>`. Other links go only to http(s) and mailto.
 - **Diagrams**, inline: a ```` ```mermaid ```` block (mermaid, loaded only
   when a doc has one, in strict mode), a ```` ```svg ```` block, and an image
-  link to an `.svg` over https or on the app's origin, such as one from the
+  link to an `.svg` on internalapps or on the app's own origin, such as one from the
   diagram app. Inline SVG and mermaid's output go through `sanitizeSvg`
   (`lib/briefing.ts`), which keeps the drawing and drops scripts, event
   handlers, foreign objects, outside references and doctypes; every

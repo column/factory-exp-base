@@ -187,7 +187,8 @@ export interface Repo {
   // writeNote returns the document's id and new version; 'missing' when
   // there is no document with that id, 'conflict' when base isn't its
   // version, and 'taken' when two writers made the same name at once.
-  writeNote(owner: string, w: NoteWrite): Promise<{ id: number; version: number } | 'missing' | 'conflict' | 'taken'>;
+  // With a request, it records that too, in the same transaction.
+  writeNote(owner: string, w: NoteWrite, request?: { kind: Kind; data: unknown }): Promise<{ id: number; version: number } | 'missing' | 'conflict' | 'taken'>;
   // renameNote and deleteNote refuse with 'conflict' when base is given
   // and isn't the document's version.
   renameNote(owner: string, id: number, name: string, by: string, base?: number): Promise<{ version: number } | 'missing' | 'taken' | 'conflict'>;
@@ -779,8 +780,9 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
 
 // postDecide is the person's choice on a decision doc: {project, note_id,
 // note_version, choice, note?}. It marks the doc decided with the choice,
-// through the notebook so its history keeps it, then records a decide
-// request the conductor applies by telling the project's lead. 409 when the
+// through the notebook so its history keeps it, and records a decide
+// request, together, which the conductor applies by telling the project's
+// lead. 409 when the
 // doc is decided already or has moved past note_version.
 async function postDecide(repo: Repo, owner: string, body: unknown): Promise<Result> {
   const p = decideBody.safeParse(body);
@@ -795,10 +797,13 @@ async function postDecide(repo: Repo, owner: string, body: unknown): Promise<Res
   if (doc.version !== note_version) return changed;
   const allowed = choices(d);
   if (!allowed.includes(choice)) return bad(`choice must be one of: ${allowed.join(', ')}`);
-  const w = await repo.writeNote(owner, { id: doc.id, format: doc.format, body: markDecided(doc.body, choice), by: 'person', base: note_version });
+  const w = await repo.writeNote(
+    owner,
+    { id: doc.id, format: doc.format, body: markDecided(doc.body, choice), by: 'person', base: note_version },
+    { kind: 'decide', data: { project: proj.name, note_id, note_version, choice, note: note?.trim() ?? '' } },
+  );
   if (w === 'conflict' || w === 'taken') return changed;
   if (w === 'missing') return { status: 404, body: { error: `no decision ${note_id} in ${proj.name}` } };
-  await repo.addRequest(owner, 'decide', null, { project: proj.name, note_id, note_version, choice, note: note?.trim() ?? '' });
   return { status: 202, body: { ok: true, version: w.version } };
 }
 
