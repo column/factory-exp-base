@@ -56,12 +56,18 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
   const info = listed ?? (doc && doc.id === open && made.current === open ? doc : undefined);
   const now = new Date();
 
-  const load = (id: number, v?: number) =>
+  // Only the latest read lands, so a slow one can't replace what was
+  // picked after it.
+  const reads = useRef(0);
+  const load = (id: number, v?: number) => {
+    const n = ++reads.current;
     start(async () => {
       const r = await readNote(id, v);
+      if (n !== reads.current) return;
       if ('error' in r) toast.error(r.error);
       else setDoc(r);
     });
+  };
 
   // Open the newest version when another document is picked, or when an
   // agent writes the open one while the person isn't editing or reading an
@@ -208,7 +214,7 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
                     maxLength={200}
                     save={async (name) => {
                       if (!name) return;
-                      const r = await renameNote(info.id, name);
+                      const r = await renameNote(info.id, name, info.version);
                       if ('error' in r) return r;
                     }}
                   />
@@ -250,7 +256,7 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
                   <Button size="icon-xs" variant="muted" title="Edit" disabled={!doc} onClick={() => doc && setDraft(doc.body)}>
                     <Pencil />
                   </Button>
-                  <HistoryMenu id={info.id} who={who} now={now} onPick={(v) => (setVersion(v), load(info.id, v))} />
+                  <HistoryMenu key={info.id} id={info.id} who={who} now={now} onPick={(v) => (setVersion(v), load(info.id, v))} />
                   <AlertDialog>
                     <AlertDialogTrigger asChild>
                       <Button size="icon-xs" variant="muted" title="Delete">
@@ -267,7 +273,7 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
                         <AlertDialogAction
                           onClick={() =>
                             start(async () => {
-                              const r = await removeNote(info.id);
+                              const r = await removeNote(info.id, info.version);
                               if ('error' in r) toast.error(r.error);
                             })
                           }
@@ -312,12 +318,15 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
 // HistoryMenu lists a document's versions, loaded when it opens.
 function HistoryMenu({ id, who, now, onPick }: { id: number; who: Record<string, string>; now: Date; onPick: (v: number) => void }) {
   const [versions, setVersions] = useState<NoteVersion[]>();
+  const reads = useRef(0);
   return (
     <DropdownMenu
       onOpenChange={async (o) => {
         if (!o) return;
+        const n = ++reads.current;
+        setVersions(undefined);
         const r = await noteHistory(id);
-        setVersions('error' in r ? [] : r);
+        if (n === reads.current) setVersions('error' in r ? [] : r);
       }}
     >
       <DropdownMenuTrigger asChild>

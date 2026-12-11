@@ -279,7 +279,7 @@ export const dbRepo: Repo = {
     }
   },
 
-  async renameNote(owner, id, name, by) {
+  async renameNote(owner, id, name, by, base) {
     try {
       return await getAppDb().transaction(async (tx) => {
         const [cur] = await tx
@@ -288,6 +288,7 @@ export const dbRepo: Repo = {
           .where(and(eq(notes.owner, owner), eq(notes.id, id)))
           .for('update');
         if (!cur) return 'missing' as const;
+        if (base !== undefined && base !== cur.version) return 'conflict' as const;
         const version = cur.version + 1;
         await tx.update(notes).set({ name, version, updatedBy: by, updatedAt: new Date() }).where(eq(notes.id, id));
         await tx.insert(noteVersions).values({ owner, noteId: id, version, action: 'rename', scope: cur.scope, name, format: cur.format, body: cur.body, by });
@@ -299,17 +300,18 @@ export const dbRepo: Repo = {
     }
   },
 
-  deleteNote(owner, id, by) {
+  deleteNote(owner, id, by, base) {
     return getAppDb().transaction(async (tx) => {
       const [cur] = await tx
         .select({ scope: notes.scope, name: notes.name, format: notes.format, body: notes.body, version: notes.version })
         .from(notes)
         .where(and(eq(notes.owner, owner), eq(notes.id, id)))
         .for('update');
-      if (!cur) return false;
+      if (!cur) return 'missing' as const;
+      if (base !== undefined && base !== cur.version) return 'conflict' as const;
       await tx.delete(notes).where(eq(notes.id, id));
       await tx.insert(noteVersions).values({ owner, noteId: id, version: cur.version + 1, action: 'delete', scope: cur.scope, name: cur.name, format: cur.format, body: cur.body, by });
-      return true;
+      return 'ok' as const;
     });
   },
 

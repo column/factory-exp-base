@@ -120,27 +120,27 @@ export async function noteHistory(id: number): Promise<NoteVersion[] | Failed> {
   return failed(r) ?? (r.body as { versions: NoteVersion[] }).versions;
 }
 
-// writeNote writes a document by id on top of base, or makes one by scope
-// and name.
+// writeNote writes a document by id on top of base, or makes a new one by
+// scope and name: never over one that has the name already.
 export async function writeNote(
   target: { id: number; base?: number } | { scope: string; name: string },
   format: NoteFormat,
   body: string,
 ): Promise<{ id: number; version: number } | Failed> {
-  const w = 'id' in target ? { id: target.id, base_version: target.base } : target;
+  const w = 'id' in target ? { id: target.id, base_version: target.base } : { ...target, base_version: 0 };
   const r = await putNote(dbRepo, await owner(), { ...w, format, body, by: 'person' });
   revalidatePath('/');
   return failed(r) ?? (r.body as { id: number; version: number });
 }
 
-export async function renameNote(id: number, name: string): Promise<{ version: number } | Failed> {
-  const r = await patchNote(dbRepo, await owner(), String(id), { name, by: 'person' });
+export async function renameNote(id: number, name: string, base: number): Promise<{ version: number } | Failed> {
+  const r = await patchNote(dbRepo, await owner(), String(id), { name, base_version: base, by: 'person' });
   revalidatePath('/');
   return failed(r) ?? (r.body as { version: number });
 }
 
-export async function removeNote(id: number): Promise<{ ok: true } | Failed> {
-  const r = await deleteNote(dbRepo, await owner(), String(id), url());
+export async function removeNote(id: number, base: number): Promise<{ ok: true } | Failed> {
+  const r = await deleteNote(dbRepo, await owner(), String(id), url(`?base_version=${base}`));
   revalidatePath('/');
   return failed(r) ?? { ok: true };
 }

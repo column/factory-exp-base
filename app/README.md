@@ -72,11 +72,11 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
 | `GET /api/schema` | The newest migration the database has, so the tick holds back an app that needs a newer one |
 | `GET /api/notebook?scope=` | The documents in a notebook, without bodies: `factory`, `project:<id or name>` or `agent:<id>`; no scope lists every scope |
-| `PUT /api/notebook` | Writes a document: `{scope, name, body, format?, base_version?, by?}` makes or updates it by name, `{id, body, ...}` by id. `format` is `markdown` (default) or `json`, and a JSON body may be the JSON itself. `base_version` refuses a write on top of one the writer hasn't read (409). `by` is the writing agent's id |
+| `PUT /api/notebook` | Writes a document: `{scope, name, body, format?, base_version?, by?}` makes or updates it by name, `{id, body, ...}` by id. `format` is `markdown` (default) or `json`, and a JSON body may be the JSON itself. `base_version` refuses a write on top of one the writer hasn't read (409), and `0` only makes a new one. `by` is the writing agent's id |
 | `GET /api/notebook/:id` | A document with its body; `?version=n` for an earlier version |
 | `GET /api/notebook/:id/history` | Every version, newest first, even after a delete |
-| `PATCH /api/notebook/:id` | Renames: `{name, by?}`; 409 when the scope has one by that name |
-| `DELETE /api/notebook/:id?by=` | Deletes a document; its history stays |
+| `PATCH /api/notebook/:id` | Renames: `{name, base_version?, by?}`; 409 when the scope has one by that name |
+| `DELETE /api/notebook/:id?by=&base_version=` | Deletes a document; its history stays |
 | `GET /api/events?run=` | A run's event log |
 | `POST /api/events` | Appends one event; 409 when the run already has that seq |
 | `GET /api/runs` | One line per run, folded from the events |

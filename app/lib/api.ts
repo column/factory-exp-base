@@ -110,7 +110,8 @@ export type NoteVersion = {
 
 // NoteWrite is one write to a notebook: to the document with id, or to the
 // one named name in scope, made if there is none. base is the version the
-// writer last read; a write on top of another one is refused.
+// writer last read, 0 for one that must not exist yet; a write on top of
+// another one is refused.
 export type NoteWrite = ({ id: number } | { scope: string; name: string }) & {
   format: NoteFormat;
   body: string;
@@ -177,10 +178,11 @@ export interface Repo {
   // there is no document with that id, 'conflict' when base isn't its
   // version, and 'taken' when two writers made the same name at once.
   writeNote(owner: string, w: NoteWrite): Promise<{ id: number; version: number } | 'missing' | 'conflict' | 'taken'>;
-  renameNote(owner: string, id: number, name: string, by: string): Promise<{ version: number } | 'missing' | 'taken'>;
-  // deleteNote removes a document and keeps its history; false when there
-  // is no such document.
-  deleteNote(owner: string, id: number, by: string): Promise<boolean>;
+  // renameNote and deleteNote refuse with 'conflict' when base is given
+  // and isn't the document's version.
+  renameNote(owner: string, id: number, name: string, by: string, base?: number): Promise<{ version: number } | 'missing' | 'taken' | 'conflict'>;
+  // deleteNote removes a document and keeps its history.
+  deleteNote(owner: string, id: number, by: string, base?: number): Promise<'ok' | 'missing' | 'conflict'>;
   // asks returns the questions put to leads, oldest first.
   asks(owner: string): Promise<Ask[]>;
   // addAsk records a question put to a lead; asking again changes nothing.
@@ -792,7 +794,7 @@ export function noteScope(raw: string, projects: Pick<Project, 'id' | 'name'>[],
   if (raw === 'factory') return raw;
   const m = /^(project|agent):(.+)$/.exec(raw);
   if (m?.[1] === 'project') {
-    const p = projects.find((p) => String(p.id) === m[2] || p.name === m[2]);
+    const p = projects.find((p) => String(p.id) === m[2]) ?? projects.find((p) => p.name === m[2]);
     return p ? `project:${p.id}` : { error: `no project ${m[2]}` };
   }
   if (m?.[1] === 'agent') {
@@ -832,7 +834,15 @@ export function noteBody(format: NoteFormat | undefined, body: unknown): { forma
 }
 
 const by = z.union([z.number().int().min(1), z.literal('person')]).optional();
-const byLabel = (b: number | 'person' | undefined) => (typeof b === 'number' ? `agent:${b}` : 'person');
+
+// writer labels who wrote to a notebook: one of the owner's agents, by id,
+// or else the person.
+async function writer(repo: Repo, owner: string, b: number | 'person' | undefined): Promise<string | Result> {
+  if (typeof b !== 'number') return 'person';
+  return (await repo.agents(owner)).some((a) => a.id === b) ? `agent:${b}` : bad(`by: you have no agent ${b}`);
+}
+
+const changed = { status: 409, body: { error: 'the document changed since that version: read it again' } };
 
 const noteWriteBody = z.object({
   id: z.number().int().min(1).optional(),
@@ -840,7 +850,7 @@ const noteWriteBody = z.object({
   name: z.string().max(400).optional(),
   format: z.enum(['markdown', 'json']).optional(),
   body: z.unknown(),
-  base_version: z.number().int().min(1).optional(),
+  base_version: z.number().int().min(0).optional(),
   by,
 });
 
@@ -885,7 +895,7 @@ export async function getNoteHistory(repo: Repo, owner: string, id: string): Pro
 
 // PUT /api/notebook: writes a document, by id or by scope and name (made
 // when there is none). With base_version, the write is refused with a 409
-// when the document has changed since.
+// when the document has changed since; base_version 0 only makes one.
 export async function putNote(repo: Repo, owner: string, body: unknown): Promise<Result> {
   const p = noteWriteBody.safeParse(body);
   if (!p.success) return bad(p.error);
@@ -903,17 +913,20 @@ export async function putNote(repo: Repo, owner: string, body: unknown): Promise
     if (typeof name !== 'string') return bad(name.error);
     target = { scope, name };
   }
-  const r = await repo.writeNote(owner, { ...target, ...b, by: byLabel(d.by), base: d.base_version });
+  const who = await writer(repo, owner, d.by);
+  if (typeof who !== 'string') return who;
+  const r = await repo.writeNote(owner, { ...target, ...b, by: who, base: d.base_version });
   if (r === 'missing') return { status: 404, body: { error: 'no such document' } };
-  if (r === 'conflict') return { status: 409, body: { error: 'the document changed since that version: read it again' } };
+  if (r === 'conflict' && d.base_version === 0) return { status: 409, body: { error: 'there is already a document by that name' } };
+  if (r === 'conflict') return changed;
   if (r === 'taken') return { status: 409, body: { error: 'another write made that document just now: try again' } };
   return ok({ ok: true, ...r });
 }
 
-const renameNoteBody = z.object({ name: z.string().max(400), by });
+const renameNoteBody = z.object({ name: z.string().max(400), base_version: z.number().int().min(1).optional(), by });
 
 // PATCH /api/notebook/:id: renames a document; 409 when its scope has one
-// by that name.
+// by that name, or with base_version when it changed since.
 export async function patchNote(repo: Repo, owner: string, id: string, body: unknown): Promise<Result> {
   const n = noteId(id);
   if (!n) return bad('bad document id');
@@ -921,23 +934,33 @@ export async function patchNote(repo: Repo, owner: string, id: string, body: unk
   if (!p.success) return bad(p.error);
   const name = noteName(p.data.name);
   if (typeof name !== 'string') return bad(name.error);
-  const r = await repo.renameNote(owner, n, name, byLabel(p.data.by));
+  const who = await writer(repo, owner, p.data.by);
+  if (typeof who !== 'string') return who;
+  const r = await repo.renameNote(owner, n, name, who, p.data.base_version);
   if (r === 'missing') return { status: 404, body: { error: 'no such document' } };
+  if (r === 'conflict') return changed;
   if (r === 'taken') return { status: 409, body: { error: `there is already a document named ${name} there` } };
   return ok({ ok: true, ...r });
 }
 
-// DELETE /api/notebook/:id, with ?by=<agent id> from an agent. The
-// document's history stays.
+// DELETE /api/notebook/:id, with ?by=<agent id> from an agent, and
+// &base_version= to delete only the version read. The document's history
+// stays.
 export async function deleteNote(repo: Repo, owner: string, id: string, url: URL): Promise<Result> {
   const n = noteId(id);
   if (!n) return bad('bad document id');
-  const raw = url.searchParams.get('by');
-  const agent = raw ? noteId(raw) : undefined;
-  if (raw && !agent) return bad('by is your agent id');
-  return (await repo.deleteNote(owner, n, byLabel(agent)))
-    ? ok({ ok: true })
-    : { status: 404, body: { error: 'no such document' } };
+  const q = (k: string) => {
+    const raw = url.searchParams.get(k);
+    return raw === null ? undefined : (noteId(raw) ?? null);
+  };
+  const [agent, base] = [q('by'), q('base_version')];
+  if (agent === null) return bad('by is your agent id');
+  if (base === null) return bad('base_version is a version number');
+  const who = await writer(repo, owner, agent);
+  if (typeof who !== 'string') return who;
+  const r = await repo.deleteNote(owner, n, who, base);
+  if (r === 'missing') return { status: 404, body: { error: 'no such document' } };
+  return r === 'conflict' ? changed : ok({ ok: true });
 }
 
 // newRunId makes a run id: the time in UTC, then random hex. conductor/dev.go
