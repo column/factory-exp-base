@@ -89,6 +89,8 @@ type Conductor struct {
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
+	told   map[string]bool // ended runs settled: their lead was told, or they need no telling
+	since  time.Time       // when this box's conductor first told leads of ends
 
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
@@ -234,6 +236,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 		}
 	}
 	if err := c.askLeads(ctx, runs); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.tellLeads(ctx, runs); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

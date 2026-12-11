@@ -84,7 +84,9 @@ type Run struct {
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 	PR      string `json:"pr,omitempty"`
-	WaitSeq int    `json:"wait_seq,omitempty"` // the waiting event's seq, when waiting
+	WaitSeq int    `json:"wait_seq,omitempty"`   // the waiting event's seq, when waiting
+	Name    string `json:"name,omitempty"`       // the task's short name, when it has one
+	Updated string `json:"updated_at,omitempty"` // its last event's time, RFC 3339
 }
 
 // eventRow is an event as the app stores it: data is the whole runner.Event.

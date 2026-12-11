@@ -286,8 +286,8 @@ func deriveRuns(events []devEvent) []Run {
 	at := map[string]int{}
 	for _, row := range events {
 		var ev runner.Event
-		if json.Unmarshal(row.Data, &ev) != nil {
-			continue
+		if row.Type == leadTold || json.Unmarshal(row.Data, &ev) != nil {
+			continue // a note on the run, not a step of it
 		}
 		i, ok := at[row.RunID]
 		if !ok {
@@ -297,6 +297,9 @@ func deriveRuns(events []devEvent) []Run {
 		}
 		r := &runs[i]
 		r.Status, r.WaitSeq = "running", 0
+		if !ev.Time.IsZero() {
+			r.Updated = ev.Time.UTC().Format(time.RFC3339Nano)
+		}
 		switch ev.Type {
 		case runner.RunStarted:
 			r.Recipe, r.Task, r.Effort = ev.Recipe, ev.Task, ev.Effort
