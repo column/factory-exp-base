@@ -11,7 +11,8 @@
           "kind": "agent",
           "on": {
             "done": "checks"
-          }
+          },
+          "actor": "builder"
         },
         {
           "name": "cancelled",
@@ -37,7 +38,8 @@
           "kind": "agent",
           "on": {
             "done": "checks"
-          }
+          },
+          "actor": "builder"
         },
         {
           "name": "review",
@@ -46,7 +48,8 @@
           "on": {
             "approve": "done",
             "changes": "fix"
-          }
+          },
+          "actor": "reviewer"
         },
         {
           "name": "you",
@@ -55,6 +58,18 @@
             "drop": "cancelled",
             "go": "build"
           }
+        }
+      ],
+      "roles": [
+        {
+          "name": "builder",
+          "provider": "jpow",
+          "access": "write"
+        },
+        {
+          "name": "reviewer",
+          "provider": "jpow",
+          "access": "read"
         }
       ]
     },

@@ -36,12 +36,35 @@ export type StateInfo = {
   max?: number;
   final?: string; // how a final state ends the run
   on?: Record<string, string>; // outcome to the next state
+  actor?: string; // the role that takes an agent state's turns
+};
+
+// RoleInfo is one of a recipe's roles: who takes its agent turns, through
+// which provider and with what access, and the agent, model and effort its
+// sessions run when the recipe sets them. Every field but the name is
+// optional, since conductors post what they know.
+export type RoleInfo = {
+  name: string;
+  provider?: string; // the turn's provider, such as jpow or shell
+  access?: string; // read or write
+  agent?: string; // such as claude-code or codex
+  model?: string;
+  effort?: string;
+  model_provider?: string; // where the model runs, when not its maker
+  fast?: boolean;
 };
 
 // RecipeInfo is a recipe in the person's repo. start is empty for a recipe
 // posted by a conductor older than graphs, which the app can offer and
-// answer but not draw.
-export type RecipeInfo = { name: string; description?: string; start: string; escalate?: string; states: StateInfo[] };
+// answer but not draw. roles is empty from a conductor older than roles.
+export type RecipeInfo = {
+  name: string;
+  description?: string;
+  start: string;
+  escalate?: string;
+  states: StateInfo[];
+  roles?: RoleInfo[];
+};
 
 export type Source = 'tick' | 'watch';
 
@@ -282,8 +305,24 @@ const recipeBody = z.object({
       max: z.number().int().min(0).optional(),
       final: z.string().max(32).optional(),
       on: z.record(z.string().max(64), z.string().max(64)).optional(),
+      actor: z.string().max(64).optional(),
     }),
   ),
+  roles: z
+    .array(
+      z.object({
+        name,
+        provider: z.string().max(64).optional(),
+        access: z.string().max(32).optional(),
+        agent: z.string().max(64).optional(),
+        model: z.string().max(128).optional(),
+        effort: z.string().max(32).optional(),
+        model_provider: z.string().max(64).optional(),
+        fast: z.boolean().optional(),
+      }),
+    )
+    .max(50)
+    .optional(),
 });
 
 // legacyRecipe is what conductors posted before graphs: state names and

@@ -79,6 +79,9 @@ prompts and scripts next to it. Follow `loops/README.md` and
   are `run:` steps, never an agent's say-so.
 - Agents open draft pull requests only and never merge, and builders' roles
   have `access: write`; reviewers stay read-only.
+- Check how a workflow runs before you change it and again after:
+  `internalappsproxy-client --app factory-exp '/api/workflows/stats?recipe=<name>&since=30d'`
+  (runs, success rate, wall and step times). Say what moved.
 
 Work in a checkout of the repo, and check that it loads before you merge:
 

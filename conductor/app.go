@@ -55,6 +55,14 @@ type RecipeInfo struct {
 	Start       string      `json:"start"`
 	Escalate    string      `json:"escalate,omitempty"`
 	States      []StateInfo `json:"states"`
+	Roles       []RoleInfo  `json:"roles,omitempty"`
+}
+
+// RoleInfo is one of a recipe's roles, as the app shows it.
+type RoleInfo struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider,omitempty"`
+	Access   string `json:"access,omitempty"`
 }
 
 // StateInfo is one state of a recipe's graph.
@@ -64,6 +72,7 @@ type StateInfo struct {
 	Max   int               `json:"max,omitempty"`
 	Final string            `json:"final,omitempty"` // how a final state ends the run
 	On    map[string]string `json:"on,omitempty"`    // outcome to the next state
+	Actor string            `json:"actor,omitempty"` // the role that takes an agent state's turns
 }
 
 // Heartbeat is a tick's or a watcher's report that the conductor is alive.

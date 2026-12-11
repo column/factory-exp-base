@@ -536,6 +536,9 @@ func recipeInfo(rec *recipe.Recipe) RecipeInfo {
 	for _, name := range names {
 		st := rec.States[name]
 		s := StateInfo{Name: name, Max: st.Max, Final: st.Final}
+		if st.Actor != "" && !st.IsHuman() {
+			s.Actor = st.Actor
+		}
 		switch {
 		case st.Final != "":
 			s.Kind = "final"
@@ -553,6 +556,15 @@ func recipeInfo(rec *recipe.Recipe) RecipeInfo {
 			}
 		}
 		info.States = append(info.States, s)
+	}
+	roles := make([]string, 0, len(rec.Roles))
+	for name := range rec.Roles {
+		roles = append(roles, name)
+	}
+	sort.Strings(roles)
+	for _, name := range roles {
+		r := rec.Roles[name]
+		info.Roles = append(info.Roles, RoleInfo{Name: name, Provider: r.Provider, Access: r.Access})
 	}
 	return info
 }

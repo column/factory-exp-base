@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { FolderKanban, Network } from 'lucide-react';
+import { FolderKanban, Network, Workflow } from 'lucide-react';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 const PAGES = [
   { href: '/', label: 'Chief of staff', icon: Network, match: (p: string) => p === '/' },
   { href: '/command', label: 'Command', icon: FolderKanban, match: (p: string) => p.startsWith('/command') },
+  { href: '/workflows', label: 'Workflows', icon: Workflow, match: (p: string) => p.startsWith('/workflows') },
 ];
 
 // Nav is the app's slim vertical sidebar: the Chief of staff page, and
