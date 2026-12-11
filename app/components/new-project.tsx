@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { FolderPlus } from 'lucide-react';
 
 import { addProject } from '@/app/actions';
@@ -19,12 +20,13 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 
-// NewProject makes a project: a name its tasks are filed under, a short
-// brief, the repo its tasks work in, and, when the person's repo has the
-// lead role (canLead), its lead agent.
+// NewProject makes a project, a name its tasks are filed under, a short
+// brief and the repo its tasks work in, and opens it. When the person's repo
+// has the lead role (canLead), it can create the project's lead too.
 export function NewProject({ canLead }: { canLead: boolean }) {
   const [open, setOpen] = useState(false);
   const [lead, setLead] = useState(true);
+  const router = useRouter();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -38,11 +40,12 @@ export function NewProject({ canLead }: { canLead: boolean }) {
           action={async (form) => {
             await addProject(form);
             setOpen(false);
+            router.push(`/?project=${encodeURIComponent(String(form.get('name')).trim())}`);
           }}
         >
           <DialogHeader>
             <DialogTitle>New project</DialogTitle>
-            <DialogDescription>A long-running piece of work. Its tasks show together on the map.</DialogDescription>
+            <DialogDescription>A long-running piece of work, with a lead agent to talk to and the tasks it runs.</DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
             <Field>

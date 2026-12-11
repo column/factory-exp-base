@@ -45,7 +45,7 @@ export function AnswerForm({
             ))
           : null}
         {waitSeq && outcomes.length === 0 ? (
-          <span className="text-paragraph-sm text-muted-foreground">The answers show once this workflow is posted, at the next tick.</span>
+          <span className="text-paragraph-sm text-muted-foreground">The answers show after the next tick.</span>
         ) : null}
         <Button type="submit" variant="secondary" size="sm" formAction={stopRun} className="ml-auto">
           <Square />

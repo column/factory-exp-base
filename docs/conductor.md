@@ -21,7 +21,7 @@ JPow runs the schedule every 10 minutes, so an answer or a stop made in the
 app would wait up to that long. `conductor watch` does a tick's work every
 few seconds (`-every`, default 3s, driving each run for 1s), so they take
 effect in seconds. It posts the recipes only when they change, and a
-heartbeat every 30 seconds, which the command view shows as "watching".
+heartbeat every 30 seconds, which the health dot shows as the watcher being alive.
 
 The tick script supervises it. If `factory/state/watch.pid` names no live
 `conductor watch`, it starts one in the background with `nohup` (and
@@ -151,7 +151,7 @@ Merging to main is the only step. Each tick:
   `npm run db:migrate` in `app/`, then deploys.
 
 Whatever holds an update back goes first in the tick's heartbeat error: the
-health dot turns red and the command view's Needs you says why.
+health dot turns red and a red line above the lead in the command view says why.
 
 ## The schedule
 
@@ -196,8 +196,8 @@ It passes when:
 
 - **The box stays warm across ticks.** `boot_id` and `hostname` stay the same from one run to the next, and `uptime` keeps growing. A new `boot_id` means JPow stopped the box between ticks; then check that `factory/` (the workspace) came back with the state directory in it.
 - **The box clones and builds.** The tick script got past `go build`. `go version` must be 1.26 or later, or able to download it (`GOTOOLCHAIN=auto`).
-- **A row lands in the app as the owner.** Start a `heartbeat` run from the command view. Once the conductor applies it, the run shows under Needs you, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; the run then shows succeeded. The header shows the tick that applied it. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
-- **The watcher survives between ticks.** The tick reports `watcher: running as pid N` with the same pid and start time as the last tick (unless the conductor binary changed, which restarts it under the same pid), `watch.log` shows passes from between the ticks, and the command view says "watching". If each tick has to start a new watcher, JPow ended it with the turn: the factory still works, at tick speed. Also check that the watcher's calls to the app keep working after the turn that started it ends, since it keeps that turn's environment.
+- **A row lands in the app as the owner.** Start a `heartbeat` run in a project. Once the conductor applies it, the run waits in `you`: its project gets a dot, its question shows above the lead, and its rows in `events` carry the owner's email. Answer `done`; the run then shows succeeded under Tasks. The health dot shows the tick that applied it. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
+- **The watcher survives between ticks.** The tick reports `watcher: running as pid N` with the same pid and start time as the last tick (unless the conductor binary changed, which restarts it under the same pid), `watch.log` shows passes from between the ticks, and the health dot says the watcher is alive. If each tick has to start a new watcher, JPow ended it with the turn: the factory still works, at tick speed. Also check that the watcher's calls to the app keep working after the turn that started it ends, since it keeps that turn's environment.
 - **Merging deploys.** After a merge to main, the next tick prints `engine: at <commit>` (its checks, `go test` included, passed on the box) and, if `app/` changed, `uploaded the app from <commit> as vN`. A later tick prints `app vN is live`, and the app's Versions page shows it described "From main <commit>". There is no `engine-failed`.
 - **`gh pr checks` runs on the box.** It prints the PR's checks and exits 0, 1 or 8, not an authentication error. Scheduled sessions use `jpow-column[bot]` for git and `gh`, which needs read access to the repos whose checks it watches.
 

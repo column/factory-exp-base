@@ -24,7 +24,7 @@ export function HealthDot({ health, now }: { health: Health; now: Date }) {
       >
         <span className={cn('size-2 rounded-full', bad ? 'bg-destructive' : 'bg-success')} />
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 space-y-2 text-paragraph-sm">
+      <PopoverContent align="end" className="w-80 space-y-2 text-paragraph-sm">
         <p className={cn('font-medium', bad ? 'text-destructive' : 'text-foreground')}>{summary}</p>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           {rows.map(([k, v]) => (
