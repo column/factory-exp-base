@@ -5,6 +5,9 @@ import { useEffect, useRef } from 'react';
 // Home's chrome around a session's conversation and composer: its toasts,
 // the platform navbar, its sidebar (and the header that stands in for it
 // on narrow screens), and the session's title bar.
+//
+// ponytail: ?embed=1 (column/column#40378) draws none of it. Drop this
+// once Home's live version has embed mode.
 const TRIM = `
 [data-sonner-toaster], #__column-nav-host, [data-slot="sidebar"], main > header, main div:has(> div > h1) {
   display: none !important;
