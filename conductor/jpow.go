@@ -118,19 +118,25 @@ func (s Sessions) Events(ctx context.Context, id, after string) ([]SessionEvent,
 	return out.Events, out.Next != "", err
 }
 
-// Latest returns up to n of the session's latest events, newest first.
-func (s Sessions) Latest(ctx context.Context, id string, n int) ([]SessionEvent, error) {
-	q := url.Values{"order": {"desc"}, "limit": {fmt.Sprint(n)}}
+// Before returns a page of the session's events, newest first, before the
+// event with id before (from the newest when empty), and whether there may
+// be more.
+func (s Sessions) Before(ctx context.Context, id, before string) ([]SessionEvent, bool, error) {
+	q := url.Values{"order": {"desc"}, "limit": {fmt.Sprint(eventPage)}}
+	if before != "" {
+		q.Set("cursor", eventCursor(id, before))
+	}
 	var out struct {
 		Events []SessionEvent `json:"events"`
+		Next   string         `json:"next_cursor"`
 	}
 	err := s.call(ctx, "GET", "/"+url.PathEscape(id)+"/events?"+q.Encode(), nil, &out)
-	return out.Events, err
+	return out.Events, out.Next != "", err
 }
 
-// eventCursor makes the API's page cursor for "after this event". The API
-// hands these out as next_cursor; making one lets a later process read on
-// from an event it saw.
+// eventCursor makes the API's page cursor for "past this event", in the
+// order asked for. The API hands these out as next_cursor; making one lets a
+// later process read on from an event it saw.
 func eventCursor(session, event string) string {
 	b, _ := json.Marshal(struct {
 		Session string `json:"session_id"`
@@ -218,34 +224,36 @@ func (j *JPow) send(ctx context.Context, session, since string, in provider.Hand
 
 // lastFactoryTurn finds where the factory's last turn in a session ended:
 // the turn_complete after its last hand-off. Messages after it are a
-// person's. It reads back from the newest event, so it costs a page or two.
+// person's. It reads back from the newest event.
 func (j *JPow) lastFactoryTurn(ctx context.Context, session string) (string, error) {
-	// ponytail: reads at most the latest 100 events. A person's long
-	// conversation after the factory's turn hides where it ended, and Wait
-	// then counts messages from the session's start; page back with cursors
-	// if that shows up.
-	events, err := j.API.Latest(ctx, session, eventPage)
-	if err != nil {
-		return "", err
-	}
-	end := ""
-	for _, ev := range events {
-		switch {
-		case ev.Type == "turn_complete":
-			end = ev.ID
-		case ev.Type == "user_message_chunk" && strings.HasPrefix(ev.Text, markerPrefix):
-			return end, nil
+	end, before := "", ""
+	for {
+		events, more, err := j.API.Before(ctx, session, before)
+		if err != nil {
+			return "", err
+		}
+		for _, ev := range events {
+			switch {
+			case ev.Type == "turn_complete":
+				end = ev.ID
+			case ev.Type == "user_message_chunk" && strings.HasPrefix(ev.Text, markerPrefix):
+				return end, nil
+			}
+			before = ev.ID
+		}
+		if !more || len(events) < eventPage {
+			return "", nil
 		}
 	}
-	return "", nil
 }
 
 // scan is what Wait has read of a turn's session so far.
 type scan struct {
-	after     string // the last event read
-	inUser    bool   // the last event read was part of a person's message
-	ours      bool   // the hand-off has shown up
-	lastAgent bool   // the last event read was part of the agent's reply
+	after     string          // the last event read
+	user      strings.Builder // the message being read, until the next event of another type
+	inUser    bool            // the last event read was part of a message
+	ours      bool            // the hand-off has shown up
+	lastAgent bool            // the last event read was part of the agent's reply
 	reply     strings.Builder
 	people    []string
 }
@@ -308,17 +316,26 @@ func (j *JPow) read(ctx context.Context, t jpowTurn, s *scan) (provider.Result, 
 		for _, ev := range events {
 			s.after = ev.ID
 			user, agent := ev.Type == "user_message_chunk", ev.Type == "agent_message_chunk"
-			switch {
-			case user && !s.inUser:
-				// The first chunk of a message carries its first line.
+			if user {
+				// A message may come in chunks: read it whole before
+				// telling whose it is.
+				s.user.WriteString(ev.Text)
+				s.inUser = true
+				continue
+			}
+			if s.inUser {
+				text := s.user.String()
+				s.user.Reset()
 				switch {
-				case strings.HasPrefix(ev.Text, t.Marker+"\n") || ev.Text == t.Marker:
+				case strings.HasPrefix(text, t.Marker+"\n") || text == t.Marker:
 					s.ours = true
-				case strings.HasPrefix(ev.Text, markerPrefix):
+				case strings.HasPrefix(text, markerPrefix):
 					// another factory turn's hand-off
 				default:
-					s.people = append(s.people, "message: "+firstLine(ev.Text, 200))
+					s.people = append(s.people, "message: "+firstLine(text, 200))
 				}
+			}
+			switch {
 			case agent && s.ours:
 				if !s.lastAgent && s.reply.Len() > 0 {
 					s.reply.WriteString("\n")
@@ -334,7 +351,7 @@ func (j *JPow) read(ctx context.Context, t jpowTurn, s *scan) (provider.Result, 
 			case ev.Type == "session_closed":
 				return provider.Result{Status: provider.Failed, Detail: "session " + t.Session + " closed before the turn ended"}, true, nil
 			}
-			s.inUser, s.lastAgent = user, agent
+			s.inUser, s.lastAgent = false, agent
 		}
 		if !more || len(events) < eventPage {
 			return provider.Result{}, false, nil

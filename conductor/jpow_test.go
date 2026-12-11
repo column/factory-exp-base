@@ -125,7 +125,7 @@ func (f *fakeSessions) Do(_ context.Context, method, path string, body []byte) (
 			if err != nil || json.Unmarshal(raw, &cur) != nil || cur.SessionID != parts[1] {
 				return nil, &StatusError{Status: 400, Body: "bad cursor"}
 			}
-			for len(evs) > 0 && evs[0].ID <= cur.EventID {
+			for len(evs) > 0 && (q.Get("order") != "desc" && evs[0].ID <= cur.EventID || q.Get("order") == "desc" && evs[0].ID >= cur.EventID) {
 				evs = evs[1:]
 			}
 		}
@@ -229,6 +229,11 @@ func TestJPowInterventions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The hand-off came in two chunks, split inside its marker.
+	evs := f.sessions["api-1"].events
+	hand := evs[len(evs)-1]
+	evs[len(evs)-1].Text = hand.Text[:5]
+	f.add("api-1", SessionEvent{Type: "user_message_chunk", Text: hand.Text[5:]})
 	// And once during the turn, which aborts it.
 	f.add("api-1", SessionEvent{Type: "agent_message_chunk", Text: "working"})
 	f.Do(context.Background(), "POST", "/api/sessions/api-1/abort", nil)
@@ -236,7 +241,7 @@ func TestJPowInterventions(t *testing.T) {
 	if !done || res.Outcome != "error" || !strings.Contains(res.Detail, "aborted") {
 		t.Fatalf("turn 3 = %+v", res)
 	}
-	want := []string{"message: also fix the typo", "aborted the turn"}
+	want := []string{"message: also fix the typo in line 3", "aborted the turn"}
 	if strings.Join(res.Interventions, "|") != strings.Join(want, "|") {
 		t.Fatalf("interventions = %q", res.Interventions)
 	}
@@ -257,6 +262,29 @@ func TestJPowResume(t *testing.T) {
 	f.add(h.Session, SessionEvent{Type: "session_closed"})
 	if _, err := j.Resume(context.Background(), h.Session, jpowHandoff(2)); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("resume a closed session: %v", err)
+	}
+}
+
+// Resume finds the factory's last turn however far back it is, so older
+// messages aren't counted again.
+func TestJPowResumeAfterALongChat(t *testing.T) {
+	f := newFakeSessions()
+	j := &JPow{API: f.api(), Poll: 10 * time.Millisecond}
+	h, _ := j.Start(context.Background(), jpowHandoff(1))
+	f.reply(h.Session, `{"outcome": "done", "note": ""}`)
+	waitNow(t, j, h)
+	for i := 0; i < 60; i++ {
+		f.add(h.Session, SessionEvent{Type: "user_message_chunk", Text: fmt.Sprint("question ", i)})
+		f.reply(h.Session, "answer")
+	}
+	h2, err := j.Resume(context.Background(), h.Session, jpowHandoff(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reply(h.Session, `{"outcome": "done", "note": ""}`)
+	res, _ := waitNow(t, j, h2)
+	if len(res.Interventions) != 60 || res.Interventions[0] != "message: question 0" {
+		t.Fatalf("%d interventions: %q", len(res.Interventions), res.Interventions[:min(3, len(res.Interventions))])
 	}
 }
 
