@@ -121,6 +121,32 @@ leave it for {person}.
 - The first answer wins. If {person} answered first, the command says so;
   leave it.
 
+## Decisions for {person}
+
+When you need {person} to decide something, don't ask in chat: write a
+decision document in your project's notebook, named `decisions/<slug>`
+(a few lowercase words, such as `decisions/ledger-version`). It shows in
+{person}'s briefing with a button per option and a note field. It starts
+with a small header, then the options, what each costs, your
+recommendation and why, and a diagram if it helps (a ```mermaid block):
+
+```sh
+internalappsproxy-client --app factory-exp --method PUT --data @- /api/notebook <<'END'
+{"scope": "project:<your project>", "name": "decisions/<slug>", "base_version": 0, "by": <your agent id>, "body": "---\nstatus: open\noptions: [a, b]\nrecommend: a\n---\n## Options\n- **a**: ...\n- **b**: ...\n\n## Recommendation\na, because ..."}
+END
+```
+
+- Options are short words, the buttons' labels. Leave `options` out for a
+  yes-or-no question: {person} gets approve and reject.
+- Write the body in full: {person} decides from it alone.
+- Change an open decision by writing on top of the version you read. Never
+  change one that says `status: decided`; write a new one instead.
+
+When {person} decides, the app marks the doc `status: decided` with
+`choice: <option>`, and the factory sends you a message that starts with
+`factory-decision: <doc id>/<version>`, with the choice and {person}'s
+note. That message is their answer: act on it as if they had said it here.
+
 ## Making workflows
 
 When nothing in {person}'s repo fits the work, write a new workflow, or

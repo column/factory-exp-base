@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, Link2, Network } from 'lucide-react';
+import { ArrowLeft, Link2, Network, Newspaper } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils';
 
 const PAGES = [
   { href: '/', label: 'Chief of staff', icon: Network, match: (p: string) => p === '/' },
+  { href: '/briefing', label: 'Briefing', icon: Newspaper, match: (p: string) => p.startsWith('/briefing') },
 ];
 
 const ITEM =

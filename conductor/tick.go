@@ -223,14 +223,20 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	held := map[string]bool{} // runs whose request must be retried before they move
 	for _, req := range reqs {
 		var err error
-		if req.Kind == "create_agent" {
+		switch req.Kind {
+		case "create_agent":
 			err = c.createAgent(ctx, req)
-		} else {
+		case "decide":
+			err = c.decide(ctx, req)
+		default:
 			err = c.apply(ctx, req, recipes)
 		}
 		if errors.Is(err, errStarting) {
 			held[req.RunID] = true // a later pass applies it
 			continue
+		}
+		if errors.Is(err, errLeadBusy) {
+			continue // the lead hears it on a later pass
 		}
 		if appError(err) {
 			errs = append(errs, fmt.Errorf("request %d: %w", req.ID, err))
@@ -268,12 +274,12 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	return errors.Join(errs...)
 }
 
-// appError reports whether err came from reaching the app, so the request
-// should stay pending and be tried again next tick. Any other error means the
-// request can never apply.
+// appError reports whether err came from reaching the app, or the sessions
+// API for a decide, so the request should stay pending and be tried again
+// next tick. Any other error means the request can never apply.
 func appError(err error) bool {
 	var se *StatusError
-	return errors.As(err, &se) || errors.Is(err, ErrApp) || errors.Is(err, runner.ErrSeqTaken)
+	return errors.As(err, &se) || errors.Is(err, ErrApp) || errors.Is(err, errSessions) || errors.Is(err, runner.ErrSeqTaken)
 }
 
 var (

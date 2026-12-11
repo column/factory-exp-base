@@ -43,7 +43,7 @@ export const requests = mysqlTable(
     id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
     owner: varchar('owner', { length: 255 }).notNull(),
     runId: varchar('run_id', { length: 64 }),
-    kind: mysqlEnum('kind', ['start', 'answer', 'stop', 'create_agent']).notNull(),
+    kind: mysqlEnum('kind', ['start', 'answer', 'stop', 'create_agent', 'decide']).notNull(),
     data: json('data').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     appliedAt: timestamp('applied_at'),

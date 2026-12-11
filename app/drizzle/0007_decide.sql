@@ -1,0 +1,1 @@
+ALTER TABLE `requests` MODIFY COLUMN `kind` enum('start','answer','stop','create_agent','decide') NOT NULL;

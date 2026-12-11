@@ -5,15 +5,17 @@ import { NotebookPen } from 'lucide-react';
 import { AgentFrame } from '@/components/agent-frame';
 import { AgentName } from '@/components/agent-name';
 import { BriefCard } from '@/components/brief-card';
+import { Briefing } from '@/components/briefing';
 import { FactoryTree } from '@/components/factory-tree';
 import { HealthDot } from '@/components/health-dot';
+import { HomeTabs } from '@/components/home-tabs';
 import { Keys } from '@/components/keys';
 import { NewAgent } from '@/components/new-agent';
 import { NewProject } from '@/components/new-project';
 import { Panels } from '@/components/panels';
 import { ParamLink } from '@/components/param-link';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, CHIEF, deriveRuns, homeSession, LEAD } from '@/lib/api';
+import { agentName, briefing, CHIEF, deriveRuns, homeSession, LEAD } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { resolveLink, type Found } from '@/lib/names';
@@ -21,12 +23,13 @@ import { TREE_WIDTH } from '@/lib/panes';
 import { getCurrentSession } from '@/lib/session';
 import { health, tree } from '@/lib/view';
 
-// The Chief of staff page, the app's top: the factory's brief, which the
-// chief keeps, over a chat with the chief, which the person delegates to,
-// on the left; their whole factory on the right as a tree to explore. The chief is created on the first visit.
-// Panels says what opens beside it. Links into the tree, ?task=<name>
-// (&project=<name>), ?project=<name> and ?agent=<name or id>, go to the
-// node's panel, which the tree unfolds to and selects.
+// The Chief of staff page, the app's top: on the left, the factory's brief,
+// which the chief keeps, over the briefing, where the person lands and
+// decides, and a tab with the chat they delegate through; their whole
+// factory on the right as a tree to explore. The chief is created on the
+// first visit. Panels says what opens beside it. Links into the tree,
+// ?task=<name> (&project=<name>), ?project=<name> and ?agent=<name or id>,
+// go to the node's panel, which the tree unfolds to and selects.
 export const dynamic = 'force-dynamic';
 
 const screen = 'h-[calc(100svh_-_var(--column-nav-height,0px))]';
@@ -46,7 +49,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
     const roles = await dbRepo.roles(owner);
     // One chief per person, made the first time they come here.
     if (roles.includes(CHIEF)) await dbRepo.ensureAgent(owner, CHIEF, CHIEF_HELLO);
-    const [events, recipes, agents, asks, pending, recent, beats, projects, briefs] = await Promise.all([
+    const [events, recipes, agents, asks, pending, recent, beats, projects, briefs, briefed] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.agents(owner),
@@ -56,13 +59,14 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
       dbRepo.heartbeats(owner),
       dbRepo.projects(owner),
       dbRepo.briefs(owner),
+      briefing(dbRepo, owner),
     ]);
-    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, briefs };
+    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, briefs, briefed };
   } catch (err) {
     logger.warn({ err }, 'failed to load the chief of staff page');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
-  const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, briefs } = data;
+  const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, briefs, briefed } = data;
   const link = resolveLink(
     { task: open.task, project: open.project, agent: open.agent },
     runs,
@@ -122,28 +126,33 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
           empty="Your chief of staff keeps the factory's brief here: what's moving, what's stuck, and what needs you, most important first."
           className="border-b px-4 py-3"
         />
-        <div className="flex min-h-0 flex-1 flex-col p-4">
-          {url ? (
-            <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
-          ) : (
-            <div className="m-auto max-w-sm space-y-1 text-center text-paragraph-sm text-muted-foreground">
-              {chief ? (
-                <>
-                  <p className="text-paragraph text-foreground">Your chief of staff is starting</p>
-                  <p>Its chat shows here once the factory has started its session, within a few seconds of the next pass.</p>
-                </>
+        <HomeTabs
+          briefing={<Briefing data={briefed} now={now} />}
+          chat={
+            <>
+              {url ? (
+                <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
               ) : (
-                <>
-                  <p className="text-paragraph text-foreground">No chief of staff yet</p>
-                  <p>
-                    Add a {CHIEF} role (agents/{CHIEF}.md) to your repo. Once the next tick reads it, coming here starts your
-                    chief of staff.
-                  </p>
-                </>
+                <div className="m-auto max-w-sm space-y-1 text-center text-paragraph-sm text-muted-foreground">
+                  {chief ? (
+                    <>
+                      <p className="text-paragraph text-foreground">Your chief of staff is starting</p>
+                      <p>Its chat shows here once the factory has started its session, within a few seconds of the next pass.</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-paragraph text-foreground">No chief of staff yet</p>
+                      <p>
+                        Add a {CHIEF} role (agents/{CHIEF}.md) to your repo. Once the next tick reads it, coming here starts your
+                        chief of staff.
+                      </p>
+                    </>
+                  )}
+                </div>
               )}
-            </div>
-          )}
-        </div>
+            </>
+          }
+        />
       </section>
       <section className={`flex shrink-0 flex-col ${TREE_WIDTH}`}>
         <FactoryTree

@@ -39,11 +39,12 @@ func (e *StatusError) Error() string {
 // App is the factory app's API as the conductor uses it.
 type App struct{ Do Do }
 
-// Request is a start, answer or stop that a person asked for in the app.
+// Request is a start, answer, stop, create_agent or decide that a person
+// asked for in the app. A decide has no run.
 type Request struct {
 	ID        int64           `json:"id"`
 	RunID     string          `json:"run_id"`
-	Kind      string          `json:"kind"` // start, answer or stop
+	Kind      string          `json:"kind"` // start, answer, stop, create_agent or decide
 	Data      json.RawMessage `json:"data"`
 	CreatedAt time.Time       `json:"created_at"`
 }

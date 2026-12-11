@@ -11,6 +11,7 @@ import {
   LEAD_HELLO,
   nameInput,
   patchNote,
+  postRequest,
   projectInput,
   putNote,
   runIdPattern,
@@ -141,6 +142,20 @@ export async function renameNote(id: number, name: string, base: number): Promis
 
 export async function removeNote(id: number, base: number): Promise<{ ok: true } | Failed> {
   const r = await deleteNote(dbRepo, await owner(), String(id), url(`?base_version=${base}`));
+  revalidatePath('/', 'layout');
+  return failed(r) ?? { ok: true };
+}
+
+// decide settles a decision doc the way POST /api/requests does: it marks
+// the doc decided and records the request that tells the project's lead.
+export async function decide(d: {
+  project: string;
+  note_id: number;
+  note_version: number;
+  choice: string;
+  note: string;
+}): Promise<{ ok: true } | Failed> {
+  const r = await postRequest(dbRepo, await owner(), { kind: 'decide', ...d });
   revalidatePath('/', 'layout');
   return failed(r) ?? { ok: true };
 }
