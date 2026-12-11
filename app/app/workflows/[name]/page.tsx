@@ -33,7 +33,7 @@ export default async function Workflow({
   const session = await getCurrentSession();
   if (!session) return <Padded><NoUser /></Padded>;
   const owner = session.user;
-  const name = decoded((await params).name);
+  const { name } = await params; // Next decodes it
   const picked = (await searchParams).window;
   const window: Window = (WINDOWS as readonly string[]).includes(picked ?? '') ? (picked as Window) : DEFAULT_WINDOW;
   const now = new Date();
@@ -178,16 +178,6 @@ function Figure({ label, value, hint }: { label: string; value: string; hint?: s
       {hint ? <dd className="text-paragraph-sm text-muted-foreground">{hint}</dd> : null}
     </div>
   );
-}
-
-// decoded is a route param without its escapes, once, whether or not Next
-// left them in.
-function decoded(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
 }
 
 function Padded({ children }: { children: React.ReactNode }) {

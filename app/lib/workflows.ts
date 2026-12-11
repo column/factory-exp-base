@@ -229,7 +229,8 @@ export async function getWorkflowStats(
   const [events, recipes] = await Promise.all([repo.events(owner), repo.recipes(owner)]);
   const recipe = url.searchParams.get('recipe');
   if (recipe === null) {
-    return { status: 200, body: { since: since?.toISOString() ?? null, workflows: recipes.map((r: RecipeInfo) => workflowStats(r.name, events, since, now, feed)) } };
+    const names = [...new Set([...recipes.map((r: RecipeInfo) => r.name), ...deriveRuns(events).map((r) => r.recipe).filter(Boolean)])];
+    return { status: 200, body: { since: since?.toISOString() ?? null, workflows: names.map((n) => workflowStats(n, events, since, now, feed)) } };
   }
   if (!recipes.some((r) => r.name === recipe) && !deriveRuns(events).some((r) => r.recipe === recipe)) {
     return { status: 404, body: { error: `no workflow ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}` } };

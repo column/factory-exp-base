@@ -1038,8 +1038,13 @@ test('GET /api/workflows/stats: the caller\'s runs only, a window or a time, 404
   assert.equal((await get('ann', 'recipe=build-review&since=yesterday')).status, 400);
   assert.equal((await get('carl', 'recipe=build-review')).status, 404);
   assert.equal((await get('ann', 'recipe=nope')).status, 404);
+  await post(repo, 'ann', runLog('a2', 'retired', 0, [['build', 1]], 'succeeded'));
   const every = (await get('ann', '')).body as { workflows: WorkflowStats[] };
-  assert.deepEqual(every.workflows.map((w) => [w.recipe, w.runs]), fixture.map((r) => [r.name, r.name === 'build-review' ? 1 : 0]));
+  assert.deepEqual(
+    every.workflows.map((w) => [w.recipe, w.runs]),
+    [...fixture.map((r) => [r.name, r.name === 'build-review' ? 1 : 0]), ['retired', 1]],
+    'posted recipes, then ones only runs remember',
+  );
 });
 
 test('recipes take their roles, with the agent, model and effort when set, and each state\'s actor', async () => {

@@ -109,14 +109,15 @@ export function layout(recipe: Pick<RecipeInfo, 'start' | 'escalate' | 'states'>
   const rows = Math.max(...columns.map((c) => c?.length ?? 0), 1);
 
   // An edge that loops back between columns runs under the states, or over
-  // them when a state sits under either end in its column.
+  // them when both ends top their columns and a state sits under one.
   const row = (n: string) => columns[layer.get(n)!].indexOf(n);
   const lastRow = (n: string) => row(n) === columns[layer.get(n)!].length - 1;
   const over = new Set<string>();
   for (const n of order) {
     for (const to of out.get(n)!.keys()) {
       const key = `${n}\0${to}`;
-      if (back.has(key) && n !== to && layer.get(n) !== layer.get(to) && !(lastRow(n) && lastRow(to))) over.add(key);
+      const between = back.has(key) && n !== to && layer.get(n) !== layer.get(to);
+      if (between && !(lastRow(n) && lastRow(to)) && row(n) === 0 && row(to) === 0) over.add(key);
     }
   }
 
