@@ -7,7 +7,8 @@ import { AgentName } from '@/components/agent-name';
 // Agents lists the person's agents at the foot of the rail, newest first,
 // each by name with its project. A click opens the agent beside the page
 // (?agent=); a double-click on its name renames it. The rail names them: a
-// client component can't import lib/api.
+// client component can't import lib/api. project is set only beside a name
+// the agent was given, since the default one already says it.
 export type RailAgent = { id: number; name: string; project?: string; starting: boolean };
 
 export function Agents({ agents }: { agents: RailAgent[] }) {
@@ -39,7 +40,7 @@ export function Agents({ agents }: { agents: RailAgent[] }) {
             className="flex cursor-pointer items-center gap-1 rounded-md px-3 py-1.5 text-sm outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-1 focus-visible:ring-primary aria-[current]:bg-sidebar-accent"
           >
             <AgentName key={name} id={a.id} name={name} onDouble className="flex-1" />
-            {project && !name.includes(project) ? <span className="max-w-24 shrink-0 truncate text-muted-foreground">{project}</span> : null}
+            {project ? <span className="max-w-24 shrink-0 truncate text-muted-foreground">{project}</span> : null}
             {a.starting ? <span className="shrink-0 text-muted-foreground">starting</span> : null}
           </div>
         );

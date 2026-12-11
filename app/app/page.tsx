@@ -11,7 +11,7 @@ import { RunPanel } from '@/components/run-panel';
 import { SideSheet } from '@/components/side-sheet';
 import { Tasks } from '@/components/tasks';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, deriveRuns, history, LEAD, leadOf, runIdPattern, type RequestRow } from '@/lib/api';
+import { agentName, deriveRuns, history, LEAD, runIdPattern, type RequestRow } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
@@ -92,9 +92,6 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const opened = history(openEvents);
   const agent = agents.find((a) => String(a.id) === openAgent);
   const leadName = lane.lead ? agentName(lane.lead, projects) : undefined;
-  // A task's answers came from the lead of the project it belongs to.
-  const openedProject = opened && projects.find((p) => p.name === opened.run.effort);
-  const openedLead = openedProject ? leadOf(agents, openedProject.id) : undefined;
 
   return (
     <div className={`flex ${screen}`}>
@@ -127,7 +124,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
             The factory needs a look: {pulse.failed.split('\n')[0]}
           </p>
         ) : null}
-        <Asks waiting={needs.waiting.filter((r) => r.effort === lane.effort)} refused={refused} lead={leadName} />
+        <Asks waiting={needs.waiting.filter((r) => r.effort === lane.effort)} refused={refused} lead={leadName} names={Object.fromEntries(agents.map((a) => [a.id, agentName(a, projects)]))} />
         {lane.project ? <LeadSlot key={lane.project.id} project={lane.project} lead={lane.lead} canLead={canLead} /> : null}
         <Tasks
           key={lane.effort}
@@ -145,7 +142,6 @@ export default async function Command({ searchParams }: { searchParams: Promise<
             steps={opened.steps}
             recipes={recipes}
             pending={pending.find((q) => q.run_id === opened.run.run_id && q.kind !== 'start')?.kind}
-            lead={openedLead ? agentName(openedLead, projects) : undefined}
             now={now}
           />
         </SideSheet>

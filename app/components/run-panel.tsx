@@ -18,14 +18,12 @@ export function RunPanel({
   steps,
   recipes,
   pending,
-  lead,
   now,
 }: {
   run: Run;
   steps: Step[];
   recipes: RecipeInfo[];
   pending?: string;
-  lead?: string; // the name of its project's lead, who may have answered it
   now: Date;
 }) {
   const pr = prUrl(run.pr);
@@ -73,7 +71,7 @@ export function RunPanel({
             {steps.map((s, i) => (
               <li key={i} className="relative">
                 <span className="absolute top-2 -left-[19px] size-1.5 rounded-full bg-gray-400" aria-hidden />
-                <StepLine step={s} lead={lead} now={now} />
+                <StepLine step={s} now={now} />
               </li>
             ))}
           </ol>
@@ -129,7 +127,7 @@ function Agent({ run, now }: { run: Run; now: Date }) {
   );
 }
 
-function StepLine({ step, lead, now }: { step: Step; lead?: string; now: Date }) {
+function StepLine({ step, now }: { step: Step; now: Date }) {
   const when = (
     <time className="shrink-0 text-paragraph-sm text-muted-foreground" title={step.at}>
       {ago(step.at, now)} ago
@@ -163,7 +161,7 @@ function StepLine({ step, lead, now }: { step: Step; lead?: string; now: Date })
     case 'answer':
       return line(
         <>
-          {step.by ? `${lead ?? 'The lead'} answered` : 'You answered'} <Badge variant="outline">{step.outcome}</Badge>
+          {step.by ? 'The lead answered' : 'You answered'} <Badge variant="outline">{step.outcome}</Badge>
         </>,
         step.note ? <p className="text-paragraph-sm whitespace-pre-wrap text-muted-foreground">{step.note}</p> : null,
       );

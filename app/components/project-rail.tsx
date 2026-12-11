@@ -66,7 +66,7 @@ export function ProjectRail({
           agents={agents.map((a) => ({
             id: a.id,
             name: agentName(a, projects),
-            project: projects.find((p) => p.id === a.project_id)?.name,
+            project: a.name ? projects.find((p) => p.id === a.project_id)?.name : undefined,
             starting: !a.session_id,
           }))}
         />

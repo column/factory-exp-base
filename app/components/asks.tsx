@@ -11,10 +11,12 @@ export function Asks({
   waiting,
   refused,
   lead = 'the lead',
+  names = {},
 }: {
   waiting: Waiting[];
   refused: (RequestRow & { task?: string })[];
   lead?: string; // the project's lead's name
+  names?: Record<number, string>; // agents' names by id, for the lead that was asked
 }) {
   return (
     <>
@@ -29,7 +31,7 @@ export function Asks({
           <p className="min-w-0 flex-1 truncate" title={r.reason || undefined}>
             <span className="font-medium">{r.task}</span>
             <span className="text-muted-foreground"> · {r.reason || `waiting at ${r.state}`}</span>
-            {r.lead === 'left' ? <span> · {lead} left it for you{r.why ? `: ${r.why}` : ''}</span> : null}
+            {r.lead === 'left' ? <span> · {(r.asked && names[r.asked]) || 'the lead'} left it for you{r.why ? `: ${r.why}` : ''}</span> : null}
           </p>
           {r.pending ? (
             <span className="shrink-0 text-muted-foreground">Answer sent</span>
@@ -42,7 +44,7 @@ export function Asks({
               ))}
               {r.lead === 'left' ? null : (
                 <span className="shrink-0 text-muted-foreground">
-                  {r.lead === 'asked' ? `or leave it with ${lead}` : `or leave it to ${lead}`}
+                  {r.lead === 'asked' ? `or leave it with ${(r.asked && names[r.asked]) || 'the lead'}` : `or leave it to ${lead}`}
                 </span>
               )}
             </>
