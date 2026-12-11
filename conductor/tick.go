@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -61,7 +62,13 @@ type Conductor struct {
 	// Interval is the schedule's tick interval. The app calls the conductor
 	// stale when no tick came for two of them.
 	Interval time.Duration
+
+	quiet  bool   // print a run only when something happened in it
+	posted []byte // the recipe list as last posted
 }
+
+// tickWait is how long a tick waits for the watcher's pass to end.
+var tickWait = time.Minute
 
 // Tick posts the recipes, applies pending requests, drives every open run
 // for c.Drive, records the tick in the app, and returns. Running it again,
@@ -69,13 +76,13 @@ type Conductor struct {
 // record.
 func (c *Conductor) Tick(ctx context.Context) error {
 	start := time.Now()
-	// Without the lock there is nothing to record: the tick that holds it
+	// Without the lock there is nothing to record: the pass that holds it
 	// reports for itself.
-	unlock, err := c.lock()
+	unlock, err := c.lock(ctx, tickWait)
 	if err != nil {
 		return err
 	}
-	err = c.pass(ctx)
+	err = c.pass(ctx, true)
 	unlock()
 	if berr := c.beat(ctx, "tick", c.Interval, start, err); berr != nil {
 		err = errors.Join(err, fmt.Errorf("record the tick: %w", berr))
@@ -83,11 +90,75 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	return err
 }
 
-// pass is a tick's work.
-func (c *Conductor) pass(ctx context.Context) error {
+// ErrRestart ends Watch when the conductor's binary changed.
+var ErrRestart = errors.New("the conductor binary changed")
+
+// beatEvery is how often a watcher tells the app it is alive.
+const beatEvery = 30 * time.Second
+
+// Watch repeats a tick's work every `every` until ctx ends, so an answer or a
+// stop takes effect in seconds instead of at the next tick. It posts the
+// recipes only when they change, and a heartbeat every beatEvery or when its
+// passes start or stop failing. A watcher holds watch.pid for its whole life,
+// so a box runs one. When changed reports true after a pass, Watch returns
+// ErrRestart so the caller can run the new binary.
+//
+// ponytail: each pass reads every run through GET /api/runs, which folds all
+// the person's events. Ask the app for open runs only when that gets slow.
+func (c *Conductor) Watch(ctx context.Context, every time.Duration, changed func() bool) error {
+	release, err := c.claimWatch()
+	if err != nil {
+		return err
+	}
+	defer release()
+	c.quiet = true
+	fmt.Fprintf(c.Out, "%s watching every %s\n", stamp(), every)
+	var beat time.Time
+	lastErr := ""
+	for {
+		start := time.Now()
+		var err error
+		// A tick holding the lock does this pass's work.
+		if unlock, lerr := c.lock(ctx, 0); lerr == nil {
+			err = c.pass(ctx, false)
+			unlock()
+		}
+		if err != nil {
+			fmt.Fprintf(c.Out, "%s pass failed: %v\n", stamp(), err)
+		}
+		if msg := errText(err); msg != lastErr || time.Since(beat) >= beatEvery {
+			if berr := c.beat(ctx, "watch", max(beatEvery, every), start, err); berr != nil {
+				fmt.Fprintf(c.Out, "%s record the heartbeat: %v\n", stamp(), berr)
+			} else {
+				beat, lastErr = time.Now(), msg
+			}
+		}
+		if changed != nil && changed() {
+			return ErrRestart
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(every):
+		}
+	}
+}
+
+// pass is one round of a tick's work. A watcher posts the recipes only when
+// they changed, and only when all of them load, so a checkout caught
+// mid-update doesn't drop one.
+func (c *Conductor) pass(ctx context.Context, post bool) error {
 	recipes, infos, errs := c.recipes()
-	if err := c.App.PutRecipes(ctx, infos); err != nil {
-		errs = append(errs, fmt.Errorf("post recipes: %w", err))
+	body, err := json.Marshal(infos)
+	if err != nil {
+		return err
+	}
+	if post || (len(errs) == 0 && !bytes.Equal(body, c.posted)) {
+		if err := c.App.PutRecipes(ctx, infos); err != nil {
+			errs = append(errs, fmt.Errorf("post recipes: %w", err))
+		} else {
+			c.posted = body
+		}
 	}
 	reqs, err := c.App.Requests(ctx)
 	if err != nil {
@@ -221,7 +292,9 @@ func (c *Conductor) drive(ctx context.Context, r *runner.Runner, f func(context.
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		err = nil
 	}
-	fmt.Fprintf(c.Out, "run %s:\n%srun %s: %s\n", r.ID, events.Bytes(), r.ID, result)
+	if !c.quiet || events.Len() > 0 || err != nil {
+		fmt.Fprintf(c.Out, "run %s:\n%srun %s: %s\n", r.ID, events.Bytes(), r.ID, result)
+	}
 	return result, err
 }
 
@@ -239,10 +312,13 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// lock keeps one tick at a time on this box. Without it, a tick that reads a
-// run between another tick's turn_started and turn_handle would call the turn
-// lost and start it again, and two ticks could apply the same request.
-func (c *Conductor) lock() (unlock func(), err error) {
+func stamp() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// lock keeps one pass at a time on this box, whether a tick's or the
+// watcher's, waiting up to wait for the pass that holds it. Without it, a
+// pass that reads a run between another's turn_started and turn_handle would
+// call the turn lost and start it again.
+func (c *Conductor) lock(ctx context.Context, wait time.Duration) (unlock func(), err error) {
 	if err := os.MkdirAll(c.State, 0o755); err != nil {
 		return nil, err
 	}
@@ -250,11 +326,44 @@ func (c *Conductor) lock() (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return nil, fmt.Errorf("another tick is still running: %w", err)
+	deadline := time.Now().Add(wait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			f.Close()
+			return nil, fmt.Errorf("another pass is still running: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return func() { f.Close() }, nil
+}
+
+// claimWatch takes watch.pid for this process's life and writes its pid
+// there, which the tick script reads to see whether a watcher is alive.
+func (c *Conductor) claimWatch() (release func(), err error) {
+	if err := os.MkdirAll(c.State, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(c.State, "watch.pid")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		pid, _ := os.ReadFile(path)
+		f.Close()
+		return nil, fmt.Errorf("a watcher is already running (pid %s)", bytes.TrimSpace(pid))
+	}
+	if err := f.Truncate(0); err == nil {
+		_, err = f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Truncate(0); f.Close() }, nil
 }
 
 func (c *Conductor) runDir(run string) string { return filepath.Join(c.State, "runs", run) }

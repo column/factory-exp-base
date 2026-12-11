@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"factory/loops/runner"
@@ -21,9 +22,9 @@ import (
 // DevApp stands in for the factory app in dev mode and in tests: the same
 // API, kept in one JSON file, for one person. It mirrors app/lib/api.ts.
 //
-// ponytail: whole-file read and write per call, and no lock across
-// processes, so a `conductor request` racing a tick can lose a write. Fine
-// for one person on a laptop; the real app is the multi-writer store.
+// ponytail: whole-file read and write per call, under a lock file shared by
+// every process (the watcher, a tick, `conductor request`). Fine for one
+// person on a laptop; the real app is the multi-writer store.
 type DevApp struct {
 	Path string
 	mu   sync.Mutex
@@ -52,8 +53,11 @@ var appliedPath = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
 
 // Do serves one API call.
 func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	unlock, err := d.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := d.load()
 	if err != nil {
 		return nil, err
@@ -135,8 +139,11 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 // AddRequest records a request as the board or the inbox would. A start
 // gets a new run id.
 func (d *DevApp) AddRequest(kind, runID string, data any) (Request, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	unlock, err := d.lock()
+	if err != nil {
+		return Request{}, err
+	}
+	defer unlock()
 	st, err := d.load()
 	if err != nil {
 		return Request{}, err
@@ -160,6 +167,27 @@ func NewRunID() string {
 	b := make([]byte, 3)
 	rand.Read(b)
 	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
+}
+
+// lock holds the file for one read-change-write: d.mu within this process,
+// and a flock on Path.lock across processes.
+func (d *DevApp) lock() (unlock func(), err error) {
+	d.mu.Lock()
+	if err := os.MkdirAll(filepath.Dir(d.Path), 0o755); err != nil {
+		d.mu.Unlock()
+		return nil, err
+	}
+	f, err := os.OpenFile(d.Path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err == nil {
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+		}
+	}
+	if err != nil {
+		d.mu.Unlock()
+		return nil, err
+	}
+	return func() { f.Close(); d.mu.Unlock() }, nil
 }
 
 func (d *DevApp) load() (devState, error) {
