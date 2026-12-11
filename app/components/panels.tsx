@@ -43,6 +43,9 @@ export async function Panels({
   if (open.run && runIdPattern.test(open.run)) {
     const opened = history(await dbRepo.events(owner, open.run));
     if (!opened) return null;
+    // The name it goes by among its project's tasks.
+    const named = runs.find((r) => r.run_id === opened.run.run_id);
+    if (named) Object.assign(opened.run, { name: named.name, link: named.link });
     return (
       <SideSheet param="run" overChat={overChat}>
         <RunPanel

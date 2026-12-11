@@ -56,6 +56,7 @@ import {
   putNote,
 } from '../lib/api';
 import { RECENT, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
+import { agentLink, nameFromTask, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
 
@@ -449,7 +450,7 @@ test('health: stale after two intervals, failed when the last tick failed', () =
 test('projects: every project gets a lane by name, then other efforts while they have recent tasks, unfiled last; old ended tasks are counted, not shown', () => {
   const now = new Date('2026-12-11T12:00:00Z');
   const r = (id: string, effort: string, status: string, updated: string): Run => ({
-    run_id: id, recipe: 'heartbeat', task: id, effort, status, state: 'beat',
+    run_id: id, name: id, description: id, link: '', recipe: 'heartbeat', task: id, effort, status, state: 'beat',
     started_at: updated, updated_at: updated, turns: 1, trail: ['beat'],
   });
   const old = new Date(now.getTime() - RECENT - 1000).toISOString();
@@ -689,7 +690,7 @@ test('a lead starts a task in its project through the API', async () => {
   assert.equal(r.status, 202);
   const { run_id } = r.body as { run_id: string };
   const [q] = await repo.pendingRequests('ann');
-  assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
+  assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', name: 'say-hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
 });
 
 test('the notebook: named documents under a scope, written by name or id, each version kept', async () => {
@@ -809,4 +810,141 @@ test('the tree: chief at the root, projects with leads, tasks with their agent a
   assert.equal(t.projects[0].tasks.find((x) => x.run_id === 'r-wait')!.dot, 'lead');
   assert.equal(t.dot, 'failed');
   assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], dot: undefined });
+});
+
+test('task names are short lowercase slugs', () => {
+  for (const ok of ['screenshot-paste', 'retire-projects', 'r2', 'a'.repeat(40)]) assert.ok(taskNamePattern.test(ok), ok);
+  for (const bad of ['', 'x', '-lead', 'Screenshot', 'two words', 'snake_case', 'a'.repeat(41), 'ünï']) assert.ok(!taskNamePattern.test(bad), bad);
+});
+
+test('a name made from a task is its first few meaningful words, slugged', () => {
+  assert.equal(nameFromTask('Paste a screenshot into the chat'), 'paste-screenshot-chat');
+  assert.equal(nameFromTask('Retire projects'), 'retire-projects');
+  assert.equal(nameFromTask('In column/factory-exp-base, see https://x.io/y: fix the R10 returns!'), 'see-fix-r10');
+  assert.equal(nameFromTask('Café menü'), 'cafe-menu');
+  assert.equal(nameFromTask('do it'), 'do-it', 'too few meaningful words: the first ones');
+  assert.equal(nameFromTask('?!'), 'task');
+  assert.equal(nameFromTask('x'.repeat(60)), 'x'.repeat(40));
+  assert.equal(nameFromTask(`${'a'.repeat(30)} ${'b'.repeat(20)}`), 'a'.repeat(30), 'words that would pass 40 are left off');
+  assert.equal(uniqueName('fix', new Set(['fix', 'fix-2'])), 'fix-3');
+  assert.equal(uniqueName('a'.repeat(40), new Set(['a'.repeat(40)])), `${'a'.repeat(38)}-2`);
+  assert.equal(uniqueName(`${'a'.repeat(38)}-b`, new Set([`${'a'.repeat(38)}-b`])), `${'a'.repeat(38)}-2`, 'no double dash');
+});
+
+test('starting a task: a given name must be free in its project, and a made one gets -2, -3', async () => {
+  const repo = memRepo();
+  await repo.putRecipes('ann', fixture, []);
+  await repo.addProject('ann', 'docs', '', null);
+  await repo.addProject('ann', 'pay', '', null);
+  const start = (body: Record<string, unknown>) => postRequest(repo, 'ann', { kind: 'start', recipe: 'heartbeat', task: 'Paste a screenshot', ...body });
+  const name = (r: { body: unknown }) => (r.body as { name: string }).name;
+
+  assert.equal((await start({ name: 'Bad Name' })).status, 400);
+  assert.equal((await start({ name: 'x' })).status, 400);
+  const first = await start({ project: 'docs', name: 'shots' });
+  assert.equal(first.status, 202);
+  assert.deepEqual(
+    [name(first), (first.body as { link: string }).link],
+    ['shots', 'https://internalapps.column.com/factory-exp/?task=shots&project=docs'],
+  );
+  assert.equal((await start({ project: 'docs', name: 'shots' })).status, 409, 'taken by a pending start');
+  assert.equal((await start({ project: 'pay', name: 'shots' })).status, 202, 'another project may have it');
+  assert.equal((await start({ name: 'shots' })).status, 202, 'and so may unfiled tasks');
+
+  // Made names: the task's words, then -2, -3 while taken.
+  assert.equal(name(await start({ project: 'docs' })), 'paste-screenshot');
+  assert.equal(name(await start({ project: 'docs' })), 'paste-screenshot-2');
+
+  // Taken by a run, once the conductor has started it and marked it applied.
+  for (const q of await repo.pendingRequests('ann')) await repo.markApplied('ann', q.id, null);
+  await repo.addEvent('ann', { run_id: 'r-1', seq: 1, type: 'run_started', data: { task: 'Paste a screenshot', name: 'paste-screenshot', effort: 'docs' } });
+  await repo.addEvent('ann', { run_id: 'r-2', seq: 1, type: 'run_started', data: { task: 'Paste a screenshot', effort: 'docs' } });
+  assert.equal((await start({ project: 'docs', name: 'paste-screenshot' })).status, 409);
+  assert.equal(name(await start({ project: 'docs' })), 'paste-screenshot-3', 'r-2, from before names, goes by paste-screenshot-2');
+  assert.equal((await start({ project: 'docs', name: 'paste-screenshot-2' })).status, 409);
+});
+
+test('runs and the tree carry each task\'s name, description and link; runs from before names get a stable one', async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead'] });
+  await postProject(repo, 'ann', { name: 'Pay Ops', brief: '' });
+  const now = new Date('2026-12-11T10:30:00Z');
+  const started = (run: string, data: Record<string, unknown>) =>
+    repo.addEvent('ann', { run_id: run, seq: 1, type: 'run_started', data: { time: '2026-12-11T10:00:00Z', recipe: 'heartbeat', effort: 'Pay Ops', ...data } });
+  await started('r-old', { task: 'Fix the R10 returns' });
+  await started('r-new', { task: 'Fix R10 returns again', name: 'fix-r10-returns' });
+  await started('r-old2', { task: 'Fix R10 returns' });
+  await started('r-bad', { task: 'Weird', name: 'Not A Slug' });
+
+  const runs = async () => ((await getRuns(repo, 'ann')).body as { runs: Run[] }).runs;
+  const want = [
+    ['r-old', 'fix-r10-returns-2'],
+    ['r-new', 'fix-r10-returns'],
+    ['r-old2', 'fix-r10-returns-3'],
+    ['r-bad', 'weird'],
+  ];
+  assert.deepEqual((await runs()).map((r) => [r.run_id, r.name]), want, 'a given name is kept; old runs take the next free one');
+  assert.deepEqual((await runs()).map((r) => [r.run_id, r.name]), want, 'the same on every read');
+  const [old] = await runs();
+  assert.equal(old.description, 'Fix the R10 returns');
+  assert.equal(old.link, 'https://internalapps.column.com/factory-exp/?task=fix-r10-returns-2&project=Pay+Ops');
+
+  const t = (await getTree(repo, 'ann', now)).body as Tree;
+  const pay = t.projects[0];
+  assert.equal(pay.project?.link, 'https://internalapps.column.com/factory-exp/?project=Pay+Ops');
+  assert.equal(pay.lead?.link, 'https://internalapps.column.com/factory-exp/?agent=1');
+  const task = pay.tasks.find((x) => x.run_id === 'r-old')!;
+  assert.deepEqual([task.name, task.description, task.link], ['fix-r10-returns-2', 'Fix the R10 returns', old.link]);
+
+  const { projects } = (await getProjects(repo, 'ann')).body as { projects: { link: string; lead?: { link: string } }[] };
+  assert.deepEqual([projects[0].link, projects[0].lead?.link], [pay.project?.link, pay.lead?.link]);
+  const { agents } = (await getAgents(repo, 'ann')).body as { agents: { link: string }[] };
+  assert.deepEqual(agents.map((a) => a.link), ['https://internalapps.column.com/factory-exp/?agent=1']);
+});
+
+test('links are absolute, and escape what they carry', () => {
+  assert.equal(taskLink('shots', ''), 'https://internalapps.column.com/factory-exp/?task=shots');
+  assert.equal(taskLink('shots', 'R&D + ops'), 'https://internalapps.column.com/factory-exp/?task=shots&project=R%26D+%2B+ops');
+  assert.equal(projectLink('Pay'), 'https://internalapps.column.com/factory-exp/?project=Pay');
+  assert.equal(agentLink(7), 'https://internalapps.column.com/factory-exp/?agent=7');
+  const back = new URL(taskLink('shots', 'R&D + ops')).searchParams;
+  assert.deepEqual([back.get('task'), back.get('project')], ['shots', 'R&D + ops']);
+});
+
+test('a link into the tree resolves to the panel a click would open, or the matches', () => {
+  const run = (id: string, name: string, effort: string, status: string, agent = false): Run => ({
+    run_id: id, name, description: `about ${name}`, link: '', recipe: 'build-review', task: `about ${name}`, effort, status,
+    state: 'build', started_at: '', updated_at: '', turns: 1, trail: [],
+    ...(agent ? { point: { turn: 1, state: 'build', role: 'builder', provider: 'jpow', started_at: '', status: 'running' } } : {}),
+  });
+  const runs = [
+    run('r1', 'shots', 'Pay', 'running', true),
+    run('r2', 'shots', 'Docs', 'succeeded', true),
+    run('r3', 'retire', 'Docs', 'running'),
+    run('r4', 'ledger', 'Pay', 'waiting', true),
+  ];
+  const projects = [{ id: 1, name: 'Pay' }, { id: 2, name: 'Docs' }];
+  const agents = [{ id: 1, name: 'Pay lead' }, { id: 2, name: 'Docs lead' }, { id: 3, name: 'Sam' }, { id: 4, name: 'Sam' }];
+  const go = (want: Record<string, string>) => resolveLink(want, runs, projects, agents);
+
+  assert.deepEqual(go({ task: 'shots', project: 'Pay' }), { open: { turn: 'r1' } }, 'a task with an agent on it opens its chat');
+  assert.deepEqual(go({ task: 'shots', project: 'docs' }), { open: { run: 'r2' } }, 'an ended task opens its details');
+  assert.deepEqual(go({ task: 'retire' }), { open: { run: 'r3' } }, 'unique across projects, and no agent yet');
+  assert.deepEqual(go({ task: 'ledger' }), { open: { turn: 'r4' } });
+  const both = go({ task: 'shots' });
+  assert.ok(both && 'matches' in both);
+  assert.deepEqual(both.matches.map((m) => [m.detail, m.open]), [['Pay: about shots', { turn: 'r1' }], ['Docs: about shots', { run: 'r2' }]]);
+  assert.deepEqual(go({ task: 'nope', project: 'Pay' }), { missing: 'No task named nope in Pay' });
+  assert.deepEqual(go({ task: 'retire', project: 'Pay' }), { missing: 'No task named retire in Pay' });
+
+  assert.deepEqual(go({ project: 'Docs' }), { open: { proj: '2' } });
+  assert.deepEqual(go({ project: 'Nope' }), { missing: 'No project named Nope' });
+
+  assert.deepEqual(go({ agent: '2' }), { open: { agent: '2' } });
+  assert.deepEqual(go({ agent: 'pay lead' }), { open: { agent: '1' } });
+  const sams = go({ agent: 'Sam' });
+  assert.ok(sams && 'matches' in sams);
+  assert.deepEqual(sams.matches.map((m) => m.open.agent), ['3', '4']);
+  assert.deepEqual(go({ agent: '9' }), { missing: 'No agent named 9' });
+  assert.equal(go({}), undefined);
 });

@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
+import { agentLink, nameFromTask, nameRuns, projectLink, takenNames, taskLink, taskNamePattern, uniqueName } from './names';
 import { tree } from './view';
 
 export type Kind = 'start' | 'answer' | 'stop' | 'create_agent';
@@ -220,9 +221,14 @@ export type Turn = {
   interventions?: string[]; // what the person did in the agent's session besides the hand-off
 };
 
-// Run is one run, folded from its events.
+// Run is one run, folded from its events. name is the task's short name,
+// unique in its project, and description its whole text (task, as before
+// names); link opens it in the app.
 export type Run = {
   run_id: string;
+  name: string;
+  description: string;
+  link: string;
   recipe: string;
   task: string;
   effort: string;
@@ -425,14 +431,14 @@ export function nameInput(name: string): string | null | { error: string } {
 }
 
 // AgentInfo is an agent as the conductor and other agents read it, named,
-// with its project.
-export type AgentInfo = Omit<Agent, 'name'> & { name: string; project?: { name: string; brief: string; repo: string | null } };
+// with its link and its project.
+export type AgentInfo = Omit<Agent, 'name'> & { name: string; link: string; project?: { name: string; brief: string; repo: string | null } };
 
 // GET /api/agents: the person's agents, each named and with its project.
 export async function getAgents(repo: Repo, owner: string): Promise<Result> {
   const [agents, projects] = await Promise.all([repo.agents(owner), repo.projects(owner)]);
   const out: AgentInfo[] = agents.map((a) => {
-    const named = { ...a, name: agentName(a, projects) };
+    const named = { ...a, name: agentName(a, projects), link: agentLink(a.id) };
     const p = projects.find((p) => p.id === a.project_id);
     return p ? { ...named, project: { name: p.name, brief: p.brief, repo: p.repo } } : named;
   });
@@ -511,6 +517,7 @@ type EventData = {
   time?: string;
   recipe?: string;
   task?: string;
+  name?: string;
   effort?: string;
   state?: string;
   reason?: string;
@@ -559,7 +566,8 @@ function fold(f: Folded, row: EventRow) {
   switch (row.type) {
     case 'run_started':
       r.recipe = ev.recipe ?? '';
-      r.task = ev.task ?? '';
+      r.task = r.description = ev.task ?? '';
+      r.name = ev.name && taskNamePattern.test(ev.name) ? ev.name : '';
       r.effort = ev.effort ?? '';
       r.started_at = at;
       f.steps.push({ kind: 'start', at, task: r.task, effort: r.effort });
@@ -647,6 +655,9 @@ function fold(f: Folded, row: EventRow) {
 function newRun(id: string): Folded {
   const run: Run = {
     run_id: id,
+    name: '',
+    description: '',
+    link: '',
     recipe: '',
     task: '',
     effort: '',
@@ -661,7 +672,7 @@ function newRun(id: string): Folded {
 }
 
 // deriveRuns folds events, in the order they were written, into one line per
-// run.
+// run, each named (see nameRuns).
 export function deriveRuns(events: EventRow[]): Run[] {
   const runs = new Map<string, Folded>();
   for (const row of events) {
@@ -669,14 +680,18 @@ export function deriveRuns(events: EventRow[]): Run[] {
     if (!f) runs.set(row.run_id, (f = newRun(row.run_id)));
     fold(f, row);
   }
-  return [...runs.values()].map((f) => f.run);
+  return nameRuns([...runs.values()].map((f) => f.run));
 }
 
-// history folds one run's events into the run and its steps.
+// history folds one run's events into the run and its steps. A run from
+// before names gets one from its task alone: deriveRuns' is the one that
+// counts the project's other tasks.
 export function history(events: EventRow[]): { run: Run; steps: Step[] } | undefined {
   if (events.length === 0) return undefined;
   const f = newRun(events[0].run_id);
   for (const row of events) fold(f, row);
+  f.run.name ||= nameFromTask(f.run.task);
+  f.run.link = taskLink(f.run.name, f.run.effort);
   return { run: f.run, steps: f.steps };
 }
 
@@ -727,26 +742,45 @@ const startBody = z.object({
   kind: z.literal('start'),
   recipe: z.string().min(1).max(64),
   task: z.string().trim().min(1).max(4000),
+  name: z.string().trim().max(64).optional(),
   project: z.string().max(64).optional(),
   by: z.literal(LEAD).optional(),
 });
 
 // POST /api/requests: a request from outside the pages, such as a project's
 // lead's. A start runs a recipe on a task, filed under a project and in its
-// repo, and returns the new task's id. An answer must answer the wait the
+// repo, and returns the new task's id, name and link. Its name is the one
+// given, which must be free in the project (409), or else one made from
+// the task, with -2, -3 on until it is. An answer must answer the wait the
 // run is in now, with an outcome the step takes; the first answer wins, so
 // one is refused while another is pending or once the run moved on.
 export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
   const s = startBody.safeParse(body);
   if (s.success) {
-    const { recipe, task, project, by } = s.data;
-    const [recipes, projects] = await Promise.all([repo.recipes(owner), repo.projects(owner)]);
+    const { recipe, task, name: given, project, by } = s.data;
+    if (given && !taskNamePattern.test(given)) {
+      return bad('a name is 2 to 40 lowercase letters, digits and dashes, such as screenshot-paste');
+    }
+    const [recipes, projects, events, pending] = await Promise.all([
+      repo.recipes(owner),
+      repo.projects(owner),
+      repo.events(owner),
+      repo.pendingRequests(owner),
+    ]);
     if (!recipes.some((r) => r.name === recipe)) return bad(`no recipe ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}`);
     const p = project ? projects.find((x) => x.name === project) : undefined;
     if (project && !p) return bad(`no project ${project}`);
+    const effort = p?.name ?? '';
+    // ponytail: two starts at once can both take a free name. Add a unique
+    // key if that happens.
+    const taken = takenNames(deriveRuns(events), pending, effort);
+    if (given && taken.has(given)) {
+      return { status: 409, body: { error: `${effort || 'Unfiled'} already has a task named ${given}: pick another name` } };
+    }
+    const name = given || uniqueName(nameFromTask(task), taken);
     const run_id = newRunId(now);
-    await repo.addRequest(owner, 'start', run_id, { recipe, task, effort: p?.name ?? '', repo: p?.repo ?? '', ...(by ? { by } : {}) });
-    return { status: 202, body: { ok: true, run_id } };
+    await repo.addRequest(owner, 'start', run_id, { recipe, task, name, effort, repo: p?.repo ?? '', ...(by ? { by } : {}) });
+    return { status: 202, body: { ok: true, run_id, name, link: taskLink(name, effort) } };
   }
   const p = answerBody.safeParse(body);
   if (!p.success) return bad(p.error);
@@ -808,15 +842,18 @@ export async function getTree(repo: Repo, owner: string, now = new Date()): Prom
   return ok(tree(deriveRuns(events), projects, agents, recipes, pending, recent, asks, now));
 }
 
-// ProjectInfo is a project with its lead, as agents read it.
-export type ProjectInfo = Project & { lead?: { id: number; name: string; session_id: string | null } };
+// ProjectInfo is a project with its link and its lead, as agents read it.
+export type ProjectInfo = Project & { link: string; lead?: { id: number; name: string; session_id: string | null; link: string } };
 
 // GET /api/projects: the person's projects, each with its lead.
 export async function getProjects(repo: Repo, owner: string): Promise<Result> {
   const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
   const out: ProjectInfo[] = projects.map((p) => {
     const lead = leadOf(agents, p.id);
-    return lead ? { ...p, lead: { id: lead.id, name: agentName(lead, projects), session_id: lead.session_id } } : p;
+    const linked = { ...p, link: projectLink(p.name) };
+    return lead
+      ? { ...linked, lead: { id: lead.id, name: agentName(lead, projects), session_id: lead.session_id, link: agentLink(lead.id) } }
+      : linked;
   });
   return ok({ projects: out });
 }

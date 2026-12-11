@@ -29,7 +29,7 @@ export function Asks({
           <input type="hidden" name="run_id" value={r.run_id} />
           <input type="hidden" name="wait_seq" value={r.wait_seq} />
           <p className="min-w-0 flex-1 truncate" title={r.reason || undefined}>
-            <span className="font-medium">{r.task}</span>
+            <span className="font-medium" title={r.description}>{r.name}</span>
             <span className="text-muted-foreground"> · {r.reason || `waiting at ${r.state}`}</span>
             {r.lead === 'left' ? <span> · {(r.asked && names[r.asked]) || 'the lead'} left it for you{r.why ? `: ${r.why}` : ''}</span> : null}
           </p>

@@ -57,8 +57,8 @@ function Row({ run, now }: { run: Run; now: Date }) {
   return (
     <RunRow run={run.run_id} className="flex items-center gap-3 px-2 py-1.5">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-paragraph" title={run.task}>
-          {run.task}
+        <p className="truncate text-paragraph" title={run.description}>
+          {run.name} <span className="text-muted-foreground">{run.description}</span>
         </p>
         <p className="truncate text-paragraph-sm text-muted-foreground" title={run.reason}>
           at {run.state || 'start'}

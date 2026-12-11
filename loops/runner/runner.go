@@ -33,6 +33,7 @@ type Runner struct {
 	Providers map[string]provider.Provider // by name; "shell" runs run: states
 	Out       io.Writer                    // progress lines
 	Effort    string                       // Begin records it in run_started
+	Name      string                       // the task's short name; Begin records it in run_started
 	// RetryDelay is the backoff unit between attempts of a failed agent turn.
 	RetryDelay time.Duration
 }
@@ -46,7 +47,7 @@ func (r *Runner) Begin(ctx context.Context, task string, ws provider.Workspace) 
 		if len(d.events) > 0 {
 			return fmt.Errorf("run %s already started", r.ID)
 		}
-		return d.emit(&Event{Type: RunStarted, Task: task, Recipe: r.Recipe.Name, Effort: r.Effort, Workspace: &ws})
+		return d.emit(&Event{Type: RunStarted, Task: task, Name: r.Name, Recipe: r.Recipe.Name, Effort: r.Effort, Workspace: &ws})
 	})
 }
 

@@ -299,7 +299,7 @@ func deriveRuns(events []devEvent) []Run {
 		r.Status, r.WaitSeq = "running", 0
 		switch ev.Type {
 		case runner.RunStarted:
-			r.Recipe, r.Task, r.Effort = ev.Recipe, ev.Task, ev.Effort
+			r.Recipe, r.Task, r.Name, r.Effort = ev.Recipe, ev.Task, ev.Name, ev.Effort
 		case runner.StateEntered:
 			r.State, r.Reason = ev.State, ev.Reason
 		case runner.Waiting:

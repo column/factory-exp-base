@@ -249,6 +249,7 @@ func appError(err error) bool {
 
 var (
 	runID      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	taskName   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,39}$`) // as app/lib/names.ts checks it
 	repoName   = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 	branchName = regexp.MustCompile(`^[\w][\w./-]{0,199}$`)
 )
@@ -260,10 +261,10 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		return fmt.Errorf("bad run id %q", req.RunID)
 	}
 	var d struct {
-		Recipe, Task, Effort, Outcome, Note string
-		Repo, Base                          string // the repo a start works in, and the branch its task's branch starts from
-		By                                  string // who answered, when not the person: "lead"
-		WaitSeq                             int    `json:"wait_seq"`
+		Recipe, Task, Name, Effort, Outcome, Note string
+		Repo, Base                                string // the repo a start works in, and the branch its task's branch starts from
+		By                                        string // who answered, when not the person: "lead"
+		WaitSeq                                   int    `json:"wait_seq"`
 	}
 	if err := json.Unmarshal(req.Data, &d); err != nil {
 		return fmt.Errorf("bad data: %w", err)
@@ -298,8 +299,11 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		if d.Base != "" && !branchName.MatchString(d.Base) {
 			return fmt.Errorf("bad base branch %q", d.Base)
 		}
+		if d.Name != "" && !taskName.MatchString(d.Name) {
+			return fmt.Errorf("bad task name %q", d.Name)
+		}
 		ws := provider.Workspace{Repo: d.Repo, Branch: "factory/" + req.RunID, Base: d.Base}
-		r.Effort = d.Effort
+		r.Effort, r.Name = d.Effort, d.Name
 		drive = func(ctx context.Context) (string, error) { return r.Begin(ctx, d.Task, ws) }
 	case "answer":
 		// An answer names the wait it answers, so a retry after the run has

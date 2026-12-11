@@ -15,8 +15,8 @@ export function TurnPanel({ run, now }: { run: Run; now: Date }) {
     <>
       <SheetHeader className="gap-1 border-b pr-12">
         <SheetTitle className="text-headline-sm">{t?.role ?? 'No agent yet'}</SheetTitle>
-        <SheetDescription className="truncate" title={run.task}>
-          on {run.task}
+        <SheetDescription className="truncate" title={run.description}>
+          on {run.name}: {run.description}
         </SheetDescription>
         <div className="flex flex-wrap items-center gap-2 text-paragraph-sm text-muted-foreground">
           <RunStatus status={run.status} />
@@ -33,7 +33,7 @@ export function TurnPanel({ run, now }: { run: Run; now: Date }) {
       </SheetHeader>
       <div className="flex min-h-0 flex-1 flex-col p-4">
         {url ? (
-          <AgentFrame key={url} href={url} title={`${t?.role ?? 'Agent'} on ${run.task}`} fill className="min-h-0 flex-1">
+          <AgentFrame key={url} href={url} title={`${t?.role ?? 'Agent'} on ${run.name}`} fill className="min-h-0 flex-1">
             {active(run) && live ? <span className="text-muted-foreground">Messages reach it between turns.</span> : null}
           </AgentFrame>
         ) : (

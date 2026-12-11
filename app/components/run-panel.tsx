@@ -30,10 +30,13 @@ export function RunPanel({
   return (
     <>
       <SheetHeader className="gap-2 border-b pr-12">
-        <SheetTitle className="text-headline-sm">{run.task}</SheetTitle>
+        <SheetTitle className="text-headline-sm">{run.name}</SheetTitle>
         <SheetDescription>
           {run.effort || 'Unfiled'} · <span className="font-mono">{run.run_id}</span>
         </SheetDescription>
+        <p className="line-clamp-3 text-paragraph-sm whitespace-pre-line" title={run.description}>
+          {run.description}
+        </p>
         <div className="flex flex-wrap items-center gap-2 text-paragraph-sm text-muted-foreground">
           <RunStatus status={run.status} />
           <span>at {run.state}</span>

@@ -163,10 +163,10 @@ func requestError(t *testing.T, dev *DevApp, id int64) string {
 func TestHeartbeat(t *testing.T) {
 	c, dev, out := newConductor(t, "../template")
 	c.Interval = 10 * time.Minute
-	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "say hello", "effort": "proof"})
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "say hello", "name": "say-hello", "effort": "proof"})
 	tick(t, c)
 	run := runOf(t, c, start.RunID)
-	if run.Status != "waiting" || run.State != "you" || run.Recipe != "heartbeat" || run.Task != "say hello" {
+	if run.Status != "waiting" || run.State != "you" || run.Recipe != "heartbeat" || run.Task != "say hello" || run.Name != "say-hello" {
 		t.Fatalf("after start: %+v\n%s", run, out)
 	}
 	if len(pending(t, c)) != 0 {
@@ -177,7 +177,7 @@ func TestHeartbeat(t *testing.T) {
 		t.Fatalf("output = %q", log)
 	}
 	events, _ := c.App.Events(context.Background(), start.RunID)
-	if events[0].Effort != "proof" || events[2].Command == "" {
+	if events[0].Effort != "proof" || events[0].Name != "say-hello" || events[2].Command == "" {
 		t.Fatalf("run_started = %+v, turn_started = %+v", events[0], events[2])
 	}
 	st, _ := dev.load()
@@ -219,7 +219,11 @@ func TestRequestsThatCannotApply(t *testing.T) {
 	br, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "x"})
 	nope, _ := dev.AddRequest("start", "", map[string]string{"recipe": "nope", "task": "x"})
 	hb, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x"})
+	badName, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x", "name": "Not A Slug"})
 	tick(t, c)
+	if e := requestError(t, dev, badName.ID); !strings.Contains(e, `bad task name "Not A Slug"`) {
+		t.Fatalf("bad name: %q", e)
+	}
 	if e := requestError(t, dev, br.ID); !strings.Contains(e, `no provider "jpow"`) {
 		t.Fatalf("build-review: %q", e)
 	}
