@@ -19,7 +19,10 @@ import (
 //   - an intervention of kind closed_pr when the PR closed without merging;
 //   - pr_merged when it merged.
 //
-// The app counts these, with the answers and stops it already has, in GET
+// Each is dated when it happened on GitHub: the commit's committed date, or
+// when the PR merged or closed. So a first check of old PRs, or one after the
+// conductor was down, doesn't put old work in today's window. The app counts
+// these, with the answers and stops it already has, in GET
 // /api/interventions. They don't move the run, which may still be going.
 const (
 	evIntervention = "intervention"
@@ -28,17 +31,21 @@ const (
 
 var prURL = regexp.MustCompile(`^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$`)
 
-// ghPR is what `gh pr view --json state,commits` says of a PR.
+// ghPR is what `gh pr view --json state,mergedAt,closedAt,commits` says of
+// a PR.
 type ghPR struct {
-	State   string     `json:"state"` // OPEN, CLOSED or MERGED
-	Commits []ghCommit `json:"commits"`
+	State    string     `json:"state"` // OPEN, CLOSED or MERGED
+	MergedAt time.Time  `json:"mergedAt"`
+	ClosedAt time.Time  `json:"closedAt"`
+	Commits  []ghCommit `json:"commits"`
 }
 
 type ghCommit struct {
-	OID      string `json:"oid"`
-	Headline string `json:"messageHeadline"`
-	Body     string `json:"messageBody"`
-	Authors  []struct {
+	OID       string    `json:"oid"`
+	Headline  string    `json:"messageHeadline"`
+	Body      string    `json:"messageBody"`
+	Committed time.Time `json:"committedDate"`
+	Authors   []struct {
 		Login string `json:"login"`
 		Name  string `json:"name"`
 	} `json:"authors"`
@@ -79,7 +86,7 @@ func (c *Conductor) checkPRs(ctx context.Context) error {
 }
 
 func (c *Conductor) checkPR(ctx context.Context, run Run) error {
-	out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", run.PR, "--json", "state,commits")
+	out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", run.PR, "--json", "state,mergedAt,closedAt,commits")
 	if err != nil {
 		return fmt.Errorf("gh pr view: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -100,9 +107,12 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 			seen[d.SHA] = true
 		}
 	}
-	add := func(d prEvent) error {
+	add := func(d prEvent, at time.Time) error {
 		seq++
-		d.Seq, d.Time, d.PR = seq, time.Now().UTC(), run.PR
+		if at.IsZero() {
+			at = time.Now()
+		}
+		d.Seq, d.Time, d.PR = seq, at.UTC(), run.PR
 		data, err := json.Marshal(d)
 		if err != nil {
 			return err
@@ -121,15 +131,15 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 			by = cmp.Or(cm.Authors[0].Login, cm.Authors[0].Name)
 		}
 		detail := fmt.Sprintf("%s by %s: %s", cm.OID[:min(7, len(cm.OID))], by, cm.Headline)
-		if err := add(prEvent{Type: evIntervention, Kind: "hand_fix", SHA: cm.OID, Detail: detail}); err != nil {
+		if err := add(prEvent{Type: evIntervention, Kind: "hand_fix", SHA: cm.OID, Detail: detail}, cm.Committed); err != nil {
 			return err
 		}
 	}
 	switch pr.State {
 	case "MERGED":
-		return add(prEvent{Type: evPRMerged})
+		return add(prEvent{Type: evPRMerged}, pr.MergedAt)
 	case "CLOSED":
-		return add(prEvent{Type: evIntervention, Kind: "closed_pr", Detail: "closed without merging"})
+		return add(prEvent{Type: evIntervention, Kind: "closed_pr", Detail: "closed without merging"}, pr.ClosedAt)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package conductor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,7 @@ type fakeGH struct {
 }
 
 func (f *fakeGH) exec(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
-	if name != "gh" || len(args) != 5 || args[0] != "pr" || args[1] != "view" || args[3] != "--json" || args[4] != "state,commits" {
+	if name != "gh" || len(args) != 5 || args[0] != "pr" || args[1] != "view" || args[3] != "--json" || args[4] != "state,mergedAt,closedAt,commits" {
 		return nil, []byte("unknown command"), errors.New("exit status 1")
 	}
 	f.asked = append(f.asked, args[2])
@@ -191,6 +192,74 @@ func TestPRCheckFailureLeavesOtherRuns(t *testing.T) {
 	c.Tick(context.Background())
 	if strings.Join(gh.asked, " ") != "https://github.com/o/r/pull/1 "+next {
 		t.Fatalf("asked %q", gh.asked)
+	}
+}
+
+// The PR check dates each event when it happened on GitHub, so a first
+// check of old PRs doesn't count them in today's window.
+func TestPRCheckUsesGitHubTimes(t *testing.T) {
+	c, _, _ := newConductor(t, "../template")
+	old := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	fix1 := commit("aaa1111", "old fix", "", "cyu")
+	fix1.Committed = old
+	fix2 := commit("bbb2222", "older fix", "", "cyu")
+	fix2.Committed = old.Add(-time.Hour)
+	gh := &fakeGH{prs: map[string]*ghPR{
+		"https://github.com/o/r/pull/1": {State: "MERGED", MergedAt: old.Add(time.Hour), Commits: []ghCommit{fix1}},
+		"https://github.com/o/r/pull/2": {State: "CLOSED", ClosedAt: old.Add(2 * time.Hour), Commits: []ghCommit{fix2}},
+	}}
+	c.GH = gh.exec
+	seedRun(t, c.App, "r1", "https://github.com/o/r/pull/1", "succeeded")
+	seedRun(t, c.App, "r2", "https://github.com/o/r/pull/2", "succeeded")
+	tick(t, c)
+
+	times := map[string]time.Time{}
+	for _, run := range []string{"r1", "r2"} {
+		rows, err := c.App.eventRows(context.Background(), run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			var d prEvent
+			if json.Unmarshal(row.Data, &d) == nil && prCheckEvent(row.Type) {
+				times[run+" "+cmp.Or(d.Kind, row.Type)] = d.Time
+			}
+		}
+	}
+	want := map[string]time.Time{
+		"r1 hand_fix": old, "r1 pr_merged": old.Add(time.Hour),
+		"r2 hand_fix": old.Add(-time.Hour), "r2 closed_pr": old.Add(2 * time.Hour),
+	}
+	for k, w := range want {
+		if !times[k].Equal(w) {
+			t.Fatalf("%s at %v, want %v (all: %v)", k, times[k], w, times)
+		}
+	}
+
+	interventions := func(since string) (kinds []string, merged int) {
+		t.Helper()
+		b, err := c.App.Do(context.Background(), "GET", "/api/interventions?since="+since, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Interventions []Intervention `json:"interventions"`
+			MergedPRs     int            `json:"merged_prs"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range got.Interventions {
+			kinds = append(kinds, i.Kind+" "+i.RunID)
+		}
+		return kinds, got.MergedPRs
+	}
+	if kinds, merged := interventions(time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)); len(kinds) != 0 || merged != 0 {
+		t.Fatalf("in the last day: %q, merged %d", kinds, merged)
+	}
+	kinds, merged := interventions(old.Add(-24 * time.Hour).Format(time.RFC3339))
+	if strings.Join(kinds, "|") != "hand_fix r2|hand_fix r1|closed_pr r2" || merged != 1 {
+		t.Fatalf("since November: %q, merged %d", kinds, merged)
 	}
 }
 

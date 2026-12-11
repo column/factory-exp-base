@@ -135,8 +135,8 @@ provider, so recipes that use it can't start there.
 ## The PR check
 
 Each tick, after it drives the runs, the conductor reads every run's PR
-(`conductor/prs.go`) with `gh pr view <pr> --json state,commits`, until the
-PR merges or closes. Only ticks check, not the watcher, so gh is called once
+(`conductor/prs.go`) with `gh pr view <pr> --json
+state,mergedAt,closedAt,commits`, until the PR merges or closes. Only ticks check, not the watcher, so gh is called once
 per open PR per tick. It appends to the run, through `POST /api/events` with
 the run's next seq:
 
@@ -148,7 +148,10 @@ the run's next seq:
   merging, and `pr_merged` when it merged. Either one ends the check for the
   run (`GET /api/runs` shows it as `pr_state`).
 
-These events don't move the run: a run waiting on you stays waiting, and an
+Each is dated when it happened on GitHub: a hand fix at its commit's
+committed date, a close or merge when the PR closed or merged. So the first
+check of old PRs, or one after the conductor was down, doesn't count old
+work in today's window. These events don't move the run: a run waiting on you stays waiting, and an
 answer to its wait still applies. `GET /api/interventions` counts them with
 the answers and stops already in the events. A gh failure (not installed,
 not signed in, a PR it can't see) fails the tick's heartbeat and leaves the
