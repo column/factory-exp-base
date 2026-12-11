@@ -71,7 +71,7 @@ func (c *Conductor) askLeads(ctx context.Context, runs []Run) error {
 			// or leaves the task with the person when there is none.
 			if s == 404 {
 				err = nil
-			} else if status, serr := c.JPow.API.Status(ctx, lead.Session); serr == nil && status == sessionClosed {
+			} else if status, serr := c.JPow.API.Status(ctx, lead.Session); sessionStatus(serr) == 404 || serr == nil && status == sessionClosed {
 				err = nil
 			}
 			if err == nil {

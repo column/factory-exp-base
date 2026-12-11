@@ -23,7 +23,7 @@ type coldBoxes struct {
 	fail    error         // what a held create returns once released
 	entered chan struct{} // closed when a create starts waiting
 	creates int
-	fails   int   // the next fails creates fail at once with failErr; -1 fails all
+	fails   int // the next fails creates fail at once with failErr; -1 fails all
 	failErr error
 }
 

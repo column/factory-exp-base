@@ -47,8 +47,8 @@ func Transient(err error) bool {
 }
 
 var transientText = regexp.MustCompile(`bad gateway|service unavailable|gateway time-?out|too many requests|` +
-	`connection reset|connection refused|broken pipe|unexpected eof|timed out|timeout|deadline exceeded|` +
-	`(http|status) (5\d\d|408|429)\b`)
+	`connection reset|connection refused|broken pipe|unexpected eof|timed out|i/o timeout|handshake timeout|` +
+	`request timeout|timeout exceeded|deadline exceeded|\b(http(/[\d.]+)?|status|code) (5\d\d|408|429)\b`)
 
 // retryStart is the runner's RetryStart: a transient failure is tried again
 // after the attempt's backoff, with up to a fifth either way of jitter, until

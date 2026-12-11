@@ -837,3 +837,40 @@ func TestRetryStart(t *testing.T) {
 		t.Fatalf("finished = %+v", fin)
 	}
 }
+
+// A run stopped while its start waits to be retried ends, and the retry is
+// never made; one whose deadline passed while it waited gives up.
+func TestRetryStartStopAndDeadline(t *testing.T) {
+	plan := happy()
+	delete(plan, "build")
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	r.RetryStart = func(error, int) (time.Duration, bool) { return time.Hour, true }
+	if got := begin(t, r); got != "retrying" {
+		t.Fatalf("result = %s", got)
+	}
+	if got, err := r.Stop(context.Background(), "stopped"); got != "cancelled" || err != nil {
+		t.Fatalf("stop = %s, %v", got, err)
+	}
+	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.startsIn("build")) != 1 {
+		t.Fatalf("drive = %s, starts %d", got, len(f.startsIn("build")))
+	}
+
+	f = newFake(plan)
+	r = newRunner(t, reference(t), f)
+	rec := r.Recipe
+	b := rec.States["build"]
+	b.Timeout = 10 * time.Millisecond
+	rec.States["build"] = b
+	r.RetryStart = func(error, int) (time.Duration, bool) { return 20 * time.Millisecond, true }
+	if got := begin(t, r); got != "retrying" {
+		t.Fatalf("result = %s", got)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got, err := r.Drive(context.Background()); got != "waiting" || err != nil {
+		t.Fatalf("drive = %s, %v", got, err)
+	}
+	if fin := events(t, r, TurnFinished); len(fin) != 1 || !fin[0].Infra || !strings.Contains(fin[0].Result.Detail, "deadline passed") || len(f.startsIn("build")) != 1 {
+		t.Fatalf("finished = %+v", fin)
+	}
+}

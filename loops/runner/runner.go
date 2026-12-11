@@ -398,6 +398,9 @@ func (d *drive) wait(ctx context.Context) error {
 		if time.Now().Before(t.RetryAt) {
 			return errRetryLater
 		}
+		if time.Now().After(t.Deadline) {
+			return d.record(provider.Result{Status: provider.Failed, Detail: fmt.Sprintf("start: %s (gave up after %d attempts: the turn's deadline passed before the next)", t.Error, t.Attempt)}, true)
+		}
 		st := d.Recipe.States[t.State]
 		return d.spawn(ctx, t, d.handoff(t.Turn, st, turnTimeout(st)), t.Attempt+1)
 	}
