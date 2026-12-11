@@ -128,7 +128,7 @@ func codexResult(code int, events, last, stderr []byte) Result {
 	}
 	res := Result{Status: Completed, Session: session}
 	var err error
-	if res.Outcome, res.Note, res.Fields, err = parseOutcome(last); err != nil {
+	if res.Outcome, res.Note, res.Fields, err = ParseOutcome(last); err != nil {
 		res.Note, res.Detail = string(last), "no structured outcome"
 	}
 	return res

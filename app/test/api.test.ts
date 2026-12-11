@@ -230,7 +230,7 @@ test('the agent on a run is the session of its current or last agent turn', () =
 
   const after = history([
     ...agentRun,
-    { run_id: 'r1', seq: 5, type: 'turn_finished', data: { time: '2026-12-11T10:05:00Z', turn: 1, result: { status: 'completed', outcome: 'done', fields: { pr: 'https://github.com/o/r/pull/7' } } } },
+    { run_id: 'r1', seq: 5, type: 'turn_finished', data: { time: '2026-12-11T10:05:00Z', turn: 1, result: { status: 'completed', outcome: 'done', fields: { pr: 'https://github.com/o/r/pull/7' }, interventions: ['message: use tabs'] } } },
     { run_id: 'r1', seq: 6, type: 'state_entered', data: { time: '2026-12-11T10:05:01Z', state: 'checks' } },
     { run_id: 'r1', seq: 7, type: 'turn_started', data: { time: '2026-12-11T10:05:02Z', turn: 2, state: 'checks', provider: 'shell', command: 'gh pr checks' } },
   ])!;
@@ -238,9 +238,10 @@ test('the agent on a run is the session of its current or last agent turn', () =
   assert.equal(after.run.point?.turn, 1, 'the builder stays the agent while a script runs');
   assert.equal(after.run.point?.status, 'completed');
   assert.equal(after.run.pr, 'https://github.com/o/r/pull/7');
+  assert.deepEqual(after.run.point?.interventions, ['message: use tabs']);
 });
 
-test('step-ins are answers and stops, counted in the state they happened in', () => {
+test('step-ins are answers, stops and session interventions, counted in the state they happened in', () => {
   const ev = (run: string, seq: number, type: string, data: object): EventRow => ({ run_id: run, seq, type, data });
   const events = [
     ...(heartbeat as EventRow[]), // answered in you
@@ -250,11 +251,17 @@ test('step-ins are answers and stops, counted in the state they happened in', ()
     ev('d', 1, 'run_started', { recipe: 'build-review' }),
     ev('d', 2, 'state_entered', { state: 'cancelled' }),
     ev('d', 3, 'run_ended', { end: 'cancelled' }), // the recipe's own drop: not a stop
+    ev('b', 1, 'run_started', { recipe: 'build-review' }),
+    ev('b', 2, 'state_entered', { state: 'build' }),
+    ev('b', 3, 'turn_finished', { turn: 1, state: 'build', result: { status: 'completed', interventions: ['message: use tabs', 'aborted the turn'] } }),
   ];
   assert.deepEqual(stepIns(events), [
     { run_id: run, recipe: 'heartbeat', state: 'you', kind: 'answer' },
     { run_id: 's', recipe: 'slow', state: 'work', kind: 'stop' },
+    { run_id: 'b', recipe: 'build-review', state: 'build', kind: 'session' },
+    { run_id: 'b', recipe: 'build-review', state: 'build', kind: 'session' },
   ]);
+
 });
 
 test('recipes are kept per owner, graphs and all', async () => {

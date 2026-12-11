@@ -49,11 +49,40 @@ recipe and its turn files (hand-offs, results, script logs) stay on the box
 under `factory/state/runs/<run>/`. Script turns run in that directory; a
 recipe's own scripts are at `recipe/<script>`.
 
-Milestone 1 has the shell and human providers only. A `build-review` start
-fails with `no provider "jpow"` until milestone 2. Then the jpow provider
-sets each agent turn's handle to its session id and its link in Home,
+## Agent turns
+
+A role with `provider: jpow` takes its turns in JPow sessions owned by the
+person (`conductor/jpow.go`), through `internalappsproxy-client
+remoteagentapi /api/sessions/...`, which acts as the conductor's owner:
+
+- **Start** creates a session and sends the hand-off (`conductor/handoff.go`)
+  as its first message: the task, the step, the role's prompt, the repo and
+  the task's branch, `factory/<task id>` from its base, earlier outputs and
+  the person's note. Its rules: commit with a `Factory-Run: <task id>`
+  trailer, push the task's branch, open draft PRs only, never merge, and end
+  the reply with one JSON line, `{"outcome": "...", "note": "..."}`, plus
+  string fields such as `"pr"`.
+- **Wait** reads the session's events after the hand-off until its
+  `turn_complete`, and takes the outcome from the reply's last line. A
+  missing line, or an outcome the step doesn't allow, is `error`, which the
+  runner escalates. A session that is gone is a lost turn; one that closes
+  mid-turn is a failed one, which the runner retries.
+- **Resume** (a role with `resume: true`) sends the hand-off to the role's
+  session from its last turn. When that session has closed, or is busy
+  because the person is talking to it, the runner starts a fresh one.
+- **Cancel** aborts the session's turn.
+
+The hand-off's first line, `factory-turn: <task>/<turn>/<nonce>`, marks it as
+the factory's. Any other message in the session since the factory's last turn
+there, the person talking to the agent in Home, and an abort of the turn,
+are recorded in the turn's result as interventions.
+
+Each agent turn's handle holds its session id and its link in Home,
 `https://internalapps.column.com/home/jpow/sessions/<session id, escaped>`,
-which the command view shows as the task's agent.
+which the command view shows as the task's agent. A start request names the
+task's repo (`owner/name`) and, optionally, the base branch; without one the
+agent branches from the repo's default branch. Dev mode has no jpow
+provider, so recipes that use it can't start there.
 
 ## Updating itself
 

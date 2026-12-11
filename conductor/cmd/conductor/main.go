@@ -95,6 +95,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if *engine != "" && !*dev && cfg.EngineRef == "main" {
 		c.Engine, c.AppName, c.Exec = *engine, cfg.App, conductor.RunCommand
 	}
+	if !*dev {
+		c.JPow = &conductor.JPow{API: conductor.SessionsAPI(conductor.RunCommand), Person: cfg.Person}
+	}
 
 	switch cmd {
 	case "tick":

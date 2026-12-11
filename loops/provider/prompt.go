@@ -22,9 +22,9 @@ func Schema(outcomes []string) []byte {
 	return b
 }
 
-// parseOutcome reads an agent's final message: its outcome and note, and any
+// ParseOutcome reads an agent's final message: its outcome and note, and any
 // other string fields, such as "pr", which scripts later get as $PR.
-func parseOutcome(b []byte) (outcome, note string, fields map[string]string, err error) {
+func ParseOutcome(b []byte) (outcome, note string, fields map[string]string, err error) {
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil {
 		return "", "", nil, err

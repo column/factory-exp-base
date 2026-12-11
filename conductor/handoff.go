@@ -1,0 +1,96 @@
+package conductor
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"factory/loops/provider"
+)
+
+// Handoff renders a turn's hand-off as the message a JPow session gets. Its
+// first line is the marker that tells the provider the message is the
+// factory's. The session starts with no checkout, so it names the repo and
+// the task's branch, and the rules every factory agent works under. person
+// is whose factory it is.
+func Handoff(in provider.Handoff, marker, person string) string {
+	var b strings.Builder
+	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
+
+	p("%s\n\n", marker)
+	p("You are taking one turn in %s's factory, as the %s on task %s. Work only on this turn, then end it as the last section says.\n\n", person, in.Role, in.Run)
+	p("## Task\n\n%s\n\n", strings.TrimSpace(in.Task))
+	p("## Step: %s\n\nYour role's instructions:\n\n%s\n\n", in.State, strings.TrimSpace(in.Prompt))
+	if in.Access != "write" {
+		p("You are read-only for this step: do not change files, push, or comment on or approve anything on GitHub.\n\n")
+	}
+
+	ws := in.Workspace
+	p("## Repo and branch\n\n")
+	switch {
+	case ws.Repo == "":
+		p("The task names no repo. If it needs one and you can't tell which from the task, end the turn as stuck and say so.\n\n")
+	default:
+		base := ws.Base
+		if base == "" {
+			base = "the repo's default branch"
+		}
+		p("- Repo: %s (https://github.com/%s)\n", ws.Repo, ws.Repo)
+		p("- Branch: %s. If it doesn't exist on GitHub yet, create it from %s. Work only on this branch.\n\n", ws.Branch, base)
+	}
+
+	if o := in.Previous; o != nil {
+		p("## Last output from the %s (step %s, outcome %s)\n\n%s\n%s\n", o.Role, o.State, o.Outcome, strings.TrimSpace(o.Note), fields(o.Fields))
+	}
+	if o := in.Own; o != nil {
+		p("## Your last output (step %s, outcome %s)\n\n%s\n%s\n", o.State, o.Outcome, strings.TrimSpace(o.Note), fields(o.Fields))
+	}
+	if len(in.Scripts) > 0 {
+		p("## Checks run since your last turn\n\n")
+		for _, s := range in.Scripts {
+			p("### %s: `%s`, outcome %s\n\nLast lines of its output:\n\n```\n%s\n```\n\n", s.State, s.Command, s.Outcome, strings.TrimSpace(s.Tail))
+		}
+	}
+	if in.Note != "" {
+		p("## Note from %s\n\n%s\n\n", person, strings.TrimSpace(in.Note))
+	}
+
+	p("## Rules\n\n")
+	if in.Access == "write" {
+		p("- End every commit message with the trailer `Factory-Run: %s`. A commit without it counts as a fix made by hand.\n", in.Run)
+		p("- Push %s. Never push to any other branch.\n", ws.Branch)
+		p("- Open draft pull requests only. Never mark one ready for review, and never merge anything.\n")
+	} else {
+		p("- Never push, merge, or mark anything ready for review.\n")
+	}
+	p("- Don't ask questions in this session: nobody is watching it. If you can't go on without a person, end the turn as stuck and say what you need.\n\n")
+
+	p("## How to end your turn\n\n")
+	p("End your reply with one line holding only a JSON object, and nothing after it:\n\n")
+	p("    {\"outcome\": \"<outcome>\", \"note\": \"<your report>\"}\n\n")
+	p("- outcome is one of: %s. Use \"stuck\" only if you cannot go on without a person.\n", strings.Join(in.Outcomes, ", "))
+	p("- note is your full report for whoever acts next: what you did or found, and why.\n")
+	p("- Add other string fields when your instructions ask for them, such as \"pr\" with the pull request's URL.\n")
+	p("- Without that line, or with another outcome, the turn counts as an error.\n")
+	return b.String()
+}
+
+func fields(f map[string]string) string {
+	if len(f) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, k := range sortedKeys(f) {
+		fmt.Fprintf(&b, "- %s: %s\n", k, f[k])
+	}
+	return b.String() + "\n"
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}

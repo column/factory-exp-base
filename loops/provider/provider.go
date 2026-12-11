@@ -97,6 +97,9 @@ type Result struct {
 	Tail    string            `json:"tail,omitempty"`    // last lines of a script's output
 	Log     string            `json:"log,omitempty"`     // artifact reference to the full log
 	Detail  string            `json:"detail,omitempty"`  // why a turn failed
+	// Interventions are what people did in the turn's session besides the
+	// hand-off, such as messages they sent it, one line each.
+	Interventions []string `json:"interventions,omitempty"`
 }
 
 // ErrNoResume is returned by Resume when a provider has no sessions.
