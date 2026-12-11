@@ -1,0 +1,25 @@
+import { FlagIcon, type FlagIconProps } from "../flag-icon"
+
+export const FlagBJ = (props: FlagIconProps) => (
+  <FlagIcon {...props}>
+    <g clipPath="url(#cfBJ_clip0_0_1)">
+      <path
+        d="M7.82611 10.9565L8.8696 23.5866C9.8677 23.8556 10.9169 24 12 24C18.6274 24 24 18.6274 24 12L7.82611 10.9565Z"
+        fill="#D80027"
+      />
+      <path
+        d="M7.82611 12L8.86955 0.413391C9.8677 0.144375 10.9169 0 12 0C18.6274 0 24 5.37262 24 12H7.82611Z"
+        fill="#FFDA44"
+      />
+      <path
+        d="M0 12C0 17.5443 3.76036 22.2096 8.86955 23.5866V0.413391C3.76036 1.79039 0 6.45567 0 12Z"
+        fill="#6DA544"
+      />
+    </g>
+    <defs>
+      <clipPath id="cfBJ_clip0_0_1">
+        <rect width="24" height="24" fill="white" />
+      </clipPath>
+    </defs>
+  </FlagIcon>
+)
