@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, FolderKanban, Link2, Network } from 'lucide-react';
+import { ArrowLeft, Link2, Network } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -11,16 +11,15 @@ import { cn } from '@/lib/utils';
 
 const PAGES = [
   { href: '/', label: 'Chief of staff', icon: Network, match: (p: string) => p === '/' },
-  { href: '/command', label: 'Command', icon: FolderKanban, match: (p: string) => p.startsWith('/command') },
 ];
 
 const ITEM =
   'grid size-8 place-items-center rounded-md text-sidebar-foreground/60 transition-colors outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-1 focus-visible:ring-primary';
 
-// Nav is the app's slim vertical sidebar: the Chief of staff page, and
-// Command, the projects and their leads. Installed, the app opens without
-// the browser's URL bar and back button, so the sidebar carries Back (only
-// in standalone mode) and Copy link (the current view, to share).
+// Nav is the app's slim vertical sidebar of the app's pages. Installed, the
+// app opens without the browser's URL bar and back button, so the sidebar
+// carries Back (only in standalone mode) and Copy link (the current view,
+// to share).
 export function Nav() {
   const pathname = usePathname();
   const router = useRouter();

@@ -90,7 +90,7 @@ export function ProjectPanel({
           {
             value: 'tasks',
             label: 'Tasks',
-            body: <TaskList runs={runs} older={older} more={`/command?project=${encodeURIComponent(project.name)}&all=1`} now={now} />,
+            body: <TaskList runs={runs} older={older} now={now} />,
           },
           {
             value: 'notebook',

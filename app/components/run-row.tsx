@@ -6,8 +6,7 @@ import { PANELS } from '@/components/param-link';
 import { cn } from '@/lib/utils';
 
 // RunRow is one task on the page: click it, or focus it and press Enter, to
-// open its history beside the page. j and k move between rows (see Keys);
-// data-point is its agent's session, which o opens.
+// open its history beside the page.
 export function RunRow({
   run,
   point,

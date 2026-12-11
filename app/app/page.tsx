@@ -8,10 +8,12 @@ import { BriefCard } from '@/components/brief-card';
 import { FactoryTree } from '@/components/factory-tree';
 import { HealthDot } from '@/components/health-dot';
 import { Keys } from '@/components/keys';
+import { NewAgent } from '@/components/new-agent';
+import { NewProject } from '@/components/new-project';
 import { Panels } from '@/components/panels';
 import { ParamLink } from '@/components/param-link';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, CHIEF, deriveRuns, homeSession } from '@/lib/api';
+import { agentName, CHIEF, deriveRuns, homeSession, LEAD } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { resolveLink, type Found } from '@/lib/names';
@@ -55,12 +57,12 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
       dbRepo.projects(owner),
       dbRepo.briefs(owner),
     ]);
-    data = { runs: deriveRuns(events), recipes, agents, asks, pending, recent, beats, projects, briefs };
+    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, briefs };
   } catch (err) {
     logger.warn({ err }, 'failed to load the chief of staff page');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
-  const { runs, recipes, agents, asks, pending, recent, beats, projects, briefs } = data;
+  const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, briefs } = data;
   const link = resolveLink(
     { task: open.task, project: open.project, agent: open.agent },
     runs,
@@ -144,7 +146,17 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
         </div>
       </section>
       <section className={`flex shrink-0 flex-col ${TREE_WIDTH}`}>
-        <FactoryTree tree={factory} person={session.displayName ?? owner.split('@')[0]} at={now.toISOString()} />
+        <FactoryTree
+          tree={factory}
+          person={session.displayName ?? owner.split('@')[0]}
+          at={now.toISOString()}
+          actions={
+            <>
+              <NewProject canLead={roles.includes(LEAD)} />
+              <NewAgent roles={roles} projects={projects} />
+            </>
+          }
+        />
       </section>
       <Panels owner={owner} open={open} runs={runs} agents={agents} projects={projects} recipes={recipes} pending={pending} now={now} overChat />
     </div>

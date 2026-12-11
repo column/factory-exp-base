@@ -58,7 +58,7 @@ import {
   putNote,
 } from '../lib/api';
 import { status as briefStatus, parseBrief } from '../lib/brief';
-import { RECENT, activity, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
+import { RECENT, activity, fromCommand, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import { agentLink, nameFromTask, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
@@ -1152,4 +1152,38 @@ test('a link into the tree resolves to the panel a click would open, or the matc
   assert.deepEqual(sams.matches.map((m) => m.open.agent), ['3', '4']);
   assert.deepEqual(go({ agent: '9' }), { missing: 'No agent named 9' });
   assert.equal(go({}), undefined);
+});
+
+test('the tree marks every task waiting on the person, filed or not, and keeps the dot while the lead only has it asked', async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead'] });
+  await postProject(repo, 'ann', { name: 'Pay', brief: '' });
+  const t0 = Date.parse('2026-12-11T10:00:00Z');
+  const at = (m: number) => new Date(t0 + m * 60_000).toISOString();
+  const add = (run: string, seq: number, type: string, data: Record<string, unknown>) =>
+    repo.addEvent('ann', { run_id: run, seq, type, data: { seq, type, time: at(seq), ...data } });
+  const wait = async (run: string, effort: string) => {
+    await add(run, 1, 'run_started', { recipe: 'heartbeat', task: run, effort });
+    await add(run, 2, 'state_entered', { state: 'you' });
+    await add(run, 3, 'waiting', { state: 'you', reason: 'ok?' });
+  };
+  await wait('r-pay', 'Pay');
+  await wait('r-loose', '');
+  const now = new Date(t0 + 30 * 60_000);
+  const dots = async () =>
+    Object.fromEntries(((await getTree(repo, 'ann', now)).body as Tree).projects.map((p) => [p.effort, [p.dot, p.tasks.map((t) => t.dot)]]));
+
+  assert.deepEqual(await dots(), { Pay: ['you', ['you']], '': ['you', ['you']] }, 'unfiled tasks show, under no project');
+  await repo.addAsk('ann', 'r-pay', 3, 1);
+  assert.deepEqual((await dots()).Pay, ['lead', ['lead']], 'with the lead, it does not need the person yet');
+  await repo.leaveAsk('ann', 'r-pay', 3, 'It changes the scope.');
+  assert.deepEqual((await dots()).Pay, ['you', ['you']], 'left for the person, it needs them again');
+});
+
+test('links to the old Command page keep only the side panels the Chief of staff page opens', () => {
+  assert.equal(fromCommand({}), '/');
+  assert.equal(fromCommand({ project: 'Pay', all: '1' }), '/');
+  assert.equal(fromCommand({ project: 'Pay', proj: '3' }), '/?proj=3');
+  assert.equal(fromCommand({ run: 'r1', turn: 'r1', agent: '4', tab: 'notebook', notebook: 'factory', x: 'y' }), '/?run=r1&turn=r1&agent=4&notebook=factory&tab=notebook');
+  assert.equal(fromCommand({ agent: ['4', '5'], run: '' }), '/?agent=4');
 });

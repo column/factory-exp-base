@@ -1,56 +1,9 @@
-import Link from 'next/link';
-import { ChevronRight, GitPullRequest } from 'lucide-react';
+import { GitPullRequest } from 'lucide-react';
 
 import { RunRow } from '@/components/run-row';
 import { RunStatus } from '@/components/run-status';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { prUrl, type Run } from '@/lib/api';
-import { active, elapsed } from '@/lib/view';
-
-// Tasks is a project's tasks, folded away below its lead: the way into a
-// task's details, which open beside the page. more links to the tasks that
-// ended a while ago.
-export function Tasks({
-  runs,
-  older,
-  more,
-  open,
-  now,
-}: {
-  runs: Run[];
-  older: number;
-  more?: string;
-  open?: boolean;
-  now: Date;
-}) {
-  const working = runs.filter(active).length;
-  const failed = runs.filter((r) => r.status === 'failed' || r.status === 'exhausted').length;
-  return (
-    <Collapsible defaultOpen={open} className="shrink-0 rounded-lg border">
-      <CollapsibleTrigger className="group flex w-full items-center gap-2 px-3 py-2 text-paragraph-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-        <ChevronRight className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
-        <span className="font-medium">Tasks</span>
-        <span className="text-muted-foreground">
-          {runs.length ? `${working} active, ${runs.length} in all` : 'none yet'}
-        </span>
-        {failed ? <span className="text-destructive">{failed} failed</span> : null}
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="max-h-[40svh] overflow-y-auto border-t p-1">
-          {runs.map((r) => (
-            <TaskRow key={r.run_id} run={r} now={now} />
-          ))}
-          {older && more ? (
-            <Link href={more} scroll={false} className="block px-2 py-1.5 text-paragraph-sm text-primary hover:underline">
-              Show {older} older {older === 1 ? 'task' : 'tasks'}
-            </Link>
-          ) : null}
-          {!runs.length && !older ? <p className="px-2 py-1.5 text-paragraph-sm text-muted-foreground">No tasks yet.</p> : null}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
+import { elapsed } from '@/lib/view';
 
 // TaskRow is one task: what it is, where it stands, and its PR. A click
 // opens its details beside the page.
