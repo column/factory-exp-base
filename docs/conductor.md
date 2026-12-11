@@ -4,15 +4,43 @@ The conductor is one private JPow schedule that its owner creates. Each run of
 the schedule is one tick: its prompt runs
 [`scripts/conductor-tick.sh`](../scripts/conductor-tick.sh), which brings the
 person's repo and this engine repo up to date in the session's workspace,
-builds `conductor`, and runs `conductor tick` against the person's repo.
+builds `conductor`, starts a watcher if none is alive, and runs
+`conductor tick` against the person's repo.
 
 A tick:
 
 1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), each with its graph (states, their kind and max, transitions, and the escalate state), so the app can offer and draw them;
 2. applies the requests people made in the app (start, answer, stop), and marks each one applied, with an error if it can never apply;
-3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next tick;
+3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
 4. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the command view can say the conductor is alive and when the next tick is due;
 5. exits.
+
+## The watcher
+
+JPow runs the schedule every 10 minutes, so an answer or a stop made in the
+app would wait up to that long. `conductor watch` does a tick's work every
+few seconds (`-every`, default 3s, driving each run for 1s), so they take
+effect in seconds. It posts the recipes only when they change, and a
+heartbeat every 30 seconds, which the command view shows as "watching".
+
+The tick script supervises it. If `factory/state/watch.pid` names no live
+`conductor watch`, it starts one in the background with `nohup` (and
+`setsid`, where the box has it), logging to `factory/state/watch.log`, then
+does its normal tick and exits. A watcher holds `watch.pid` locked for its
+life, so a box runs one. When the tick script builds a different conductor,
+the watcher finishes its pass and restarts into the new binary.
+
+A tick and the watcher take turns: each pass holds `factory/state/tick.lock`,
+and a tick waits up to a minute for the watcher's pass to end. Without that,
+a pass that reads a run between another pass's `turn_started` and
+`turn_handle` would call the turn lost and start it again. The tick script
+checks out the person's repo under the same lock (where the box has
+`flock`), so a pass never reads a recipe mid-checkout. Between boxes, the
+app's unique `(owner, run, seq)` stops a second writer.
+
+If JPow kills background processes when a turn ends, there is no watcher
+between ticks, and the factory falls back to tick speed: answers and stops
+take effect at the next tick. Nothing else changes.
 
 Every run's events live in the app, which keeps each person's `(run, seq)`
 unique, and a tick holds a lock in the state directory while it runs, so a
@@ -57,6 +85,8 @@ few runs, add this to the end of the prompt:
 After the tick, also run and report each of these:
 
   hostname; cat /proc/sys/kernel/random/boot_id; uptime
+  cat factory/state/watch.pid; ps -o pid,lstart,args -p "$(cat factory/state/watch.pid)"
+  tail -5 factory/state/watch.log
   ls -la factory/state/runs
   go version
   gh auth status
@@ -68,6 +98,7 @@ It passes when:
 - **The box stays warm across ticks.** `boot_id` and `hostname` stay the same from one run to the next, and `uptime` keeps growing. A new `boot_id` means JPow stopped the box between ticks; then check that `factory/` (the workspace) came back with the state directory in it.
 - **The box clones and builds.** The tick script got past `go build`. `go version` must be 1.26 or later, or able to download it (`GOTOOLCHAIN=auto`).
 - **A row lands in the app as the owner.** Start a `heartbeat` run from the command view. Once the conductor applies it, the run shows under Needs you, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; the run then shows succeeded. The header shows the tick that applied it. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
+- **The watcher survives between ticks.** The tick reports `watcher: running as pid N` with the same pid and start time as the last tick (unless the conductor binary changed, which restarts it under the same pid), `watch.log` shows passes from between the ticks, and the command view says "watching". If each tick has to start a new watcher, JPow ended it with the turn: the factory still works, at tick speed. Also check that the watcher's calls to the app keep working after the turn that started it ends, since it keeps that turn's environment.
 - **`gh pr checks` runs on the box.** It prints the PR's checks and exits 0, 1 or 8, not an authentication error. Scheduled sessions use `jpow-column[bot]` for git and `gh`, which needs read access to the repos whose checks it watches.
 
 ## Running a tick locally
@@ -85,3 +116,5 @@ go build -o /tmp/conductor ./conductor/cmd/conductor
 ```
 
 `conductor request stop <run>` stops a run the same way the app's Stop does.
+`/tmp/conductor watch -dev` applies requests as they come instead, until you
+stop it.

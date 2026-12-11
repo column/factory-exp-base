@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,17 +275,19 @@ func TestAnswerRetriedAfterTheRunMovedOn(t *testing.T) {
 	}
 }
 
-func TestOneTickAtATime(t *testing.T) {
+func TestOnePassAtATime(t *testing.T) {
 	c, dev, _ := newConductor(t, "../template")
-	unlock, err := c.lock()
+	unlock, err := c.lock(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
-	if err := c.Tick(context.Background()); err == nil || !strings.Contains(err.Error(), "another tick") {
+	defer func(w time.Duration) { tickWait = w }(tickWait)
+	tickWait = 200 * time.Millisecond
+	if err := c.Tick(context.Background()); err == nil || !strings.Contains(err.Error(), "another pass") {
 		t.Fatalf("err = %v", err)
 	}
-	// The tick that holds the lock reports, so this one records nothing.
+	// The pass that holds the lock reports, so a tick that waited records nothing.
 	if st, _ := dev.load(); st.Heartbeats != nil {
 		t.Fatalf("heartbeats = %s", st.Heartbeats)
 	}
@@ -300,6 +303,76 @@ func TestFailedTickIsRecorded(t *testing.T) {
 	json.Unmarshal(st.Heartbeats["tick"], &hb)
 	if !strings.Contains(hb.Error, "no recipes") {
 		t.Fatalf("heartbeat = %+v", hb)
+	}
+}
+
+// waitFor polls until ok or fails the test after a few seconds.
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func TestWatch(t *testing.T) {
+	c, dev, _ := newConductor(t, "../template")
+	var mu sync.Mutex
+	puts := 0
+	do := c.App.Do
+	c.App.Do = func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+		if method == "PUT" && path == "/api/recipes" {
+			mu.Lock()
+			puts++
+			mu.Unlock()
+		}
+		return do(ctx, method, path, body)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- c.Watch(ctx, 20*time.Millisecond, nil) }()
+
+	// Reads go through their own client, so they don't race the watcher.
+	reader := &Conductor{App: App{Do: dev.Do}}
+	status := func(run string) string {
+		runs, _ := reader.App.Runs(context.Background())
+		for _, r := range runs {
+			if r.ID == run {
+				return r.Status
+			}
+		}
+		return ""
+	}
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x"})
+	waitFor(t, "the start", func() bool { return status(start.RunID) == "waiting" })
+	if err := (&Conductor{State: c.State}).Watch(ctx, time.Second, nil); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("second watcher: %v", err)
+	}
+	pid, _ := os.ReadFile(filepath.Join(c.State, "watch.pid"))
+	if strings.TrimSpace(string(pid)) != fmt.Sprint(os.Getpid()) {
+		t.Fatalf("watch.pid = %q", pid)
+	}
+	runs, _ := reader.App.Runs(context.Background())
+	dev.AddRequest("answer", start.RunID, map[string]any{"outcome": "done", "wait_seq": runs[0].WaitSeq})
+	waitFor(t, "the answer", func() bool { return status(start.RunID) == "succeeded" })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if puts != 1 {
+		t.Fatalf("posted the unchanged recipes %d times", puts)
+	}
+	if st, _ := dev.load(); st.Heartbeats["watch"] == nil {
+		t.Fatal("no watch heartbeat")
+	}
+	if pid, _ := os.ReadFile(filepath.Join(c.State, "watch.pid")); len(pid) != 0 {
+		t.Fatalf("watch.pid after exit = %q", pid)
+	}
+
+	// A rebuilt binary ends the watcher after its pass.
+	if err := c.Watch(context.Background(), time.Hour, func() bool { return true }); !errors.Is(err, ErrRestart) {
+		t.Fatalf("restart: %v", err)
 	}
 }
 

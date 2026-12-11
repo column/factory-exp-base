@@ -21,6 +21,7 @@ import (
 
 const usage = `usage:
   conductor tick [-dev] [-repo DIR] [-state DIR] [-drive DURATION]
+  conductor watch [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-every DURATION]
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor request [-state DIR] start <recipe> <task>
   conductor request [-state DIR] answer <run> <outcome> [note]
@@ -29,7 +30,10 @@ const usage = `usage:
 -repo is a checkout of the person's repo (factory.yaml and recipes/). Without
 -dev the conductor reaches the app through internalappsproxy-client, which
 exists only in a JPow session. With -dev the app is a file, <state>/app.json,
--repo defaults to template/, and request stands in for the board and inbox.`
+-repo defaults to template/, and request stands in for the board and inbox.
+
+watch does a tick's work every few seconds until it is stopped, so answers
+and stops apply within seconds. scripts/conductor-tick.sh keeps one running.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -49,9 +53,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	dev := fs.Bool("dev", false, "keep the app in a file under -state")
 	repo := fs.String("repo", "", "the person's repo checkout (default: template/ with -dev, else .)")
 	state := fs.String("state", "", "local state directory (default: ~/.factory, or ~/.factory-dev with -dev)")
-	drive := fs.Duration("drive", 5*time.Second, "how long a tick drives each run")
+	drive := fs.Duration("drive", 0, "how long a pass drives each run (default 5s, or 1s for watch)")
+	every := fs.Duration("every", 3*time.Second, "how often watch does a pass")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *drive == 0 {
+		*drive = 5 * time.Second
+		if cmd == "watch" {
+			*drive = time.Second
+		}
 	}
 	if cmd == "request" {
 		*dev = true
@@ -84,7 +95,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New(usage)
 		}
 		return c.Tick(ctx)
-
+	case "watch":
+		if fs.NArg() != 0 {
+			return errors.New(usage)
+		}
+		return watch(ctx, c, *every)
 	case "runs":
 		runs, err := app.Runs(ctx)
 		for _, r := range runs {
@@ -95,6 +110,30 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return request(ctx, devApp, app, fs.Args(), out)
 	}
 	return errors.New(usage)
+}
+
+// watch runs the watcher, and runs it again from the new binary when the
+// tick script rebuilds the conductor. The path is read once, before the
+// binary can be replaced under it.
+func watch(ctx context.Context, c *conductor.Conductor, every time.Duration) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	was, err := os.Stat(exe)
+	if err != nil {
+		return err
+	}
+	changed := func() bool {
+		now, err := os.Stat(exe)
+		return err == nil && !now.ModTime().Equal(was.ModTime())
+	}
+	err = c.Watch(ctx, every, changed)
+	if errors.Is(err, conductor.ErrRestart) {
+		fmt.Fprintln(c.Out, "the conductor binary changed; restarting")
+		return syscall.Exec(exe, os.Args, os.Environ())
+	}
+	return err
 }
 
 func defaults(dev bool, repo, state *string) error {
