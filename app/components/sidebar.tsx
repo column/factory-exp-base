@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 
 const navItems = [
   { href: '/', label: 'Command' },
+  { href: '/workflows', label: 'Workflows' },
 ];
 
 export function Sidebar() {
