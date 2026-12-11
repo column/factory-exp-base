@@ -732,7 +732,7 @@ test('a start may name its own repo and base, in the column org only', async () 
   // Without them, the project's repo and its default branch.
   const plain = await data({});
   assert.deepEqual([plain.repo, plain.base], ['column/factory-exp-cyu', undefined]);
-  assert.deepEqual([(await data({ base: 'dev' })).repo, (await data({ base: 'dev' })).base], ['column/factory-exp-cyu', 'dev']);
+  assert.deepEqual([(await data({ base: 'dev' })).repo, (await data({ base: 'feature/x.y_1' })).base], ['column/factory-exp-cyu', 'feature/x.y_1']);
   // Without a project, only the repo named.
   const bare = await data({ project: undefined, repo: 'Column/column' });
   assert.deepEqual([bare.repo, bare.effort], ['Column/column', '']);
@@ -745,7 +745,11 @@ test('a start may name its own repo and base, in the column org only', async () 
   await refused({ repo: 'someone/column' }, /only work in a repo in the column org/);
   await refused({ repo: 'column' }, /owner\/name/);
   await refused({ repo: 'column/a/b' }, /owner\/name/);
-  for (const base of ['-x', 'main..evil', 'a b', '../main', '.hidden..x']) await refused({ base }, /a base is a branch name/);
+  for (const base of ['-x', 'main..evil', 'a b', '../main', 'main/', 'main.', 'a//b', 'a/.b', 'x.lock', 'x.lock/y']) await refused({ base }, /a base is a branch name/);
+  // A project outside the org can't start tasks in its own repo either.
+  await repo.addProject('ann', 'elsewhere', '', 'someone/thing');
+  await refused({ project: 'elsewhere' }, /only work in a repo in the column org/);
+  assert.equal((await postRequest(repo, 'ann', { ...start, project: 'elsewhere', repo: 'column/column' })).status, 202);
 });
 
 test('the notebook: named documents under a scope, written by name or id, each version kept', async () => {

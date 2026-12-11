@@ -390,9 +390,10 @@ const projectName = /^[\w][\w .&+-]{0,63}$/;
 
 export const repoPattern = /^[\w.-]+\/[\w.-]+$/;
 
-// branchPattern is a base branch a start may name: no leading '-' and no
-// '..'. conductor/tick.go checks the same.
-export const branchPattern = /^(?!.*\.\.)\w[\w./-]{0,199}$/;
+// branchPattern is a base branch a start may name: no leading '-', no '..'
+// or '//', no part that starts with '.' or ends with '.lock', and no '/' or
+// '.' at the end. conductor/tick.go checks the same.
+export const branchPattern = /^(?!.*(\.\.|\/\/|\/\.|\.lock(\/|$)))\w[\w./-]{0,199}(?<![./])$/;
 
 // A start may name its own repo, in the column org only.
 export const repoOrg = 'column';
@@ -879,8 +880,8 @@ const startBody = z.object({
   by: z.literal(LEAD).optional(),
 });
 
-// startRepo checks a start's own repo and base branch. Empty means the
-// project's repo, and the repo's default branch.
+// startRepo checks a start's repo, its own or else its project's, and its
+// base branch. An empty base means the repo's default branch.
 export function startRepo(repo = '', base = ''): { repo: string; base: string } | string {
   repo = repo.replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
   if (repo && !repoPattern.test(repo)) return 'a repo is owner/name, such as column/column';
@@ -903,14 +904,14 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
     if (!recipes.some((r) => r.name === recipe)) return bad(`no recipe ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}`);
     const p = project ? projects.find((x) => x.name === project) : undefined;
     if (project && !p) return bad(`no project ${project}`);
-    const where = startRepo(s.data.repo, s.data.base);
+    const where = startRepo(s.data.repo || (p?.repo ?? ''), s.data.base);
     if (typeof where === 'string') return bad(where);
     const run_id = newRunId(now);
     await repo.addRequest(owner, 'start', run_id, {
       recipe,
       task,
       effort: p?.name ?? '',
-      repo: where.repo || (p?.repo ?? ''),
+      repo: where.repo,
       ...(where.base ? { base: where.base } : {}),
       ...(by ? { by } : {}),
     });

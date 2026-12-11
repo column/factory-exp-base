@@ -89,6 +89,9 @@ func TestStartRepoRefused(t *testing.T) {
 		{"repo", "column", "want owner/name"},
 		{"base", "-x", "bad base branch"},
 		{"base", "main..evil", "bad base branch"},
+		{"base", "main/", "bad base branch"},
+		{"base", "a/.b", "bad base branch"},
+		{"base", "x.lock", "bad base branch"},
 	} {
 		d := map[string]string{"recipe": "slow", "task": "x", "repo": "column/column", tc.key: tc.value}
 		r, _ := dev.AddRequest("start", "", d)

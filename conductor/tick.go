@@ -286,8 +286,28 @@ var (
 // too; the conductor checks again, since a request is data.
 const repoOrg = "column"
 
-// checkWorkspace refuses a start's repo outside repoOrg, or a base branch
-// git could read as an option or a range. app/lib/api.ts checks the same.
+// goodBranch is a branch name git takes, without a leading '-' that it
+// could read as an option. app/lib/api.ts checks the same.
+func goodBranch(b string) bool {
+	if !branchName.MatchString(b) || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".") {
+		return false
+	}
+	for _, bad := range []string{"..", "//", "/."} {
+		if strings.Contains(b, bad) {
+			return false
+		}
+	}
+	for _, part := range strings.Split(b, "/") {
+		if strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// checkWorkspace refuses a start's repo outside repoOrg, its own or its
+// project's, or a base branch git could read as an option or a range, or
+// would refuse. app/lib/api.ts checks the same.
 func checkWorkspace(repo, base string) error {
 	if repo != "" && !repoName.MatchString(repo) {
 		return fmt.Errorf("bad repo %q: want owner/name", repo)
@@ -295,7 +315,7 @@ func checkWorkspace(repo, base string) error {
 	if owner, _, _ := strings.Cut(repo, "/"); repo != "" && !strings.EqualFold(owner, repoOrg) {
 		return fmt.Errorf("repo %s is outside the %s org: a task can only work in a %s repo", repo, repoOrg, repoOrg)
 	}
-	if base != "" && (!branchName.MatchString(base) || strings.Contains(base, "..")) {
+	if base != "" && !goodBranch(base) {
 		return fmt.Errorf("bad base branch %q", base)
 	}
 	return nil
