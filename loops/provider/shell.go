@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -22,7 +23,12 @@ func (s Shell) Start(_ context.Context, in Handoff) (Handle, error) {
 	if err != nil {
 		return Handle{}, err
 	}
-	env := []string{"LOOP_RUN=" + in.Run, "LOOP_BRANCH=" + in.Workspace.Branch, "LOOP_BASE=" + in.Workspace.Base}
+	ws := in.Workspace
+	env := []string{"LOOP_RUN=" + in.Run, "LOOP_REPO=" + ws.Repo, "LOOP_BRANCH=" + ws.Branch,
+		"LOOP_BASE=" + ws.Base, "LOOP_HEAD=" + ws.Head}
+	if in.Previous != nil {
+		env = append(env, fieldEnv(in.Previous.Fields)...)
+	}
 	pid, err := spawn(dir, wt, env, os.DevNull, "output.log", true, "/bin/sh", "-c", in.Command)
 	if err != nil {
 		return Handle{}, err
@@ -49,9 +55,10 @@ func (s Shell) Wait(ctx context.Context, h Handle) (Result, error) {
 	logPath := filepath.Join(p.Dir, "output.log")
 	out, _ := os.ReadFile(logPath)
 	res := Result{Status: Completed, Outcome: scriptOutcome(code, out), Tail: tail(out, 40), Log: s.ref(logPath)}
-	res.Head, err = git(p.Workdir, "rev-parse", "HEAD")
-	if err != nil {
-		res.Detail = err.Error()
+	if s.Workdir == "" {
+		if res.Head, err = git(p.Workdir, "rev-parse", "HEAD"); err != nil {
+			res.Detail = err.Error()
+		}
 	}
 	return res, nil
 }
@@ -62,6 +69,35 @@ func (Shell) Cancel(ctx context.Context, h Handle) error {
 		return err
 	}
 	return cancelProc(ctx, p)
+}
+
+var fieldName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// unsafeEnv matches variables that change how a shell, git, a linker or a
+// language runtime behaves, which an agent's output must not set for the
+// next script.
+//
+// ponytail: a denylist, so a variable some other tool honours still gets
+// through. Have recipes name the fields their scripts take once agents that
+// can't be trusted with a shell emit fields.
+var unsafeEnv = regexp.MustCompile(`^(LOOP_|GIT_|GH_|GITHUB_|SSH_|LD_|DYLD_|BASH|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|CDPATH$|HOME$|PATH$|TMPDIR$|PAGER$|EDITOR$|VISUAL$|NODE_|NPM_|PYTHON|PERL|RUBY|JAVA|_JAVA|GO[A-Z0-9]*$|CARGO|RUST|CURL_|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$)`)
+
+// fieldEnv turns an agent's extra outcome fields into environment variables,
+// uppercased: "pr" becomes PR. A field never replaces a variable the runner
+// already has, and never sets one in unsafeEnv.
+func fieldEnv(fields map[string]string) []string {
+	var env []string
+	for k, v := range fields {
+		name := strings.ToUpper(k)
+		if !fieldName.MatchString(k) || unsafeEnv.MatchString(name) {
+			continue
+		}
+		if _, set := os.LookupEnv(name); set {
+			continue
+		}
+		env = append(env, name+"="+v)
+	}
+	return env
 }
 
 func scriptOutcome(code int, out []byte) string {

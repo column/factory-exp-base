@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -220,5 +221,48 @@ func TestCommitAll(t *testing.T) {
 	msg, _ := git(wt, "log", "-1", "--format=%s")
 	if !strings.HasPrefix(msg, "loop: turn 1") {
 		t.Fatalf("message %q", msg)
+	}
+}
+
+func TestShellEnv(t *testing.T) {
+	l, ws := newRepo(t)
+	ws.Head = ws.Base
+	pr := "https://github.com/column/x/pull/7"
+	h, err := Shell{l}.Start(context.Background(), Handoff{Run: "t1", Turn: 1, Workspace: ws,
+		Command: `echo "$LOOP_RUN|$LOOP_REPO|$LOOP_BRANCH|$LOOP_HEAD|$PR|$LOOP_NOTE"; test "$PATH" != /evil`,
+		Previous: &Output{Fields: map[string]string{"pr": pr, "path": "/evil", "loop_note": "x", "Bad-Key": "y"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Shell{l}.Wait(context.Background(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{"t1", ws.Repo, "loop/t1", ws.Base, pr, ""}, "|")
+	if res.Outcome != "ok" || res.Tail != want {
+		t.Fatalf("%+v\nwant tail %s", res, want)
+	}
+}
+
+func TestFieldEnvRefusesRiskyNames(t *testing.T) {
+	env := fieldEnv(map[string]string{
+		"pr": "7", "review_url": "u",
+		"git_config_count": "1", "git_config_key_0": "core.fsmonitor", "ld_preload": "x",
+		"bash_env": "x", "env": "x", "node_options": "x", "perl5opt": "x", "pythonpath": "x",
+		"gotoolchain": "x", "https_proxy": "x", "loop_run": "x", "Bad-Key": "x",
+	})
+	slices.Sort(env)
+	if want := []string{"PR=7", "REVIEW_URL=u"}; !slices.Equal(env, want) {
+		t.Fatalf("env = %v, want %v", env, want)
+	}
+}
+
+func TestShellWorkdir(t *testing.T) {
+	dir := t.TempDir()
+	l := Local{Home: dir, RunDir: dir, Workdir: dir}
+	_, res := runShell(t, Shell{l}, Workspace{Branch: "factory/r1"}, 1, "pwd -P")
+	want, _ := filepath.EvalSymlinks(dir)
+	if res.Outcome != "ok" || res.Tail != want || res.Head != "" || res.Detail != "" {
+		t.Fatalf("%+v, want tail %s", res, want)
 	}
 }

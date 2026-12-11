@@ -90,11 +90,11 @@ func (Claude) Cancel(ctx context.Context, h Handle) error {
 // claudeResult reads `claude -p --output-format json` output.
 func claudeResult(code int, stdout, stderr []byte) Result {
 	var out struct {
-		IsError    bool        `json:"is_error"`
-		Subtype    string      `json:"subtype"`
-		Result     string      `json:"result"`
-		SessionID  string      `json:"session_id"`
-		Structured *outcomeMsg `json:"structured_output"`
+		IsError    bool            `json:"is_error"`
+		Subtype    string          `json:"subtype"`
+		Result     string          `json:"result"`
+		SessionID  string          `json:"session_id"`
+		Structured json.RawMessage `json:"structured_output"`
 	}
 	jerr := json.Unmarshal(stdout, &out)
 	if code != 0 || jerr != nil || out.IsError {
@@ -108,11 +108,10 @@ func claudeResult(code int, stdout, stderr []byte) Result {
 		return Result{Status: Failed, Detail: detail}
 	}
 	res := Result{Status: Completed, Session: out.SessionID}
-	if out.Structured == nil {
+	var err error
+	if res.Outcome, res.Note, res.Fields, err = parseOutcome(out.Structured); err != nil {
 		res.Note, res.Detail = out.Result, "no structured outcome"
-		return res
 	}
-	res.Outcome, res.Note = out.Structured.Outcome, out.Structured.Note
 	return res
 }
 

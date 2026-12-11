@@ -622,3 +622,20 @@ func TestTurnWithoutAHandleIsCancelled(t *testing.T) {
 		t.Fatalf("starts = %d, cancels = %d", len(f.starts), f.cancels)
 	}
 }
+
+func TestScriptsGetTheLastActorOutput(t *testing.T) {
+	plan := happy()
+	plan["build"] = []provider.Result{{Status: provider.Completed, Outcome: "done", Note: "opened", Fields: map[string]string{"pr": "https://github.com/o/r/pull/1"}}}
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	if got := begin(t, r); got != "succeeded" {
+		t.Fatalf("result = %s", got)
+	}
+	test := f.startsIn("test")[0]
+	if p := test.Previous; p == nil || p.Role != "builder" || p.Fields["pr"] != "https://github.com/o/r/pull/1" {
+		t.Fatalf("previous = %+v", test.Previous)
+	}
+	if p := f.startsIn("push")[0].Previous; p == nil || p.Role != "reviewer" {
+		t.Fatalf("push previous = %+v", p)
+	}
+}

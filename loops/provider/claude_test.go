@@ -33,6 +33,11 @@ func TestClaudeResult(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 
+	withPR := `{"subtype":"success","is_error":false,"session_id":"s","structured_output":{"outcome":"done","note":"opened","pr":"https://github.com/o/r/pull/1","n":3}}`
+	if res := claudeResult(0, []byte(withPR), nil); res.Outcome != "done" || len(res.Fields) != 1 || res.Fields["pr"] != "https://github.com/o/r/pull/1" {
+		t.Fatalf("fields: %+v", res)
+	}
+
 	noSchema := `{"subtype":"success","is_error":false,"result":"I could not decide","session_id":"s"}`
 	if res := claudeResult(0, []byte(noSchema), nil); res.Status != Completed || res.Outcome != "" {
 		t.Fatalf("no schema: %+v", res)

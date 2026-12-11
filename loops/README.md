@@ -49,7 +49,7 @@ from the design (a Claude builder and a read-only Codex reviewer, gated by
 
 | Provider | One turn | Read access | Write access |
 | --- | --- | --- | --- |
-| `shell` | `sh -c '<run:>'` in the worktree; exit 0 ok, 1 fail, 2+ error, or a last line `outcome: <word>` on exit 0 | n/a | n/a |
+| `shell` | `sh -c '<run:>'` in the worktree; exit 0 ok, 1 fail, 2+ error, or a last line `outcome: <word>` on exit 0. It gets `LOOP_RUN`, `LOOP_REPO`, `LOOP_BRANCH`, `LOOP_BASE` and `LOOP_HEAD`, and the last agent's extra outcome fields uppercased (`"pr"` becomes `$PR`; a field never replaces a variable already set) | n/a | n/a |
 | `claude` | `claude -p --json-schema` with the user's settings left out (`--setting-sources project,local`) | `--permission-mode plan` | `--permission-mode acceptEdits` |
 | `codex` | `codex exec --output-schema` | `-s read-only`; on resume `-c sandbox_mode="read-only"` | `-s workspace-write` |
 | `human` | built in: the run waits until `loop answer` | | |

@@ -376,14 +376,8 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 		Run: d.ID, Turn: turn, State: d.s.cur, Task: d.s.task,
 		Workspace: d.s.ws, Timeout: timeout,
 	}
-	if st.Run != "" {
-		in.Command = st.Run
-		return in
-	}
-	role := d.Recipe.Roles[st.Actor]
-	in.Role, in.Prompt, in.Access = st.Actor, role.PromptText, role.Access
-	in.Outcomes = append(st.Outcomes(), recipe.Stuck)
-
+	// A script's st.Actor is empty, so it gets the last actor's output as
+	// Previous and no Own.
 	h := d.s.history
 	since := 0
 	for i := len(h) - 1; i >= 0; i-- {
@@ -391,13 +385,20 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 		if e.Kind != kindActor || e.Result.Status != provider.Completed {
 			continue
 		}
-		out := &provider.Output{Turn: e.Turn, State: e.State, Role: e.Role, Outcome: e.Result.Outcome, Note: e.Result.Note}
+		out := &provider.Output{Turn: e.Turn, State: e.State, Role: e.Role, Outcome: e.Result.Outcome, Note: e.Result.Note, Fields: e.Result.Fields}
 		if e.Role == st.Actor && in.Own == nil {
 			in.Own, since = out, i+1
 		} else if e.Role != st.Actor && in.Previous == nil {
 			in.Previous = out
 		}
 	}
+	if st.Run != "" {
+		in.Command = st.Run
+		return in
+	}
+	role := d.Recipe.Roles[st.Actor]
+	in.Role, in.Prompt, in.Access = st.Actor, role.PromptText, role.Access
+	in.Outcomes = append(st.Outcomes(), recipe.Stuck)
 	for i, e := range h[since:] {
 		switch {
 		case e.Kind == kindScript && e.Result.Status == provider.Completed:
