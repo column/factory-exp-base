@@ -1,0 +1,82 @@
+# The conductor
+
+The conductor is one private JPow schedule that its owner creates. Each run of
+the schedule is one tick: its prompt runs
+[`scripts/conductor-tick.sh`](../scripts/conductor-tick.sh), which brings the
+person's repo and this engine repo up to date in the session's workspace,
+builds `conductor`, and runs `conductor tick` against the person's repo.
+
+A tick:
+
+1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), so the board can offer them;
+2. applies the requests people made on the board and in the inbox (start, answer, stop), and marks each one applied, with an error if it can never apply;
+3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next tick;
+4. exits.
+
+Every run's events live in the app, which keeps `(run, seq)` unique, so a
+missed, repeated or overlapping tick repeats nothing. Each run's copy of its
+recipe and its turn files (hand-offs, results, script logs) stay on the box
+under `factory/state/runs/<run>/`. Script turns run in that directory; a
+recipe's own scripts are at `recipe/<script>`.
+
+Milestone 1 has the shell and human providers only. A `build-review` start
+fails with `no provider "jpow"` until milestone 2.
+
+## The schedule
+
+Create it private (never shared: whoever can edit a schedule runs prompts as
+its owner), every 10 minutes, with `retain_session` on. The prompt:
+
+```text
+You are the factory conductor for column/factory-exp-cyu. Run one tick.
+
+From the session's workspace root, run exactly:
+
+  test -d factory/engine || git clone -q https://github.com/column/factory-exp-base.git factory/engine
+  sh factory/engine/scripts/conductor-tick.sh column/factory-exp-cyu
+
+Then report the command's exit status and its full output, word for word.
+Do nothing else: do not fix errors, edit files, push, open PRs or send
+messages. If the command fails, report the failure and stop.
+```
+
+The script exits non-zero when anything in the tick failed, and prints what
+it did for each request and run.
+
+## Step 1 checks
+
+Plan step 1 proves the conductor before anything depends on it. For the first
+few runs, add this to the end of the prompt:
+
+```text
+After the tick, also run and report each of these:
+
+  hostname; cat /proc/sys/kernel/random/boot_id; uptime
+  ls -la factory/state/runs
+  go version
+  gh auth status
+  gh pr checks https://github.com/column/factory-exp-base/pull/<any open PR> --required; echo "exit $?"
+```
+
+It passes when:
+
+- **The box stays warm across ticks.** `boot_id` and `hostname` stay the same from one run to the next, and `uptime` keeps growing. A new `boot_id` means JPow stopped the box between ticks; then check that `factory/` (the workspace) came back with the state directory in it.
+- **The box clones and builds.** The tick script got past `go build`. `go version` must be 1.26 or later, or able to download it (`GOTOOLCHAIN=auto`).
+- **A row lands in the app as the owner.** Start a `heartbeat` run from the board. After the next tick it shows in the inbox, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; after the next tick the board shows it succeeded.
+- **`gh pr checks` runs on the box.** It prints the PR's checks and exits 0, 1 or 8, not an authentication error. Scheduled sessions use `jpow-column[bot]` for git and `gh`, which needs read access to the repos whose checks it watches.
+
+## Running a tick locally
+
+`-dev` keeps the app in a file (`~/.factory-dev/app.json`) and reads recipes
+from `template/`, so the whole loop runs on a laptop with no app and no proxy:
+
+```sh
+go build -o /tmp/conductor ./conductor/cmd/conductor
+/tmp/conductor request start heartbeat "say hello"
+/tmp/conductor tick -dev            # the run says hello and waits on you
+/tmp/conductor runs -dev
+/tmp/conductor request answer <run> done "looks alive"
+/tmp/conductor tick -dev            # the run ends: succeeded
+```
+
+`conductor request stop <run>` stops a run the same way the inbox's Stop does.
