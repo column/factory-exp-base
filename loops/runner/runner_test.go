@@ -714,14 +714,16 @@ func TestDiedWhileStopping(t *testing.T) {
 
 // background hands every start to a goroutine, and returns a channel that
 // closes when the last one handed off has returned.
-func background(r *Runner) (out *strings.Builder, returned func() <-chan struct{}) {
+func background(t *testing.T, r *Runner) (out *strings.Builder, returned func() <-chan struct{}) {
 	out = &strings.Builder{}
 	var done chan struct{}
-	r.Go = func(_ string, start func(io.Writer)) bool {
+	r.Go = func(_ string, start func(io.Writer) error) bool {
 		done = make(chan struct{})
 		ch := done
 		go func() {
-			start(out)
+			if err := start(out); err != nil {
+				t.Errorf("start: %v", err)
+			}
 			close(ch)
 		}()
 		return true
@@ -734,7 +736,7 @@ func TestBackgroundStart(t *testing.T) {
 	release := make(chan struct{})
 	f.onStart = func(provider.Handoff) { <-release }
 	r := newRunner(t, reference(t), f)
-	_, returned := background(r)
+	_, returned := background(t, r)
 	if got := begin(t, r); got != "starting" {
 		t.Fatalf("result = %s", got)
 	}
@@ -764,7 +766,7 @@ func TestBackgroundStartFails(t *testing.T) {
 	delete(plan, "build")
 	f := newFake(plan)
 	r := newRunner(t, reference(t), f)
-	out, returned := background(r)
+	out, returned := background(t, r)
 	if got := begin(t, r); got != "starting" {
 		t.Fatalf("result = %s", got)
 	}

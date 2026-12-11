@@ -94,9 +94,10 @@ type Conductor struct {
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
 
-	starts   sync.WaitGroup // turn starts running in the background
-	startsMu sync.Mutex
-	started  []string // what finished background starts printed, for the next pass to show
+	starts    sync.WaitGroup // turn starts running in the background
+	startsMu  sync.Mutex
+	started   []string // what finished background starts printed, for the next pass to show
+	startErrs []error  // starts that recorded neither a handle nor a failure, for the next pass to report
 }
 
 // tickWait is how long a tick waits for the watcher's pass to end.
@@ -118,7 +119,7 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	unlock()
 	// The process ends with the tick: a start it began must record its
 	// turn first, or the next pass would call the turn lost.
-	c.settle()
+	err = errors.Join(err, c.settle())
 	// What keeps the factory from updating itself goes first: the app keeps
 	// the first 1024 characters of a heartbeat's error.
 	err = errors.Join(c.updates(ctx), err)
@@ -150,7 +151,11 @@ func (c *Conductor) Watch(ctx context.Context, every time.Duration, changed func
 	}
 	defer release()
 	// Before watch.pid is released, so a start never outlives its watcher.
-	defer c.settle()
+	defer func() {
+		if err := c.settle(); err != nil {
+			fmt.Fprintf(c.Out, "%s %v\n", stamp(), err)
+		}
+	}()
 	c.quiet = true
 	fmt.Fprintf(c.Out, "%s watching every %s\n", stamp(), every)
 	var beat time.Time
@@ -188,8 +193,12 @@ func (c *Conductor) Watch(ctx context.Context, every time.Duration, changed func
 // they changed, and only when all of them load, so a checkout caught
 // mid-update doesn't drop one.
 func (c *Conductor) pass(ctx context.Context, post bool) error {
-	c.flushStarts()
-	recipes, infos, errs := c.recipes()
+	var errs []error
+	if err := c.flushStarts(); err != nil {
+		errs = append(errs, err)
+	}
+	recipes, infos, rerrs := c.recipes()
+	errs = append(errs, rerrs...)
 	roles := c.roles()
 	body, err := json.Marshal([]any{infos, roles})
 	if err != nil {
@@ -373,7 +382,7 @@ func (c *Conductor) drive(ctx context.Context, r *runner.Runner, f func(context.
 	}()
 	var events bytes.Buffer
 	r.Out = &events
-	r.Go = func(prov string, start func(io.Writer)) bool {
+	r.Go = func(prov string, start func(io.Writer) error) bool {
 		if prov == "shell" {
 			return false
 		}
@@ -383,9 +392,12 @@ func (c *Conductor) drive(ctx context.Context, r *runner.Runner, f func(context.
 			defer c.starts.Done()
 			defer release()
 			var out bytes.Buffer
-			start(&out)
+			err := start(&out)
 			c.startsMu.Lock()
 			c.started = append(c.started, fmt.Sprintf("run %s: start returned\n%s", r.ID, out.Bytes()))
+			if err != nil {
+				c.startErrs = append(c.startErrs, fmt.Errorf("run %s: start: %w", r.ID, err))
+			}
 			c.startsMu.Unlock()
 		}()
 		return true
@@ -423,21 +435,23 @@ func (c *Conductor) claim(run string) (release func(), err error) {
 	return func() { f.Close() }, nil
 }
 
-// flushStarts prints what background starts printed since the last pass.
-func (c *Conductor) flushStarts() {
+// flushStarts prints what background starts printed since the last pass,
+// and returns the errors of those that recorded nothing.
+func (c *Conductor) flushStarts() error {
 	c.startsMu.Lock()
-	lines := c.started
-	c.started = nil
+	lines, errs := c.started, c.startErrs
+	c.started, c.startErrs = nil, nil
 	c.startsMu.Unlock()
 	for _, l := range lines {
 		fmt.Fprint(c.Out, l)
 	}
+	return errors.Join(errs...)
 }
 
 // settle waits for the background starts to record their turns.
-func (c *Conductor) settle() {
+func (c *Conductor) settle() error {
 	c.starts.Wait()
-	c.flushStarts()
+	return c.flushStarts()
 }
 
 // beat records a tick or a watcher pass in the app: how long it took, whether

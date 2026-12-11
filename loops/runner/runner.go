@@ -40,9 +40,10 @@ type Runner struct {
 	// has taken start and runs it in the background, and the drive returns
 	// "starting". start keeps the run's log open until it has recorded the
 	// turn's handle or its failure, writes its progress lines to out, and
-	// returns. The caller must keep other drives off the run until then: one
-	// that read the run meanwhile would call the turn lost.
-	Go func(provider string, start func(out io.Writer)) bool
+	// returns an error only when it couldn't record either. The caller must
+	// keep other drives off the run until then: one that read the run
+	// meanwhile would call the turn lost.
+	Go func(provider string, start func(out io.Writer) error) bool
 }
 
 // errStarting ends a drive whose turn is starting in the background.
@@ -310,12 +311,10 @@ func (d *drive) start(ctx context.Context, st recipe.State) error {
 	sctx := context.WithoutCancel(ctx)
 	sess, ok := d.s.sessions[ev.Role]
 	resume := ok && role.Resume && sess.provider == ev.Provider
-	if d.Go != nil && d.Go(ev.Provider, func(out io.Writer) {
+	if d.Go != nil && d.Go(ev.Provider, func(out io.Writer) error {
 		defer d.log.Close()
 		d.out = out
-		if err := d.launch(sctx, turn, ev.Provider, resume, sess.id, in); err != nil && d.out != nil {
-			fmt.Fprintf(d.out, "   turn %d: %v\n", turn, err)
-		}
+		return d.launch(sctx, turn, ev.Provider, resume, sess.id, in)
 	}) {
 		// The start now owns d: this drive must not touch the run again.
 		d.detached = true

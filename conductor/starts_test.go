@@ -122,7 +122,9 @@ func TestStartDoesNotBlockThePass(t *testing.T) {
 	c, dev, boxes := startsConductor(t)
 	b, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "b"})
 	passNow(t, c)
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	if h := eventsOf(t, c, b.RunID, runner.TurnHandle); len(h) != 1 || h[0].Session != "api-1" {
 		t.Fatalf("b's handle = %+v\n%s", h, c.Out)
 	}
@@ -158,7 +160,9 @@ func TestStartDoesNotBlockThePass(t *testing.T) {
 	// A tick's process, on the same box, skips the starting run too.
 	other := &Conductor{Repo: c.Repo, State: c.State, App: c.App, JPow: c.JPow, Drive: c.Drive, Out: c.Out, quiet: true}
 	passNow(t, other)
-	other.settle()
+	if err := other.settle(); err != nil {
+		t.Fatal(err)
+	}
 	if n := len(eventsOf(t, c, a.RunID, runner.TurnStarted)); n != 1 {
 		t.Fatalf("a's turns started = %d", n)
 	}
@@ -167,13 +171,17 @@ func TestStartDoesNotBlockThePass(t *testing.T) {
 	}
 
 	release()
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	h := eventsOf(t, c, a.RunID, runner.TurnHandle)
 	if len(h) != 1 || h[0].Turn != 1 || h[0].Session == "" {
 		t.Fatalf("a's handle = %+v\n%s", h, c.Out)
 	}
 	passNow(t, c)
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	if run := runOf(t, c, a.RunID); run.Status != "cancelled" {
 		t.Fatalf("a after the stop = %+v\n%s", run, c.Out)
 	}
@@ -194,7 +202,9 @@ func TestStartFailsInTheBackground(t *testing.T) {
 	a, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "a"})
 	passNow(t, c)
 	release()
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	fin := eventsOf(t, c, a.RunID, runner.TurnFinished)
 	if len(fin) != 1 || fin[0].Result.Status != provider.Failed || !strings.Contains(fin[0].Result.Detail, "start: create a session") {
 		t.Fatalf("finished = %+v\n%s", fin, c.Out)
@@ -203,7 +213,9 @@ func TestStartFailsInTheBackground(t *testing.T) {
 		t.Fatalf("out:\n%s", c.Out)
 	}
 	passNow(t, c)
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	if h := eventsOf(t, c, a.RunID, runner.TurnHandle); len(h) != 1 || h[0].Turn != 2 {
 		t.Fatalf("retry's handle = %+v\n%s", h, c.Out)
 	}
@@ -253,9 +265,13 @@ func TestKilledMidStart(t *testing.T) {
 		}
 	}
 	passNow(t, c)
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	passNow(t, c)
-	c.settle()
+	if err := c.settle(); err != nil {
+		t.Fatal(err)
+	}
 	if fin := eventsOf(t, c, run, runner.TurnFinished); len(fin) != 1 || fin[0].Result.Status != provider.Lost {
 		t.Fatalf("finished = %+v\n%s", fin, c.Out)
 	}
@@ -264,5 +280,46 @@ func TestKilledMidStart(t *testing.T) {
 	}
 	if n := boxes.count(); n != 1 {
 		t.Fatalf("%d sessions created", n)
+	}
+}
+
+// A start whose handle the app won't take cancels its session and is
+// reported; the next pass calls the turn lost and runs it again.
+func TestStartThatCannotRecordItsHandle(t *testing.T) {
+	c, dev, boxes := startsConductor(t)
+	var mu sync.Mutex
+	down := false
+	do := c.App.Do
+	c.App.Do = func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+		mu.Lock()
+		d := down
+		mu.Unlock()
+		if d && method == "POST" && path == "/api/events" && strings.Contains(string(body), `"turn_handle"`) {
+			return nil, &StatusError{Status: 503, Body: "unavailable"}
+		}
+		return do(ctx, method, path, body)
+	}
+	_, release := boxes.coldNext(nil)
+	a, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "a"})
+	passNow(t, c)
+	mu.Lock()
+	down = true
+	mu.Unlock()
+	release()
+	if err := c.settle(); err == nil || !strings.Contains(err.Error(), "run "+a.RunID+": start: ") || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("settle = %v", err)
+	}
+	if s := boxes.f.sessions["api-1"]; s.events[len(s.events)-1].StopReason != "cancelled" {
+		t.Fatalf("the unrecorded session wasn't cancelled: %+v", s.events)
+	}
+	mu.Lock()
+	down = false
+	mu.Unlock()
+	tick(t, c)
+	if fin := eventsOf(t, c, a.RunID, runner.TurnFinished); len(fin) != 1 || fin[0].Result.Status != provider.Lost {
+		t.Fatalf("finished = %+v\n%s", fin, c.Out)
+	}
+	if h := eventsOf(t, c, a.RunID, runner.TurnHandle); len(h) != 1 || h[0].Turn != 2 || h[0].Session != "api-2" {
+		t.Fatalf("handles = %+v\n%s", h, c.Out)
 	}
 }
