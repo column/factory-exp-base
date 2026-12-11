@@ -69,6 +69,29 @@ func (r *Runner) Answer(ctx context.Context, outcome, note string) (string, erro
 	})
 }
 
+// Stop ends a run as cancelled, cancelling its running turn first. Stopping a
+// run that has ended changes nothing.
+func (r *Runner) Stop(ctx context.Context, reason string) (string, error) {
+	return r.locked(ctx, func(d *drive) error {
+		switch d.s.phase {
+		case phEnded:
+			return nil
+		case phTurn:
+			t := d.s.pending
+			if p := d.Providers[t.Provider]; t.Handle != nil && p != nil {
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelDeadline)
+				defer cancel()
+				if err := p.Cancel(cctx, *t.Handle); err != nil {
+					return fmt.Errorf("cancel turn %d: %w", t.Turn, err)
+				}
+			}
+			// decide ends the run, so a runner that dies here still does.
+			return d.finish(provider.Result{Status: provider.Stopped, Detail: reason})
+		}
+		return d.emit(&Event{Type: RunEnded, End: "cancelled", Reason: reason})
+	})
+}
+
 // Summary is a run's state as its event log shows it.
 type Summary struct {
 	Task    string
@@ -355,6 +378,8 @@ func (d *drive) decide(ctx context.Context) error {
 		return fail("error: " + res.Detail)
 	case provider.TimedOut:
 		return fail("error: " + res.Detail)
+	case provider.Stopped:
+		return d.emit(&Event{Type: RunEnded, End: "cancelled", Reason: res.Detail})
 	}
 	if res.Outcome == recipe.Stuck {
 		return fail("stuck: " + res.Note)

@@ -82,6 +82,7 @@ const (
 	Failed    Status = "failed"    // infrastructure failure; may be retried
 	Lost      Status = "lost"      // the provider can no longer see the turn
 	TimedOut  Status = "timeout"   // set by the runner when it cancels a late turn
+	Stopped   Status = "stopped"   // set by the runner when a person stops the run
 )
 
 // Result is how a turn ended.

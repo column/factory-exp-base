@@ -212,7 +212,7 @@ func cancelProc(ctx context.Context, p proc) error {
 	if !ours(p) {
 		return nil
 	}
-	if err := syscall.Kill(-p.PID, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+	if err := syscall.Kill(-p.PID, syscall.SIGTERM); err != nil && !gone(err) {
 		return err
 	}
 	for deadline := time.Now().Add(cancelGrace); time.Now().Before(deadline) && groupAlive(p.PID); {
@@ -222,11 +222,16 @@ func cancelProc(ctx context.Context, p proc) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if err := syscall.Kill(-p.PID, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+	if err := syscall.Kill(-p.PID, syscall.SIGKILL); err != nil && !gone(err) {
 		return err
 	}
 	return nil
 }
+
+// gone reports a kill that found nothing left to signal. macOS answers EPERM,
+// not ESRCH, for a group whose processes have all exited but not been
+// reaped; ours has already checked the group is this turn's.
+func gone(err error) bool { return err == syscall.ESRCH || err == syscall.EPERM }
 
 // tail returns the last n lines of b, at most 8 KiB.
 func tail(b []byte, n int) string {

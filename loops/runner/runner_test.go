@@ -639,3 +639,64 @@ func TestScriptsGetTheLastActorOutput(t *testing.T) {
 		t.Fatalf("push previous = %+v", p)
 	}
 }
+
+func TestStop(t *testing.T) {
+	plan := happy()
+	plan["review"] = []provider.Result{{}} // never finishes
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	ctx, kill := context.WithCancel(context.Background())
+	f.onStart = func(in provider.Handoff) {
+		if in.State == "review" {
+			kill()
+		}
+	}
+	if got, _ := r.Begin(ctx, "task", provider.Workspace{}); got != "running" {
+		t.Fatalf("result = %s", got)
+	}
+	f.onStart = nil
+	if got, err := r.Stop(context.Background(), "stopped by a person"); err != nil || got != "cancelled" {
+		t.Fatalf("stop = %s, %v", got, err)
+	}
+	if f.cancels != 1 {
+		t.Fatalf("cancels = %d", f.cancels)
+	}
+	fin := events(t, r, TurnFinished)
+	if last := fin[len(fin)-1].Result; last.Status != provider.Stopped {
+		t.Fatalf("last turn = %+v", last)
+	}
+	if e := events(t, r, RunEnded); len(e) != 1 || e[0].End != "cancelled" || e[0].Reason != "stopped by a person" {
+		t.Fatalf("run_ended = %+v", e)
+	}
+	// Stopping or driving an ended run changes nothing.
+	if got, err := r.Stop(context.Background(), "again"); err != nil || got != "cancelled" || f.cancels != 1 {
+		t.Fatalf("second stop = %s, %v, cancels %d", got, err, f.cancels)
+	}
+	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.startsIn("review")) != 1 {
+		t.Fatalf("drive after stop = %s", got)
+	}
+}
+
+func TestStopWaitingRun(t *testing.T) {
+	plan := happy()
+	plan["review"] = []provider.Result{done("changes", "no")}
+	r := newRunner(t, reference(t), newFake(plan))
+	if got := begin(t, r); got != "waiting" {
+		t.Fatalf("result = %s", got)
+	}
+	if got, err := r.Stop(context.Background(), "dropped"); err != nil || got != "cancelled" {
+		t.Fatalf("stop = %s, %v", got, err)
+	}
+}
+
+func TestDiedWhileStopping(t *testing.T) {
+	// The runner recorded the stopped turn and died before ending the run.
+	f := newFake(happy())
+	r := newRunner(t, reference(t), f)
+	seed(t, r, Event{Type: StateEntered, State: "review"},
+		Event{Type: TurnStarted, Turn: 1, State: "review", Role: "reviewer", Provider: "codex", Deadline: time.Now().Add(time.Hour)},
+		Event{Type: TurnFinished, Turn: 1, Result: &provider.Result{Status: provider.Stopped, Detail: "stopped"}})
+	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.starts) != 0 {
+		t.Fatalf("result = %s, starts %d", got, len(f.starts))
+	}
+}

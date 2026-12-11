@@ -229,7 +229,7 @@ func TestShellEnv(t *testing.T) {
 	ws.Head = ws.Base
 	pr := "https://github.com/column/x/pull/7"
 	h, err := Shell{l}.Start(context.Background(), Handoff{Run: "t1", Turn: 1, Workspace: ws,
-		Command: `echo "$LOOP_RUN|$LOOP_REPO|$LOOP_BRANCH|$LOOP_HEAD|$PR|$LOOP_NOTE"; test "$PATH" != /evil`,
+		Command:  `echo "$LOOP_RUN|$LOOP_REPO|$LOOP_BRANCH|$LOOP_HEAD|$PR|$LOOP_NOTE"; test "$PATH" != /evil`,
 		Previous: &Output{Fields: map[string]string{"pr": pr, "path": "/evil", "loop_note": "x", "Bad-Key": "y"}}})
 	if err != nil {
 		t.Fatal(err)
