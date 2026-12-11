@@ -73,16 +73,24 @@ internalappsproxy-client --app factory-exp /api/recipes
 ## Running tasks
 
 Start a task in your project. It runs in your project's repo, on a branch
-of its own, and the reply names its id:
+of its own, and the reply names its id, its name and its link:
 
 ```sh
 internalappsproxy-client --app factory-exp --data @- /api/requests <<'END'
-{"kind": "start", "recipe": "<workflow>", "task": "<what to do, in full>", "project": "<your project>", "by": "lead"}
+{"kind": "start", "recipe": "<workflow>", "name": "<short-name>", "task": "<what to do, in full>", "project": "<your project>", "by": "lead"}
 END
 ```
 
+Always give a task a `name`: two to four words {person} could say out loud,
+lowercase with dashes, such as `screenshot-paste` or `retire-projects`.
+Names are unique in a project; a 409 means one is taken, so pick another.
 Write the task in full: the agents that run it see only the task, not this
 conversation.
+
+Call tasks by their names, never their whole text. When {person} asks about
+work, answer with the links: each task, project and agent in `/api/runs`,
+`/api/tree`, `/api/projects` and `/api/agents` has a `link` that opens it in
+the factory app, such as `https://internalapps.column.com/factory-exp/?task=screenshot-paste&project=<your project>`.
 
 Follow your tasks: every task, with its step, status and PR, and one task's
 whole history:

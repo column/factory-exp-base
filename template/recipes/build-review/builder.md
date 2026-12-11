@@ -29,6 +29,13 @@ Size and scope come first:
 - When you return after a review or failed checks, read the reviewer's
   findings or the check output in your hand-off, and fix those first.
 
+Tasks go by short names, such as `screenshot-paste`: yours is its `name`
+in `/api/runs` (`internalappsproxy-client --app factory-exp /api/runs`).
+Call tasks by their names and link them with their `link` there, not their
+whole text. Anyone who starts a task passes one:
+`{"kind": "start", "recipe": "<workflow>", "name": "<short-name>", "task": "...", "project": "<project>"}`
+to `/api/requests`.
+
 When you are done, report the PR's URL in a field named "pr" next to your
 outcome, for example {"outcome": "done", "note": "...", "pr": "https://github.com/..."}.
 The checks state reads it as $PR.

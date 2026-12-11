@@ -18,7 +18,9 @@ import type { Dot, Tree, TreeProject, TreeTask } from '@/lib/view';
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Each node reads in a line: its brief's
 // status, or why a task stopped. Clicking a node opens its side panel.
-// Arrow keys move between nodes and fold them; Enter opens one.
+// Arrow keys move between nodes and fold them; Enter opens one. A node
+// opened from a link, such as ?turn=, is unfolded to and scrolled into
+// view.
 export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; at: string }) {
   const pathname = usePathname();
   const params = useSearchParams();
@@ -30,12 +32,26 @@ export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; 
       // nothing kept
     }
   }, []);
+  const selection = ['turn', 'run', 'proj', 'agent'].map((k) => params.get(k) ?? '').join(' ');
+  useEffect(() => {
+    const keys = ancestors(tree, params);
+    if (!keys.length) return;
+    setFolds((f) => {
+      if (keys.every((k) => f[k])) return f;
+      const next = { ...f, ...Object.fromEntries(keys.map((k) => [k, true])) };
+      localStorage.setItem(FOLDS, JSON.stringify(next));
+      return next;
+    });
+    requestAnimationFrame(() => document.querySelector('[role=tree] [aria-selected=true] [data-node]')?.scrollIntoView({ block: 'nearest' }));
+    // Only when what is selected changes: the person's own folds win after.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selection]);
   // The server's time, so the page hydrates with the same ages it drew.
   const now = new Date(at);
 
   const href = (set: Record<string, string>) => {
     const p = new URLSearchParams(params);
-    for (const k of PANELS) p.delete(k);
+    for (const k of [...PANELS, 'project']) p.delete(k);
     for (const [k, v] of Object.entries(set)) p.set(k, v);
     return `${pathname}?${p}`;
   };
@@ -142,6 +158,17 @@ export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; 
 
 const FOLDS = 'factory-tree-folds';
 
+// ancestors are the nodes to unfold to show what the params select: a
+// task's agent (?turn=) under its task, a task (?run=) under its project,
+// and a project or agent under the root.
+function ancestors(tree: Tree, params: URLSearchParams): string[] {
+  const turn = params.get('turn');
+  const id = turn ?? params.get('run');
+  const p = id ? tree.projects.find((p) => p.tasks.some((t) => t.run_id === id)) : undefined;
+  if (p) return ['root', `p:${p.effort}`, ...(turn ? [`t:${turn}`] : [])];
+  return params.get('proj') || params.get('agent') ? ['root'] : [];
+}
+
 function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n: NodeProps) => React.ReactNode; now: Date }) {
   const key = `p:${p.effort}`;
   const busy = p.tasks.some((t) => t.dot);
@@ -188,8 +215,8 @@ function TaskNode({ task: t, node, now }: { task: TreeTask; node: (n: NodeProps)
     byDefault: !!a,
     open: { run: t.run_id },
     label: (
-      <span className="truncate" title={t.task}>
-        {t.task}
+      <span className="truncate" title={t.description}>
+        {t.name}
       </span>
     ),
     status: t.reason && (t.status === 'waiting' || t.dot === 'failed') ? { text: t.reason, you: t.dot === 'you' } : undefined,
@@ -318,7 +345,7 @@ function Leaf({ set, title, children }: { set: Record<string, string>; title: st
   const pathname = usePathname();
   const params = useSearchParams();
   const p = new URLSearchParams(params);
-  for (const k of PANELS) p.delete(k);
+  for (const k of [...PANELS, 'project']) p.delete(k);
   for (const [k, v] of Object.entries(set)) p.set(k, v);
   const selected = Object.entries(set).every(([k, v]) => params.get(k) === v);
   return (

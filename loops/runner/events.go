@@ -36,6 +36,7 @@ type Event struct {
 
 	// run_started
 	Task      string              `json:"task,omitempty"`
+	Name      string              `json:"name,omitempty"` // the task's short name, unique in its effort
 	Recipe    string              `json:"recipe,omitempty"`
 	Effort    string              `json:"effort,omitempty"` // a free-text label that groups runs
 	Workspace *provider.Workspace `json:"workspace,omitempty"`

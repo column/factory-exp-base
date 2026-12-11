@@ -42,7 +42,8 @@ Two pages, in a slim sidebar.
   keys move and fold. A click opens the node's side panel over the chat,
   and the tree stays clickable: you opens your factory's notebook, an
   agent its chat and notebook, a project its notebook, a task its
-  details, and a task's agent its chat.
+  details, and a task's agent its chat. Tasks show by name, with their
+  whole text in the details.
 
 Agent and project panels show one mode at a time (`PanelModes`), Brief
 first; `1`-`4` switch, and each agent and project reopens on its last
@@ -94,6 +95,21 @@ either page (`components/panels.tsx`): `?run=`, `?turn=<task>` (the
 task's agent), `?agent=` (`&tab=notebook`), `?proj=` and
 `?notebook=factory`.
 
+**Task names.** Every task goes by a short name, a lowercase slug such as
+`screenshot-paste` (2 to 40 of `a-z`, `0-9` and `-`), unique in its
+project. A start without one gets one from its first few meaningful words,
+with `-2`, `-3` on when taken. Runs from before names get one the same way
+when read, in the order they started, so it stays put.
+
+**Links into the tree** (`resolveLink` in `lib/names.ts`). The root takes
+`?task=<name>&project=<project>` (an empty project for a task under
+no project), `?task=<name>` (when one project has
+that name; else it lists the matches), `?project=<name>` and
+`?agent=<name or id>`. Each redirects to the node's panel, which the tree
+unfolds to and selects: a task's agent's chat (`?turn=`) while one is on
+it, or else the task's details (`?run=`). The API's `link` fields are
+these URLs, absolute: `https://internalapps.column.com/factory-exp/?task=...`.
+
 The pages only record requests. Nothing happens to a task until your
 conductor picks it up. Nothing in the app sends messages to sessions.
 
@@ -104,13 +120,13 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
-| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
+| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, name?, project?, by?: "lead"}`, which returns the task's `run_id`, `name` and `link`, and works in the project's repo. `name` is the task's short name; 409 when the project has a task by it, and one is made from the task without it. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
-| `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is and each brief's one-line `status` |
-| `GET /api/projects` | Your projects, each with its lead's id, name and session |
+| `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks (each with its `name` and `description`), and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is and each brief's one-line `status`. Every task, project and agent has its `link` |
+| `GET /api/projects` | Your projects, each with its `link` and its lead's id, name, session and `link` |
 | `POST /api/projects` | A project and its lead, together: `{name, brief, repo?, message?}`; `message` is the lead's first message. The reply names the lead's agent id; 409 when the name is taken |
-| `GET /api/agents` | Your agents, each with its name, and its project's name, brief and repo |
+| `GET /api/agents` | Your agents, each with its name, `link`, and its project's name, brief and repo |
 | `PATCH /api/agents/:id` | Names an agent: `{"name": "..."}`, one line of at most 64 characters; `null` or empty goes back to the name from its role and project. Agents name themselves this way |
 | `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
@@ -123,7 +139,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `DELETE /api/notebook/:id?by=&base_version=` | Deletes a document; its history stays |
 | `GET /api/events?run=` | A run's event log |
 | `POST /api/events` | Appends one event; 409 when the run already has that seq |
-| `GET /api/runs` | One line per run, folded from the events |
+| `GET /api/runs` | One line per run, folded from the events, with its `name`, `description` (the task's whole text, also `task`) and `link` |
 | `GET /api/interventions?since=<RFC3339>` | Every time you had to step in since then (default: the last 24 hours), for the mandate: `{since, interventions: [{kind, run_id, project, at, pr, detail}], merged_prs}`, sorted by `at`. `kind` is `answer` (yours, not a lead's), `interrupt` (a stop, or what you did in an agent's session during its turn), `hand_fix` and `closed_pr` (from the conductor's PR check), `failed` (ended failed or out of turns), or `stalled`: running or waiting with no event for 24 hours, or succeeded with its PR still open 3 days after. A stall is listed while it lasts, at the time it began, which may be before `since`. `merged_prs` counts run PRs merged since. Weights are the reader's |
 
 The handlers are plain functions in `lib/api.ts`; `lib/view.ts` and
@@ -137,13 +153,15 @@ migrations in `drizzle/`):
 
 - `events`: each run's event log, unique on `(owner, run_id, seq)`. That key
   is what stops two conductors (or a tick and a watcher) from driving one run.
-  Besides the runner's events, the conductor's PR check appends
+  A run's `run_started` carries its task's `name`, as the conductor got it
+  in the start. Besides the runner's events, the conductor's PR check appends
   `intervention` (`kind` `hand_fix` or `closed_pr`, with `pr`, `sha` and
   `detail`) and `pr_merged`, which don't move the run. Interventions are
   read from here: answers and stops are already events, so there is no
   table of their own.
 - `requests`: starts, answers, stops and new agents (`create_agent`), with
-  when each was applied and the error when it couldn't be.
+  when each was applied and the error when it couldn't be. A start's data
+  holds its task's `name`.
 - `recipes`: the recipe graphs and agent roles your conductor last posted,
   one row per owner.
 - `heartbeats`: the last tick and the last watcher pass, for health.

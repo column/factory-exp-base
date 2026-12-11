@@ -1,3 +1,5 @@
+import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { NotebookPen } from 'lucide-react';
 
 import { AgentFrame } from '@/components/agent-frame';
@@ -12,6 +14,7 @@ import { NoDatabase, NoUser } from '@/components/unavailable';
 import { agentName, CHIEF, deriveRuns, homeSession } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
+import { resolveLink, type Found } from '@/lib/names';
 import { TREE_WIDTH } from '@/lib/panes';
 import { getCurrentSession } from '@/lib/session';
 import { health, tree } from '@/lib/view';
@@ -19,7 +22,9 @@ import { health, tree } from '@/lib/view';
 // The Chief of staff page, the app's top: the factory's brief, which the
 // chief keeps, over a chat with the chief, which the person delegates to,
 // on the left; their whole factory on the right as a tree to explore. The chief is created on the first visit.
-// Panels says what opens beside it.
+// Panels says what opens beside it. Links into the tree, ?task=<name>
+// (&project=<name>), ?project=<name> and ?agent=<name or id>, go to the
+// node's panel, which the tree unfolds to and selects.
 export const dynamic = 'force-dynamic';
 
 const screen = 'h-[calc(100svh_-_var(--column-nav-height,0px))]';
@@ -56,6 +61,15 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
   const { runs, recipes, agents, asks, pending, recent, beats, projects, briefs } = data;
+  const link = resolveLink(
+    { task: open.task, project: open.project, agent: open.agent },
+    runs,
+    projects,
+    agents.map((a) => ({ id: a.id, name: agentName(a, projects) })),
+  );
+  if (link && 'open' in link && (open.task || open.project || link.open.agent !== open.agent)) {
+    redirect(`/?${new URLSearchParams(link.open)}`);
+  }
   const factory = tree(runs, projects, agents, recipes, pending, recent, asks, now, briefs);
   const brief = briefs.find((b) => b.scope === 'factory');
   const writer = (by: string) => {
@@ -97,6 +111,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
             The factory needs a look: {pulse.failed.split('\n')[0]}
           </p>
         ) : null}
+        {link && !('open' in link) ? <LinkNotice found={link} /> : null}
         <BriefCard
           body={brief?.body}
           at={brief?.updated_at}
@@ -132,6 +147,33 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
         <FactoryTree tree={factory} person={session.displayName ?? owner.split('@')[0]} at={now.toISOString()} />
       </section>
       <Panels owner={owner} open={open} runs={runs} agents={agents} projects={projects} recipes={recipes} pending={pending} now={now} overChat />
+    </div>
+  );
+}
+
+// LinkNotice is a link into the tree that names no one node: the nodes it
+// could mean, or why it names none.
+function LinkNotice({ found }: { found: Exclude<Found, { open: unknown }> }) {
+  return (
+    <div className="mx-4 mt-3 space-y-1 rounded-md border px-3 py-2 text-paragraph-sm">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="font-medium">{'missing' in found ? found.missing : `${found.what}: pick one`}</p>
+        <Link href="/" className="text-muted-foreground hover:text-foreground">
+          Dismiss
+        </Link>
+      </div>
+      {'matches' in found ? (
+        <ul className="space-y-0.5">
+          {found.matches.map((m) => (
+            <li key={JSON.stringify(m.open)} className="truncate">
+              <Link href={`/?${new URLSearchParams(m.open)}`} className="text-primary hover:underline">
+                {m.label}
+              </Link>{' '}
+              <span className="text-muted-foreground">{m.detail}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

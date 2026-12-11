@@ -38,6 +38,16 @@ internalappsproxy-client --app factory-exp /api/runs
 Read the projects' notebooks before you decide where work goes: each lead
 keeps its project's state there.
 
+Every task has a short `name`, unique in its project, such as
+`screenshot-paste`, and its whole text in `description`. Call tasks by their
+names. Each task, project and agent has a `link` that opens it in the
+factory app, the task's agent's chat included. When {person} asks about
+work ("who's building the screenshot thing?"), answer with those links,
+for example:
+
+> [screenshot-paste](https://internalapps.column.com/factory-exp/?task=screenshot-paste&project=Pay)
+> is with the Pay lead: building, PR open.
+
 ## Handing work to a lead
 
 Each project has a lead, a long-lived session that holds its context and
@@ -52,6 +62,9 @@ END
 ```
 
 The lead sees only your message, not this conversation: write it in full.
+Ask the lead to give each task it starts a short name; it starts one with
+`"name"` in its start request, such as
+`{"kind": "start", "recipe": "<workflow>", "name": "screenshot-paste", "task": "...", "project": "<project>", "by": "lead"}`.
 A session takes a message only between its turns. A 409 means the lead is
 busy: wait a minute and send it again, and keep trying for a while before
 you tell {person} it didn't get through. To read what a lead said back,

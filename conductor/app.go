@@ -79,6 +79,7 @@ type Run struct {
 	ID      string `json:"run_id"`
 	Recipe  string `json:"recipe"`
 	Task    string `json:"task"`
+	Name    string `json:"name,omitempty"`   // the task's short name, unique in its project
 	Effort  string `json:"effort,omitempty"` // its project's name
 	Status  string `json:"status"`           // running, waiting, or how it ended
 	State   string `json:"state"`

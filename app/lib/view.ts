@@ -2,6 +2,7 @@
 // functions with relative imports, so `npm test` reaches them.
 import { agentName, CHIEF, LEAD, leadOf, outcomes, type Agent, type Ask, type BriefNote, type EventRow, type Heartbeat, type NoteWrite_, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
 import { status, type Status } from './brief';
+import { agentLink, projectLink } from './names';
 import { span, time } from './time';
 
 export { ago, span } from './time';
@@ -136,11 +137,16 @@ const worst = (dots: (Dot | undefined)[]): Dot | undefined =>
   urgency.find((u) => dots.includes(u));
 
 // A node's status is its brief in one line (see lib/brief.ts).
-export type TreeAgent = { id: number; name: string; session_id: string | null; status?: Status };
+export type TreeAgent = { id: number; name: string; session_id: string | null; link: string; status?: Status };
 
 // TreeTask is a task in the tree, with who is on it now and at which step.
+// name is what it goes by; description (and task, as before names) its
+// whole text.
 export type TreeTask = {
   run_id: string;
+  name: string;
+  description: string;
+  link: string;
   task: string;
   status: string;
   state: string;
@@ -152,7 +158,7 @@ export type TreeTask = {
 
 export type TreeProject = {
   effort: string; // the project's name; '' for tasks under no project
-  project?: { id: number; name: string; brief: string; repo: string | null };
+  project?: { id: number; name: string; brief: string; repo: string | null; link: string };
   lead?: TreeAgent;
   tasks: TreeTask[];
   older: number; // tasks that ended a while ago, left out
@@ -182,7 +188,7 @@ export function tree(
   // waiting on them.
   const asking = (scope: string): Dot | undefined => (status(brief(scope))?.you ? 'you' : undefined);
   const named = (a?: Agent): TreeAgent | undefined =>
-    a && { id: a.id, name: agentName(a, projects), session_id: a.session_id, status: status(brief(`agent:${a.id}`)) };
+    a && { id: a.id, name: agentName(a, projects), session_id: a.session_id, link: agentLink(a.id), status: status(brief(`agent:${a.id}`)) };
   const refused = new Set(needs.refused.map((q) => effortOf(q, runs, projects, agents)));
   const dotOf = (r: Run): Dot | undefined => {
     const w = needs.waiting.find((x) => x.run_id === r.run_id);
@@ -195,6 +201,9 @@ export function tree(
       const t = active(r) ? (r.turn ?? r.point) : undefined;
       return {
         run_id: r.run_id,
+        name: r.name,
+        description: r.description,
+        link: r.link,
         task: r.task,
         status: r.status,
         state: r.state,
@@ -208,7 +217,13 @@ export function tree(
     const own = l.project ? `project:${l.project.id}` : undefined;
     return {
       effort: l.effort,
-      project: l.project && { id: l.project.id, name: l.project.name, brief: l.project.brief, repo: l.project.repo },
+      project: l.project && {
+        id: l.project.id,
+        name: l.project.name,
+        brief: l.project.brief,
+        repo: l.project.repo,
+        link: projectLink(l.project.name),
+      },
       lead,
       tasks,
       older: l.older,
