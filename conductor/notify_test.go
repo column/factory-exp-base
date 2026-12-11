@@ -187,8 +187,15 @@ func TestChiefIsTold(t *testing.T) {
 		t.Fatalf("a second tick sent again: %q", got[1:])
 	}
 
-	// The lead leaves its question for Charles: that is new.
+	// The engine failure clears: its key goes, so it is sent again if it
+	// comes back, and nothing is sent.
 	os.Remove(filepath.Join(c.State, engineFailed))
+	tick(t, c)
+	if keys := strings.Join(sentKeys(t, dev), " "); strings.Contains(keys, "tick:") || len(told(f, "chief-1")) != 1 {
+		t.Fatalf("after the hold cleared: kept %s", keys)
+	}
+
+	// The lead leaves its question for Charles: that is new.
 	dev.Do(ctx, "POST", "/api/asks/leave", []byte(`{"run_id":"withlead","wait_seq":3,"why":"only Charles knows which README"}`))
 	tick(t, c)
 	got = told(f, "chief-1")
@@ -196,8 +203,7 @@ func TestChiefIsTold(t *testing.T) {
 		!strings.Contains(got[1], "- Its lead left a question at you for Charles (only Charles knows which README): task withlead (pick a README), project docs") {
 		t.Fatalf("after the lead left it: %q\n%s", got, c.Out)
 	}
-	// The engine failure that went away is no longer kept.
-	if keys := strings.Join(sentKeys(t, dev), " "); strings.Contains(keys, "tick:") || !strings.Contains(keys, "ready:shipped:https://github.com/o/r/pull/7") {
+	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "wait:withlead:3") || !strings.Contains(keys, "ready:shipped:https://github.com/o/r/pull/7") {
 		t.Fatalf("kept = %s", keys)
 	}
 }

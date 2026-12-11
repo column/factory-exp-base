@@ -48,6 +48,14 @@ func (c *Conductor) notifyChief(ctx context.Context, held error) {
 	if !c.NotifyChief || c.JPow == nil {
 		return
 	}
+	// Two ticks that overlap on this box would both send what's new before
+	// either records it, so they take turns.
+	unlock, err := c.lockFile(ctx, "notify.lock", tickWait)
+	if err != nil {
+		fmt.Fprintf(c.Out, "%s tell the chief of staff: %v\n", stamp(), err)
+		return
+	}
+	defer unlock()
 	if err := c.notify(ctx, held); err != nil {
 		fmt.Fprintf(c.Out, "%s tell the chief of staff: %v\n", stamp(), err)
 	}
@@ -97,10 +105,10 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 			sent[it.key] = now
 		}
 	}
-	if base > 0 && len(fresh) == 0 {
-		return nil
+	if base > 0 && len(fresh) == 0 && len(sent) == len(doc.Sent) {
+		return nil // nothing new, and nothing cleared
 	}
-	if base > 0 {
+	if len(fresh) > 0 && base > 0 {
 		sctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 		err := c.JPow.API.Send(sctx, chief.Session, c.noticeMessage(fresh))
 		cancel()
@@ -121,9 +129,10 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	if err := c.App.PutJSONNote(ctx, scope, noticesDoc, string(b), base); err != nil {
 		return fmt.Errorf("record what was sent in %s: %w", noticesDoc, err)
 	}
-	if base == 0 {
+	switch {
+	case base == 0:
 		fmt.Fprintf(c.Out, "%s seeded %d items the chief of staff won't be told about\n", stamp(), len(sent))
-	} else {
+	case len(fresh) > 0:
 		fmt.Fprintf(c.Out, "%s told the chief of staff (agent %d) about %d new items\n", stamp(), chief.ID, len(fresh))
 	}
 	return nil

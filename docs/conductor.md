@@ -119,10 +119,11 @@ The keys sent live in the app, in a JSON document in the chief's own
 notebook, `agent:<chief id>` / `conductor/notices`, not in the state
 directory, because the box a tick runs on can change. The notebook needs no
 new table or migration, which matters while the app isn't deployed with the
-engine, and the chief can read what it was told. The tick writes it with
-`base_version`, so two ticks never both record. It keeps only the keys still
-current, so it doesn't grow with every wait; a hold that clears and comes
-back is sent again.
+engine, and the chief can read what it was told. Ticks on one box take
+turns on `state/notify.lock`, and write the document with `base_version`.
+It keeps only the keys still current, so it doesn't grow with every wait,
+and it is written only when they change; a hold that clears and comes back
+is sent again.
 
 - **No flood on the first tick.** With no document yet (a fresh deploy, or a
   new chief), the tick records every current item as sent and sends nothing.

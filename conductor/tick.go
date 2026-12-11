@@ -389,10 +389,15 @@ func stamp() string { return time.Now().UTC().Format(time.RFC3339) }
 // pass that reads a run between another's turn_started and turn_handle would
 // call the turn lost and start it again.
 func (c *Conductor) lock(ctx context.Context, wait time.Duration) (unlock func(), err error) {
+	return c.lockFile(ctx, "tick.lock", wait)
+}
+
+// lockFile holds an flock on name in the state directory, waiting up to wait.
+func (c *Conductor) lockFile(ctx context.Context, name string, wait time.Duration) (unlock func(), err error) {
 	if err := os.MkdirAll(c.State, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(c.State, "tick.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(c.State, name), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
