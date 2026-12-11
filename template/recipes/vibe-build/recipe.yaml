@@ -1,0 +1,24 @@
+# Quick, low-stakes building: one builder turn opens a draft PR, a script
+# checks it is a small draft, and only a larger diff gets one quick review.
+# No CI wait and no in-turn review.
+name: vibe-build
+description: >-
+  Quick, low-stakes change in one builder turn: a draft PR with no CI wait,
+  and a quick review only when the diff is larger. Much faster than
+  build-review. For small fixes, UI tweaks, copy and docs. Use build-review
+  for anything risky: data, money, migrations, auth, the conductor, or a
+  change you'd want CI and a full review on.
+roles:
+  builder:  {prompt: builder.md, provider: jpow, access: write, resume: true}
+  reviewer: {prompt: reviewer.md, provider: jpow}
+start: build
+escalate: you
+max_turns: 8
+states:
+  build:     {actor: builder, next: gate}
+  gate:      {run: 'sh recipe/gate.sh', timeout: 5m, on: {small: done, review: review, fail: fix}, max: 3}
+  review:    {actor: reviewer, on: {approve: done, changes: fix}, max: 2}
+  fix:       {actor: builder, next: gate}
+  you:       {actor: human, on: {go: build, drop: cancelled}}
+  done:      {final: succeeded}
+  cancelled: {final: cancelled}
