@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"agentloops/internal/runner"
+	"factory/loops/runner"
 )
 
 // The test binary doubles as the loop command, so a test can SIGKILL a real

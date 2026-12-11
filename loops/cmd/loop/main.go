@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"time"
 
-	"agentloops/internal/provider"
-	"agentloops/internal/recipe"
-	"agentloops/internal/runner"
+	"factory/loops/provider"
+	"factory/loops/recipe"
+	"factory/loops/runner"
 )
 
 const usage = `usage:

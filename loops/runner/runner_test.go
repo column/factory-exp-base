@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"agentloops/internal/provider"
-	"agentloops/internal/recipe"
+	"factory/loops/provider"
+	"factory/loops/recipe"
 )
 
 // fake is an in-process provider. Its turns outlive a runner, like a detached
@@ -127,7 +127,7 @@ func newRunner(t *testing.T, r *recipe.Recipe, f *fake) *Runner {
 
 func reference(t *testing.T) *recipe.Recipe {
 	t.Helper()
-	r, err := recipe.Load("../../examples/build-review/recipe.yaml")
+	r, err := recipe.Load("../examples/build-review/recipe.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

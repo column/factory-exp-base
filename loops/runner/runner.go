@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"agentloops/internal/provider"
-	"agentloops/internal/recipe"
+	"factory/loops/provider"
+	"factory/loops/recipe"
 )
 
 const (

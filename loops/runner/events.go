@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"agentloops/internal/provider"
+	"factory/loops/provider"
 )
 
 // Event types in events.jsonl.
