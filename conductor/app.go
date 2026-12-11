@@ -84,6 +84,7 @@ type Run struct {
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 	PR      string `json:"pr,omitempty"`
+	PRState string `json:"pr_state,omitempty"` // merged or closed, once the PR check saw it
 	WaitSeq int    `json:"wait_seq,omitempty"` // the waiting event's seq, when waiting
 }
 
@@ -192,17 +193,24 @@ func (a App) Runs(ctx context.Context) ([]Run, error) {
 
 // Events returns a run's events in seq order.
 func (a App) Events(ctx context.Context, run string) ([]runner.Event, error) {
-	var out struct{ Events []eventRow }
-	if err := a.call(ctx, "GET", "/api/events?run="+url.QueryEscape(run), nil, &out); err != nil {
+	rows, err := a.eventRows(ctx, run)
+	if err != nil {
 		return nil, err
 	}
-	events := make([]runner.Event, len(out.Events))
-	for i, row := range out.Events {
+	events := make([]runner.Event, len(rows))
+	for i, row := range rows {
 		if err := json.Unmarshal(row.Data, &events[i]); err != nil {
 			return nil, fmt.Errorf("run %s event %d: %w", run, row.Seq, err)
 		}
 	}
 	return events, nil
+}
+
+// eventRows returns a run's events as the app stores them.
+func (a App) eventRows(ctx context.Context, run string) ([]eventRow, error) {
+	var out struct{ Events []eventRow }
+	err := a.call(ctx, "GET", "/api/events?run="+url.QueryEscape(run), nil, &out)
+	return out.Events, err
 }
 
 // Append adds one event. The app keeps each owner's (run, seq) unique, so a
@@ -212,9 +220,14 @@ func (a App) Append(ctx context.Context, run string, ev runner.Event) error {
 	if err != nil {
 		return err
 	}
-	err = a.call(ctx, "POST", "/api/events", eventRow{RunID: run, Seq: ev.Seq, Type: ev.Type, Data: data}, nil)
+	return a.appendRow(ctx, eventRow{RunID: run, Seq: ev.Seq, Type: ev.Type, Data: data})
+}
+
+// appendRow adds one event as the app stores it, as Append does.
+func (a App) appendRow(ctx context.Context, row eventRow) error {
+	err := a.call(ctx, "POST", "/api/events", row, nil)
 	if se := (*StatusError)(nil); errors.As(err, &se) && se.Status == 409 {
-		return fmt.Errorf("run %s event %d: %w", run, ev.Seq, runner.ErrSeqTaken)
+		return fmt.Errorf("run %s event %d: %w", row.RunID, row.Seq, runner.ErrSeqTaken)
 	}
 	return err
 }

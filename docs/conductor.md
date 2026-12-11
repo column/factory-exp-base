@@ -132,6 +132,28 @@ task's repo (`owner/name`) and, optionally, the base branch; without one the
 agent branches from the repo's default branch. Dev mode has no jpow
 provider, so recipes that use it can't start there.
 
+## The PR check
+
+Each tick, after it drives the runs, the conductor reads every run's PR
+(`conductor/prs.go`) with `gh pr view <pr> --json state,commits`, until the
+PR merges or closes. Only ticks check, not the watcher, so gh is called once
+per open PR per tick. It appends to the run, through `POST /api/events` with
+the run's next seq:
+
+- `intervention` with `kind: "hand_fix"` for each commit on the PR without
+  a `Factory-Run: <task id>` trailer naming the run, once per sha. Builders
+  add the trailer to every commit, so a commit without it is a fix made by
+  hand.
+- `intervention` with `kind: "closed_pr"` when the PR closed without
+  merging, and `pr_merged` when it merged. Either one ends the check for the
+  run (`GET /api/runs` shows it as `pr_state`).
+
+These events don't move the run: a run waiting on you stays waiting, and an
+answer to its wait still applies. `GET /api/interventions` counts them with
+the answers and stops already in the events. A gh failure (not installed,
+not signed in, a PR it can't see) fails the tick's heartbeat and leaves the
+other runs' checks alone. Dev mode has no PR check.
+
 ## Updating itself
 
 Merging to main is the only step. Each tick:

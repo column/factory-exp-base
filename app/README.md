@@ -106,6 +106,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `GET /api/events?run=` | A run's event log |
 | `POST /api/events` | Appends one event; 409 when the run already has that seq |
 | `GET /api/runs` | One line per run, folded from the events |
+| `GET /api/interventions?since=<RFC3339>` | Every time you had to step in since then (default: the last 24 hours), for the mandate: `{since, interventions: [{kind, run_id, project, at, pr, detail}], merged_prs}`, sorted by `at`. `kind` is `answer` (yours, not a lead's), `interrupt` (a stop, or what you did in an agent's session during its turn), `hand_fix` and `closed_pr` (from the conductor's PR check), `failed` (ended failed or out of turns), or `stalled`: running or waiting with no event for 24 hours, or succeeded with its PR still open 3 days after. A stall is listed while it lasts, at the time it began, which may be before `since`. `merged_prs` counts run PRs merged since. Weights are the reader's |
 
 The handlers are plain functions in `lib/api.ts`; `lib/view.ts` and
 `lib/graph.ts` shape them for the pages. `conductor/dev.go` emulates this API
@@ -118,6 +119,11 @@ migrations in `drizzle/`):
 
 - `events`: each run's event log, unique on `(owner, run_id, seq)`. That key
   is what stops two conductors (or a tick and a watcher) from driving one run.
+  Besides the runner's events, the conductor's PR check appends
+  `intervention` (`kind` `hand_fix` or `closed_pr`, with `pr`, `sha` and
+  `detail`) and `pr_merged`, which don't move the run. Interventions are
+  read from here: answers and stops are already events, so there is no
+  table of their own.
 - `requests`: starts, answers, stops and new agents (`create_agent`), with
   when each was applied and the error when it couldn't be.
 - `recipes`: the recipe graphs and agent roles your conductor last posted,

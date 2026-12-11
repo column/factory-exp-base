@@ -230,6 +230,7 @@ export type Run = {
   state: string;
   reason?: string;
   pr?: string;
+  pr_state?: 'merged' | 'closed'; // once the conductor saw its PR merge or close
   wait_seq?: number; // the waiting event's seq, when waiting
   started_at: string;
   updated_at: string;
@@ -523,6 +524,10 @@ type EventData = {
   outcome?: string;
   note?: string;
   by?: string;
+  kind?: string; // an intervention's
+  sha?: string;
+  pr?: string;
+  detail?: string;
   handle?: { session?: string; url?: string };
   result?: {
     status?: string;
@@ -548,11 +553,24 @@ export type Step =
 
 type Folded = { run: Run; steps: Step[]; open: Map<number, Turn> };
 
+// INTERVENTION and PR_MERGED are the events the conductor's PR check adds
+// to a run, even after it ended: a hand fix or a closed PR, and a merge.
+// They don't move the run.
+export const INTERVENTION = 'intervention';
+export const PR_MERGED = 'pr_merged';
+
 // fold applies one event to a run and its history.
 function fold(f: Folded, row: EventRow) {
   const ev = (row.data ?? {}) as EventData;
   const at = ev.time ?? '';
   const r = f.run;
+  if (row.type === PR_MERGED || row.type === INTERVENTION) {
+    // A PR that merged or closed ends the check only while it is the run's.
+    const mine = !ev.pr || ev.pr === r.pr;
+    if (mine && row.type === PR_MERGED) r.pr_state = 'merged';
+    if (mine && ev.kind === 'closed_pr') r.pr_state = 'closed';
+    return;
+  }
   if (at) r.updated_at = at;
   r.status = 'running';
   delete r.wait_seq;
@@ -613,7 +631,10 @@ function fold(f: Folded, row: EventRow) {
         t.session ??= res.session || undefined;
       }
       if (r.turn === t) delete r.turn;
-      if (res.fields?.pr) r.pr = res.fields.pr;
+      if (res.fields?.pr && res.fields.pr !== r.pr) {
+        r.pr = res.fields.pr;
+        delete r.pr_state; // a new PR, checked afresh
+      }
       break;
     }
     case 'limit_spent':
@@ -706,6 +727,106 @@ export function stepIns(events: EventRow[]): StepIn[] {
     }
   }
   return out;
+}
+
+export type InterventionKind = 'answer' | 'interrupt' | 'hand_fix' | 'closed_pr' | 'failed' | 'stalled';
+
+// Intervention is a time the person had to step in, or work that failed or
+// stalled without them, as the mandate reads it.
+export type Intervention = {
+  kind: InterventionKind;
+  run_id: string;
+  project: string | null;
+  at: string;
+  pr: string | null;
+  detail: string;
+};
+
+// STALLED_RUN is how long an open run goes without an event before it is
+// stalled; STALLED_PR is how long a succeeded run's PR stays open after.
+export const STALLED_RUN = 24 * 3600_000;
+export const STALLED_PR = 3 * 24 * 3600_000;
+
+const oneLine = (s: string, max = 200) => {
+  s = s.replace(/\s+/g, ' ').trim();
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+};
+
+// interventions lists what the events say the person had to do since
+// `since`: answers they gave (not a lead's), stops and what they did in an
+// agent's session (interrupts), and the hand fixes and closed PRs the
+// conductor recorded. It adds the runs that ended failed or out of turns
+// since then, and every run stalled now: open with no event for
+// STALLED_RUN, or succeeded with its PR unmerged STALLED_PR after. A stall
+// is at the time it began, which may be before since. merged_prs counts the
+// run PRs that merged since.
+export function interventions(events: EventRow[], since: Date, now = new Date()): { interventions: Intervention[]; merged_prs: number } {
+  const byRun = new Map<string, EventRow[]>();
+  for (const row of events) {
+    const list = byRun.get(row.run_id) ?? [];
+    list.push(row);
+    byRun.set(row.run_id, list);
+  }
+  const out: Intervention[] = [];
+  let merged = 0;
+  const inWindow = (at: string) => {
+    const t = Date.parse(at);
+    return t >= since.getTime() && t <= now.getTime();
+  };
+  for (const rows of byRun.values()) {
+    const { run } = history(rows)!;
+    const base = { run_id: run.run_id, project: run.effort || null };
+    const add = (kind: InterventionKind, at: string, detail: string, pr = run.pr) => {
+      if (inWindow(at)) out.push({ kind, ...base, at, pr: pr || null, detail: oneLine(detail) });
+    };
+    let state = '';
+    for (const row of rows) {
+      const ev = (row.data ?? {}) as EventData;
+      const at = ev.time ?? '';
+      if (row.type === 'state_entered') state = ev.state ?? '';
+      if (row.type === 'answer' && ev.by !== LEAD) {
+        add('answer', at, `answered ${ev.state ?? state} with ${ev.outcome ?? ''}${ev.note ? `: ${ev.note}` : ''}`);
+      }
+      const people = row.type === 'turn_finished' ? (ev.result?.interventions ?? []) : [];
+      if (people.length) {
+        const more = people.length > 1 ? ` (+${people.length - 1} more)` : '';
+        add('interrupt', at, `in turn ${ev.turn ?? ''} (${ev.state ?? state}): ${people[0]}${more}`);
+      }
+      if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason) add('interrupt', at, ev.reason);
+      if (row.type === 'run_ended' && (ev.end === 'failed' || ev.end === 'exhausted')) {
+        add('failed', at, `${ev.end}${ev.reason ? `: ${ev.reason}` : ''}`);
+      }
+      if (row.type === INTERVENTION && (ev.kind === 'hand_fix' || ev.kind === 'closed_pr')) {
+        add(ev.kind, at, ev.detail ?? ev.kind, ev.pr || run.pr);
+      }
+      if (row.type === PR_MERGED && inWindow(at)) merged++;
+    }
+    const last = Date.parse(run.updated_at);
+    if (Number.isNaN(last)) continue;
+    let stalled: { at: number; detail: string } | undefined;
+    if ((run.status === 'running' || run.status === 'waiting') && now.getTime() - last >= STALLED_RUN) {
+      stalled = { at: last + STALLED_RUN, detail: `${run.status} in ${run.state} with no event since ${run.updated_at}` };
+    } else if (run.status === 'succeeded' && run.pr && !run.pr_state && now.getTime() - last >= STALLED_PR) {
+      stalled = { at: last + STALLED_PR, detail: `succeeded ${run.updated_at}; its PR is still open` };
+    }
+    if (stalled) {
+      out.push({ kind: 'stalled', ...base, at: new Date(stalled.at).toISOString(), pr: run.pr || null, detail: oneLine(stalled.detail) });
+    }
+  }
+  out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return { interventions: out, merged_prs: merged };
+}
+
+const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i;
+
+// GET /api/interventions?since=<RFC3339>: interventions since then, by
+// default in the last 24 hours, and how many run PRs merged. The mandate
+// weighs them; this doesn't.
+export async function getInterventions(repo: Repo, owner: string, url: URL, now = new Date()): Promise<Result> {
+  const raw = url.searchParams.get('since');
+  const since = raw ? new Date(raw) : new Date(now.getTime() - 24 * 3600_000);
+  if (raw && (!rfc3339.test(raw) || Number.isNaN(since.getTime()))) return bad('since must be an RFC3339 time');
+  return ok({ since: since.toISOString(), ...interventions(await repo.events(owner), since, now) });
 }
 
 // outcomes lists the outcomes a person can answer a state with.
