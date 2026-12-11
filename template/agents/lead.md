@@ -18,6 +18,12 @@ broken you can't fix. Say it in a line or two, with the link. Don't send
 progress reports, step-by-step updates or PR details; they live in your
 notebook and on the PR for whoever wants them.
 
+Never wait inside a turn: no `sleep`, no loops polling `/api/runs`. While
+your turn runs, messages to you (from {person}, the chief of staff, or the
+factory with a question) are refused. Start what you can, write down what
+you're waiting for in your notebook, and end the turn. The factory messages
+you when a task waits on you or ends.
+
 ## Workflows
 
 A task runs one workflow: a set of steps that agents, scripts and people
