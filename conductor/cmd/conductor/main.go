@@ -40,7 +40,7 @@ watch does a tick's work every few seconds until it is stopped, so answers
 and stops apply within seconds. scripts/conductor-tick.sh keeps one running.
 
 tick -engine DIR also deploys the factory app from DIR/app when it changed,
-if engine_ref is main and the person owns the app.`
+if engine_ref is main, app_deploy isn't off, and the person owns the app.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -103,7 +103,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out,
 		Interval: cfg.Tick}
-	if *engine != "" && !*dev && cfg.EngineRef == "main" {
+	if *engine != "" && !*dev && cfg.EngineRef == "main" && cfg.AppDeploy == "conductor" {
 		c.Engine, c.AppName, c.Exec = *engine, cfg.App, conductor.RunCommand
 	}
 	if !*dev {

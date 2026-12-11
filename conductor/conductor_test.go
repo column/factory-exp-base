@@ -481,3 +481,25 @@ func TestRecipesFixture(t *testing.T) {
 		t.Fatalf("app/test/recipes.json is out of date; it should be:\n%s", want)
 	}
 }
+
+func TestAppDeploySetting(t *testing.T) {
+	for _, tc := range []struct{ line, want, err string }{
+		{"", "conductor", ""},
+		{"app_deploy: conductor\n", "conductor", ""},
+		{"app_deploy: off\n", "off", ""},
+		{"app_deploy: laptop\n", "", "want conductor or off"},
+	} {
+		repo := t.TempDir()
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+tc.line), 0o644)
+		cfg, err := LoadConfig(repo)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: err = %v", tc.line, err)
+			}
+			continue
+		}
+		if err != nil || cfg.AppDeploy != tc.want {
+			t.Errorf("%q: %q, %v", tc.line, cfg.AppDeploy, err)
+		}
+	}
+}
