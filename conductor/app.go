@@ -136,8 +136,8 @@ func (a App) Events(ctx context.Context, run string) ([]runner.Event, error) {
 	return events, nil
 }
 
-// Append adds one event. The app keeps (run, seq) unique, so a seq another
-// writer already took fails with runner.ErrSeqTaken.
+// Append adds one event. The app keeps each owner's (run, seq) unique, so a
+// seq another writer already took fails with runner.ErrSeqTaken.
 func (a App) Append(ctx context.Context, run string, ev runner.Event) error {
 	data, err := json.Marshal(ev)
 	if err != nil {
@@ -156,8 +156,8 @@ const appendTimeout = 30 * time.Second
 
 // AppStore is one run's runner.Store: its events in the app, and its turn
 // artifacts in the run's local directory, next to the turn files the
-// providers write. It takes no lock: the app's unique (run, seq) stops a
-// second writer.
+// providers write. It takes no lock: the app's unique (owner, run, seq)
+// stops a second writer.
 type AppStore struct {
 	App App
 	Run string

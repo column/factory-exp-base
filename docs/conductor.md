@@ -13,7 +13,8 @@ A tick:
 3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next tick;
 4. exits.
 
-Every run's events live in the app, which keeps `(run, seq)` unique, so a
+Every run's events live in the app, which keeps each person's `(run, seq)`
+unique, and a tick holds a lock in the state directory while it runs, so a
 missed, repeated or overlapping tick repeats nothing. Each run's copy of its
 recipe and its turn files (hand-offs, results, script logs) stay on the box
 under `factory/state/runs/<run>/`. Script turns run in that directory; a

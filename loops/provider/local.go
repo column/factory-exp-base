@@ -49,8 +49,13 @@ func decodeProc(h Handle) (proc, error) {
 	return p, err
 }
 
+// turnDir is absolute: a turn's wrapper runs in its worktree, and the handle
+// outlives this runner's working directory.
 func (l Local) turnDir(turn int) (string, error) {
-	dir := filepath.Join(l.RunDir, "turns", strconv.Itoa(turn))
+	dir, err := filepath.Abs(filepath.Join(l.RunDir, "turns", strconv.Itoa(turn)))
+	if err != nil {
+		return "", err
+	}
 	return dir, os.MkdirAll(dir, 0o755)
 }
 
@@ -68,7 +73,7 @@ func (l Local) path(ref string) string { return filepath.Join(l.RunDir, ref) }
 // Worktree returns the local checkout of a workspace, adding it on first use.
 func (l Local) Worktree(ws Workspace) (string, error) {
 	if l.Workdir != "" {
-		return l.Workdir, nil
+		return filepath.Abs(l.Workdir)
 	}
 	dir := filepath.Join(l.Home, "worktrees", strings.ReplaceAll(ws.Branch, "/", "-"))
 	if _, err := os.Stat(dir); err == nil {
