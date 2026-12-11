@@ -38,6 +38,9 @@ type Config struct {
 	// migration, or "off", where something else does and the tick neither
 	// uploads nor checks migrations.
 	AppDeploy string `yaml:"app_deploy"`
+	// NotifyChief is whether each tick messages the chief of staff's
+	// session about what may need the person: "on" (the default) or "off".
+	NotifyChief string `yaml:"notify_chief"`
 }
 
 // LoadConfig reads factory.yaml from a person's repo checkout.
@@ -61,6 +64,13 @@ func LoadConfig(repo string) (Config, error) {
 	case "conductor", "off":
 	default:
 		return c, fmt.Errorf("factory.yaml: app_deploy is %q; want conductor or off", c.AppDeploy)
+	}
+	switch c.NotifyChief {
+	case "":
+		c.NotifyChief = "on"
+	case "on", "off":
+	default:
+		return c, fmt.Errorf("factory.yaml: notify_chief is %q; want on or off", c.NotifyChief)
 	}
 	return c, nil
 }
@@ -86,6 +96,10 @@ type Conductor struct {
 	Engine  string
 	AppName string
 	Exec    Exec
+
+	// NotifyChief has each tick message the chief of staff's session about
+	// what may need the person (see notify.go).
+	NotifyChief bool
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
@@ -113,7 +127,9 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	unlock()
 	// What keeps the factory from updating itself goes first: the app keeps
 	// the first 1024 characters of a heartbeat's error.
-	err = errors.Join(c.updates(ctx), err)
+	held := c.updates(ctx)
+	err = errors.Join(held, err)
+	c.notifyChief(ctx, held)
 	if berr := c.beat(ctx, "tick", c.Interval, start, err); berr != nil {
 		err = errors.Join(err, fmt.Errorf("record the tick: %w", berr))
 	}

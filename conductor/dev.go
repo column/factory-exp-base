@@ -50,11 +50,14 @@ type devState struct {
 	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
 	Agents     []Agent                    `json:"agents,omitempty"`
 	Asks       []Ask                      `json:"asks,omitempty"`
+	Notes      []Note                     `json:"notes,omitempty"`
 }
 
 var (
 	appliedPath      = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
 	agentSessionPath = regexp.MustCompile(`^/api/agents/(\d+)/session$`)
+	notePath         = regexp.MustCompile(`^/api/notebook/(\d+)$`)
+	noteScopePattern = regexp.MustCompile(`^(factory|project:.+|agent:\d+)$`)
 )
 
 // Do serves one API call.
@@ -74,7 +77,7 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 	}
 	var out any
 	switch route := method + " " + u.Path; {
-	case route == "GET /api/requests":
+	case route == "GET /api/requests" && u.Query().Get("pending") == "1":
 		pending := []Request{}
 		for _, r := range st.Requests {
 			if r.AppliedAt == nil {
@@ -82,6 +85,12 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			}
 		}
 		out = map[string]any{"requests": pending}
+	case route == "GET /api/requests":
+		recent := []devRequest{}
+		for i := len(st.Requests) - 1; i >= 0 && len(recent) < 100; i-- {
+			recent = append(recent, st.Requests[i])
+		}
+		out = map[string]any{"requests": recent}
 	case method == "POST" && appliedPath.MatchString(u.Path):
 		id, _ := strconv.ParseInt(appliedPath.FindStringSubmatch(u.Path)[1], 10, 64)
 		var in struct{ Error string }
@@ -147,6 +156,67 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			st.Asks = append(st.Asks, in)
 		}
 		out = map[string]bool{"ok": true}
+	case route == "POST /api/asks/leave":
+		var in struct {
+			RunID   string `json:"run_id"`
+			WaitSeq int    `json:"wait_seq"`
+			Why     string `json:"why"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil || in.RunID == "" || in.WaitSeq < 1 || in.Why == "" {
+			return nil, &StatusError{Status: 400, Body: "run_id, wait_seq and why are required"}
+		}
+		i := slices.IndexFunc(st.Asks, func(a Ask) bool { return a.RunID == in.RunID && a.WaitSeq == in.WaitSeq })
+		if i < 0 {
+			return nil, &StatusError{Status: 404, Body: "no such question"}
+		}
+		now := time.Now().UTC()
+		st.Asks[i].LeftAt, st.Asks[i].Why = &now, in.Why
+		out = map[string]bool{"ok": true}
+	case route == "GET /api/notebook":
+		scope := u.Query().Get("scope")
+		if scope != "" && !noteScopePattern.MatchString(scope) {
+			return nil, &StatusError{Status: 400, Body: "bad scope"}
+		}
+		notes := []Note{}
+		for _, n := range st.Notes {
+			if scope == "" || n.Scope == scope {
+				n.Body = ""
+				notes = append(notes, n)
+			}
+		}
+		out = map[string]any{"notes": notes}
+	case method == "GET" && notePath.MatchString(u.Path):
+		id, _ := strconv.ParseInt(notePath.FindStringSubmatch(u.Path)[1], 10, 64)
+		i := slices.IndexFunc(st.Notes, func(n Note) bool { return n.ID == id })
+		if i < 0 {
+			return nil, &StatusError{Status: 404, Body: "no such document"}
+		}
+		out = st.Notes[i]
+	case route == "PUT /api/notebook":
+		// Writes by scope and name only, the way the conductor does.
+		var in struct {
+			Scope, Name string
+			Body        json.RawMessage
+			Base        *int `json:"base_version"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil || !noteScopePattern.MatchString(in.Scope) || in.Name == "" || in.Body == nil {
+			return nil, &StatusError{Status: 400, Body: "scope, name and body are required"}
+		}
+		var text string
+		if json.Unmarshal(in.Body, &text) != nil {
+			text = string(in.Body)
+		}
+		i := slices.IndexFunc(st.Notes, func(n Note) bool { return n.Scope == in.Scope && n.Name == in.Name })
+		switch {
+		case in.Base != nil && i < 0 && *in.Base != 0, in.Base != nil && i >= 0 && st.Notes[i].Version != *in.Base:
+			return nil, &StatusError{Status: 409, Body: "the document changed since that version: read it again"}
+		case i < 0:
+			st.Notes = append(st.Notes, Note{ID: int64(len(st.Notes) + 1), Scope: in.Scope, Name: in.Name})
+			i = len(st.Notes) - 1
+		}
+		st.Notes[i].Body = text
+		st.Notes[i].Version++
+		out = map[string]any{"ok": true, "id": st.Notes[i].ID, "version": st.Notes[i].Version}
 	case route == "GET /api/agents":
 		out = map[string]any{"agents": append([]Agent{}, st.Agents...)}
 	case method == "POST" && agentSessionPath.MatchString(u.Path):
