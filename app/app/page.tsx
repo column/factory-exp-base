@@ -1,30 +1,34 @@
-import { Agents } from '@/components/agents';
-import { CommandBar } from '@/components/command-bar';
+import { redirect } from 'next/navigation';
+
+import { Asks } from '@/components/asks';
 import { HealthDot } from '@/components/health-dot';
 import { Keys } from '@/components/keys';
-import { NeedsYou } from '@/components/needs-you';
-import { RunMap } from '@/components/run-map';
+import { LeadSlot } from '@/components/lead-slot';
+import { NewProject } from '@/components/new-project';
+import { projectHref, ProjectRail } from '@/components/project-rail';
 import { RunPanel } from '@/components/run-panel';
 import { RunSheet } from '@/components/run-sheet';
+import { Tasks } from '@/components/tasks';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-import { Kbd } from '@/components/ui/kbd';
-import { deriveRuns, history, LEAD, runIdPattern } from '@/lib/api';
+import { deriveRuns, history, LEAD, runIdPattern, type RequestRow } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
 import { health, lanes, needsYou } from '@/lib/view';
 
-// The command view: whether the factory is healthy, what needs the person,
-// and every project with its tasks on the way through their workflows.
-// ?run= opens one task's history beside it.
+// The command view: the person's projects down the left, and the selected
+// one's lead to talk to, with what waits on them there above it and its
+// tasks folded away below. ?project= picks the project; ?run= opens a task
+// beside it.
 export const dynamic = 'force-dynamic';
+
+const screen = 'h-[calc(100svh_-_var(--column-nav-height,0px))]';
 
 export default async function Command({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const session = await getCurrentSession();
-  if (!session) return <NoUser />;
+  if (!session) return <Padded><NoUser /></Padded>;
   const owner = session.user;
-  const { run: open, all } = await searchParams;
+  const { project: picked, run: open, all } = await searchParams;
   const now = new Date();
   let data;
   try {
@@ -43,49 +47,91 @@ export default async function Command({ searchParams }: { searchParams: Promise<
     data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects, openEvents };
   } catch (err) {
     logger.warn({ err }, 'failed to load the command view');
-    return <NoDatabase error={err instanceof Error ? err.message : String(err)} />;
+    return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
   const { runs, recipes, roles, agents, asks, pending, recent, beats, projects, openEvents } = data;
-  const map = lanes(runs, projects, now, all === '1', agents);
+  const rail = lanes(runs, projects, now, all === '1', agents);
+  const canLead = roles.includes(LEAD);
+  const pulse = health(beats, now);
+  const dot = <HealthDot health={pulse} now={now} />;
+
+  if (rail.length === 0) {
+    return (
+      <div className={`relative grid place-items-center ${screen}`}>
+        <div className="absolute top-4 right-4">{dot}</div>
+        <NewProject canLead={canLead} />
+      </div>
+    );
+  }
+  // A bare / goes to a project, so the page never swaps leads under the
+  // person as projects come and go.
+  const lane = rail.find((l) => l.effort === picked);
+  if (!lane) redirect(projectHref(rail[0].effort));
+
+  // A refused request belongs to its task's project, or its agent's.
+  const effortOf = (q: RequestRow) => {
+    const d = (q.data ?? {}) as { effort?: string; agent_id?: number };
+    const agent = agents.find((a) => a.id === d.agent_id);
+    return (
+      runs.find((r) => r.run_id === q.run_id)?.effort ??
+      d.effort ??
+      projects.find((p) => agent && p.id === agent.project_id)?.name ??
+      ''
+    );
+  };
+  const needs = needsYou(runs, recipes, pending, recent, now, asks);
+  // A question the lead has been asked and hasn't left for the person isn't
+  // theirs yet: it shows above the lead, without a dot.
+  const attention = new Set(
+    [...needs.waiting.filter((r) => r.lead !== 'asked'), ...needs.ended].map((r) => r.effort).concat(needs.refused.map(effortOf)),
+  );
+  const refused = needs.refused
+    .filter((q) => effortOf(q) === lane.effort)
+    .map((q) => ({ ...q, task: runs.find((r) => r.run_id === q.run_id)?.task }));
   const opened = history(openEvents);
 
-  const pulse = health(beats, now);
   return (
-    <div className="space-y-6">
+    <div className={`flex ${screen}`}>
       <Keys />
-      <header className="flex items-center gap-2">
-        <h1 className="text-headline">Command</h1>
-        <HealthDot health={pulse} now={now} />
-      </header>
-      <div className="space-y-1.5">
-        <CommandBar recipes={recipes} projects={projects} roles={roles} />
-        <div className="flex flex-wrap gap-3 text-paragraph-sm text-muted-foreground">
-          <span>
-            <Kbd>j</Kbd> <Kbd>k</Kbd> move
-          </span>
-          <span>
-            <Kbd>↵</Kbd> open
-          </span>
-          <span>
-            <Kbd>o</Kbd> open its agent
-          </span>
-          <span>
-            <Kbd>n</Kbd> new task
-          </span>
-        </div>
+      <ProjectRail
+        lanes={rail}
+        selected={lane.effort}
+        attention={attention}
+        roles={roles}
+        projects={projects}
+        agents={agents}
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+        <header className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-headline-sm">{lane.effort || 'Unfiled'}</h1>
+            {lane.project?.brief || !lane.project ? (
+              <p className="truncate text-paragraph-sm text-muted-foreground" title={lane.project?.brief}>
+                {lane.project ? lane.project.brief : 'Tasks filed under no project'}
+              </p>
+            ) : null}
+          </div>
+          {dot}
+        </header>
+        {pulse.failed ? (
+          <p
+            className="truncate rounded-md border border-destructive/30 px-3 py-1.5 text-paragraph-sm text-destructive"
+            title={pulse.failed}
+          >
+            The factory needs a look: {pulse.failed.split('\n')[0]}
+          </p>
+        ) : null}
+        <Asks waiting={needs.waiting.filter((r) => r.effort === lane.effort)} refused={refused} />
+        {lane.project ? <LeadSlot key={lane.project.id} project={lane.project} lead={lane.lead} canLead={canLead} /> : null}
+        <Tasks
+          key={lane.effort}
+          runs={lane.runs}
+          older={lane.older}
+          more={all === '1' ? undefined : `${projectHref(lane.effort)}&all=1`}
+          open={!lane.project}
+          now={now}
+        />
       </div>
-      <NeedsYou needs={needsYou(runs, recipes, pending, recent, now, asks)} now={now} failed={pulse.failed} since={pulse.tick?.at} />
-      {map.length ? (
-        <RunMap lanes={map} recipes={recipes} now={now} all={all === '1'} canLead={roles.includes(LEAD)} />
-      ) : (
-        <Empty className="rounded-lg border py-16">
-          <EmptyHeader>
-            <EmptyTitle>Nothing yet</EmptyTitle>
-            <EmptyDescription>Make a project, then start a task in it from the bar above.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      )}
-      <Agents agents={agents} projects={projects} now={now} />
       {opened ? (
         <RunSheet>
           <RunPanel
@@ -99,4 +145,8 @@ export default async function Command({ searchParams }: { searchParams: Promise<
       ) : null}
     </div>
   );
+}
+
+function Padded({ children }: { children: React.ReactNode }) {
+  return <div className="mx-auto w-full max-w-[1180px] px-6 py-10">{children}</div>;
 }

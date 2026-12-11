@@ -2,11 +2,11 @@
 
 import { revalidatePath } from 'next/cache';
 
-import { agentInput, LEAD, newRunId, projectInput, runIdPattern } from '@/lib/api';
+import { agentInput, LEAD, projectInput, runIdPattern } from '@/lib/api';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
 
-// Starts, answers, stops and new agents only record requests: the person's
+// Answers, stops and new agents only record requests: the person's
 // conductor applies them. Projects and agents' rows live in the app.
 
 async function owner(): Promise<string> {
@@ -25,20 +25,6 @@ function runId(form: FormData): string {
   const id = field(form, 'run_id');
   if (!runIdPattern.test(id)) throw new Error('bad task id');
   return id;
-}
-
-// startRun starts a task: a run of a recipe, filed under a project, whose
-// name becomes the run's effort, in the project's repo.
-export async function startRun(form: FormData) {
-  const who = await owner();
-  const recipe = field(form, 'recipe', 64);
-  const task = field(form, 'task');
-  const effort = field(form, 'project', 64);
-  if (!recipe || !task) throw new Error('a task needs a workflow and what to do');
-  const project = effort ? (await dbRepo.projects(who)).find((p) => p.name === effort) : undefined;
-  if (effort && !project) throw new Error(`no project ${effort}`);
-  await dbRepo.addRequest(who, 'start', newRunId(), { recipe, task, effort, repo: project?.repo ?? '' });
-  revalidatePath('/');
 }
 
 // answerRun carries the seq of the wait it answers, so the conductor can

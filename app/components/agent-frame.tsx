@@ -8,17 +8,38 @@ import { cn } from '@/lib/utils';
 // doesn't refuse framing, so the page runs as the person. Open in Home stays
 // for a bigger window, or for when the frame doesn't load. href must be a
 // Home session link (homeSession or homeUrl make one); anything else draws
-// nothing.
-export function AgentFrame({ href, title, className }: { href?: string; title: string; className?: string }) {
+// nothing. With fill, the frame takes the height its container gives it;
+// children go beside Open in Home.
+export function AgentFrame({
+  href,
+  title,
+  fill,
+  className,
+  children,
+}: {
+  href?: string;
+  title: string;
+  fill?: boolean;
+  className?: string;
+  children?: React.ReactNode;
+}) {
   const url = homeUrl(href);
   if (!url) return null;
   return (
-    <div className={cn('space-y-1.5', className)}>
-      <iframe src={url} title={title} loading="lazy" className="h-[28rem] w-full rounded-md border bg-background" />
-      <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-paragraph-sm text-primary hover:underline">
-        Open in Home
-        <ArrowUpRight className="size-3.5" />
-      </a>
+    <div className={cn('flex flex-col gap-1.5', className)}>
+      <iframe
+        src={url}
+        title={title}
+        loading="lazy"
+        className={cn('w-full rounded-md border bg-background', fill ? 'min-h-0 flex-1' : 'h-[28rem]')}
+      />
+      <div className="flex items-center gap-4 text-paragraph-sm">
+        <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-primary hover:underline">
+          Open in Home
+          <ArrowUpRight className="size-3.5" />
+        </a>
+        {children}
+      </div>
     </div>
   );
 }

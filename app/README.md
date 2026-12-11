@@ -19,27 +19,34 @@ for its owner. Its data is the `factory_exp` schema
 
 ## What it does
 
-The UI says project, task, workflow, step and agent; the code and API say
-effort, run, recipe, state and session.
+The UI says project, task, step and agent; the code and API say effort, run,
+state and session. Workflows (recipes) are for the agents, through
+`GET /api/recipes`: the UI never shows or names them, nor the
+conductor.
 
-Pages:
+One page, **Command** (`/`):
 
-- **Command** (`/`): a health dot by the title (green, or red when the last
-  tick failed or none came for two intervals; click it for the last tick,
-  the next one, and whether the watcher is alive), Needs you (tasks waiting
-  on you, answered inline; tasks that failed or ran out of turns; requests
-  that couldn't apply), and a map with one lane per project, each with its
-  brief and lead, and each task drawn as a line along its workflow's steps.
-  A task opens in a side panel with its history, its agent and Stop. Below
-  the map, Agents lists your agents with Open (their session in Home). New
-  agent starts one from a role in your repo's `agents/`, with an optional
-  project and a first message; New project offers to start its lead. Keys:
-  `j`/`k` move, Enter opens, `o` opens the task's agent in Home, `n` starts
-  a task. The conductor stays out of the UI copy.
-- **Workflows** (`/workflows`): each workflow drawn as its steps, with the
-  tasks at each step now, recent outcomes, and how often each step made you
-  step in. Pick a step to list its tasks. The right column is kept for a chat
-  with the workflow later.
+- **Projects** down the left, with New project and New agent at the top
+  and a dot on each project where something needs you (a task waiting on
+  you, one that failed or ran out of turns, or a request that couldn't
+  apply). `j`/`k` move between them. Tasks under no project show as
+  Unfiled while they're recent. Your agents are listed at the foot, each
+  linking to its session in Home. New agent starts one from a role in your
+  repo's `agents/`; New project offers to start the project's lead.
+- **The project's lead** (its newest agent with the `lead` role) fills the
+  rest: its Home session in a frame, to talk to in place (`LeadSlot`).
+  Without one, a line offers Create lead.
+- **Asks**: only while something in the project waits on you, a thin line
+  above the lead with the question and its answers. Answer it, or leave it
+  to the lead.
+- **Tasks**, folded away below the lead: each task opens in a side panel
+  with its history, its agent, and Stop.
+- **A health dot** in the corner: green, or red when the last tick failed
+  or none came for two intervals (click it for the last tick, the next one,
+  and whether the watcher is alive). A failed tick also shows as a red line
+  above the lead.
+
+`/workflows` and `/inbox` go to `/`.
 
 The pages only record requests. Nothing happens to a task until your
 conductor picks it up. Nothing in the app sends messages to sessions.

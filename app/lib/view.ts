@@ -5,8 +5,8 @@ import { leadOf, outcomes, type Agent, type Ask, type Heartbeat, type Project, t
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 
-// RECENT is how long a run that ended stays on the map, and a failure or a
-// request that could not apply stays under Needs you.
+// RECENT is how long a run that ended stays in its project's tasks, and a
+// failure or a request that could not apply counts as needing the person.
 //
 // ponytail: a time window, not a dismiss. Add one if failures linger after
 // they've been read, or drop off before.
@@ -39,15 +39,16 @@ export function health(beats: Heartbeat[], now: Date): Health {
   };
 }
 
-// Lane is one project on the map: its runs, and the project and its lead
+// Lane is one project in the rail: its runs, and the project and its lead
 // when the effort names one. Runs started with an effort that names no
 // project still get a lane, and runs with none share the last.
 export type Lane = { effort: string; project?: Project; lead?: Agent; runs: Run[]; older: number };
 
-// lanes groups runs by effort: every project, even one with no runs yet,
-// the most recently active first, and runs without an effort last. A run
-// that ended more than RECENT ago is counted in older and left off, unless
-// all is set.
+// lanes groups runs by effort: every project, even one with no runs yet, by
+// name so the rail holds still, then other efforts, then runs without one.
+// A run that ended more than RECENT ago is counted in older and left off,
+// unless all is set; an effort that isn't a project shows only while it has
+// a run that isn't.
 export function lanes(runs: Run[], projects: Project[], now: Date, all = false, agents: Agent[] = []): Lane[] {
   const by = new Map<string, Lane>(
     projects.map((p) => [p.name, { effort: p.name, project: p, lead: leadOf(agents, p.id), runs: [], older: 0 }]),
@@ -58,14 +59,13 @@ export function lanes(runs: Run[], projects: Project[], now: Date, all = false, 
     if (all || active(r) || now.getTime() - time(r.updated_at) <= RECENT) lane.runs.push(r);
     else lane.older++;
   }
-  const latest = (l: Lane) =>
-    Math.max(l.project?.created_at.getTime() ?? 0, ...l.runs.map((r) => time(r.updated_at)));
   for (const l of by.values()) {
     l.runs.sort((a, b) => Number(active(b)) - Number(active(a)) || time(b.updated_at) - time(a.updated_at));
   }
+  const rank = (l: Lane) => (l.project ? 0 : l.effort ? 1 : 2);
   return [...by.values()]
-    .filter((l) => l.project || l.runs.length || l.older)
-    .sort((a, b) => Number(!a.effort) - Number(!b.effort) || latest(b) - latest(a));
+    .filter((l) => l.project || l.runs.length)
+    .sort((a, b) => rank(a) - rank(b) || a.effort.localeCompare(b.effort));
 }
 
 // Waiting is a task waiting on the person. lead is set when the conductor

@@ -3,12 +3,10 @@ import { ArrowUpRight, Bot, GitPullRequest } from 'lucide-react';
 import { AgentFrame } from '@/components/agent-frame';
 import { AnswerForm } from '@/components/answer-form';
 import { RunStatus, statusWord } from '@/components/run-status';
-import { StageLine } from '@/components/stage-line';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { homeUrl, outcomes, prUrl, type RecipeInfo, type Run, type Step, type Turn } from '@/lib/api';
-import { mainPath } from '@/lib/graph';
 import { active, ago, elapsed, span } from '@/lib/view';
 
 const ms = (iso?: string) => (iso ? Date.parse(iso) : 0);
@@ -28,15 +26,13 @@ export function RunPanel({
   pending?: string;
   now: Date;
 }) {
-  const recipe = recipes.find((r) => r.name === run.recipe);
-  const path = recipe ? mainPath(recipe) : [];
   const pr = prUrl(run.pr);
   return (
     <>
       <SheetHeader className="gap-2 border-b pr-12">
         <SheetTitle className="text-headline-sm">{run.task}</SheetTitle>
         <SheetDescription>
-          {run.recipe} · {run.effort || 'unfiled'} · <span className="font-mono">{run.run_id}</span>
+          {run.effort || 'Unfiled'} · <span className="font-mono">{run.run_id}</span>
         </SheetDescription>
         <div className="flex flex-wrap items-center gap-2 text-paragraph-sm text-muted-foreground">
           <RunStatus status={run.status} />
@@ -54,12 +50,6 @@ export function RunPanel({
             </a>
           ) : null}
         </div>
-        {path.length ? (
-          <div className="overflow-x-auto pt-1">
-            <StageLine path={path} />
-            <StageLine path={path} run={run} escalate={recipe?.escalate} />
-          </div>
-        ) : null}
       </SheetHeader>
 
       <div className="space-y-6 p-4">

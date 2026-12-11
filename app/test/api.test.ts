@@ -39,7 +39,6 @@ import {
   runIdPattern,
   stepIns,
 } from '../lib/api';
-import { layout, mainPath } from '../lib/graph';
 import { RECENT, health, lanes, needsYou, span } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
@@ -318,7 +317,6 @@ test('a conductor from before graphs can still post its recipes', async () => {
   assert.equal((await putRecipes(repo, 'ann', legacy)).status, 200);
   const [r] = await repo.recipes('ann');
   assert.equal(r.start, '');
-  assert.equal(layout(r), undefined, 'no graph to draw');
   const waiting = needsYou(
     [{ ...history(heartbeat.slice(0, 7) as EventRow[])!.run }],
     [r],
@@ -366,7 +364,7 @@ test('health: stale after two intervals, failed when the last tick failed', () =
   assert.equal(health([beat('tick', 3), beat('watch', 5, { error: 'old' })], now).failed, undefined, 'a dead watcher’s error is old news');
 });
 
-test('projects: every project gets a lane, then other efforts, unfiled last; old ended runs are counted, not shown', () => {
+test('projects: every project gets a lane by name, then other efforts while they have recent tasks, unfiled last; old ended tasks are counted, not shown', () => {
   const now = new Date('2026-12-11T12:00:00Z');
   const r = (id: string, effort: string, status: string, updated: string): Run => ({
     run_id: id, recipe: 'heartbeat', task: id, effort, status, state: 'beat',
@@ -384,12 +382,12 @@ test('projects: every project gets a lane, then other efforts, unfiled last; old
       r('d', 'pay', 'succeeded', old),
       r('e', 'old', 'failed', old),
     ],
-    [project(1, 'pay', '2026-12-01T00:00:00Z'), project(2, 'new', '2026-12-11T11:30:00Z')],
+    [project(1, 'pay', '2026-12-01T00:00:00Z'), project(2, 'zed', '2026-12-11T11:30:00Z')],
     now,
   );
   assert.deepEqual(
     ls.map((l) => [l.effort, l.project?.id, l.runs.map((x) => x.run_id), l.older]),
-    [['new', 2, [], 0], ['pay', 1, ['c', 'b'], 1], ['old', undefined, [], 1], ['', undefined, ['a'], 0]],
+    [['pay', 1, ['c', 'b'], 1], ['zed', 2, [], 0], ['', undefined, ['a'], 0]],
   );
   assert.equal(lanes([r('d', 'pay', 'succeeded', old)], [], now, true)[0].runs.length, 1);
 });
@@ -407,48 +405,6 @@ test('needs you: waiting runs with their outcomes, recent failures, refused requ
   assert.deepEqual(n.waiting.map((w) => [w.run_id, w.outcomes, w.pending]), [[waiting.run_id, ['again', 'done'], 'answer']]);
   assert.deepEqual(n.ended.map((r) => r.run_id), ['f']);
   assert.deepEqual(n.refused.map((q) => q.id), [1]);
-});
-
-test('a recipe’s main path runs from its start to success', () => {
-  assert.deepEqual(mainPath(recipe('heartbeat')), ['beat', 'you', 'done']);
-  assert.deepEqual(mainPath(recipe('build-review')), ['build', 'checks', 'review', 'done']);
-  assert.deepEqual(mainPath({ name: 'x', start: '', states: [] }), []);
-});
-
-test('layout: columns from the start, escalation below, dashed edges to it', () => {
-  const l = layout(recipe('build-review'))!;
-  const at = Object.fromEntries(l.states.map((s) => [s.name, [s.col, s.row]]));
-  assert.deepEqual(at, {
-    build: [0, 0], checks: [1, 0], review: [2, 0], fix: [2, 1], done: [3, 0], you: [0, 2], cancelled: [1, 2],
-  });
-  assert.deepEqual([l.cols, l.rows], [4, 3]);
-  assert.deepEqual(
-    l.edges.filter((e) => e.escalate).map((e) => e.from).sort(),
-    ['build', 'checks', 'fix', 'review'],
-  );
-  assert.ok(l.edges.some((e) => e.from === 'you' && e.to === 'build' && e.label === 'go'));
-
-  // heartbeat's escalate state is on its main path, and beat already leads there.
-  const h = layout(recipe('heartbeat'))!;
-  assert.deepEqual(h.states.map((s) => [s.name, s.col, s.row]), [['beat', 0, 0], ['done', 2, 0], ['you', 1, 0]]);
-  assert.equal(h.edges.filter((e) => e.escalate).length, 0);
-
-  // An escalate state that fans out to several new states gives each its own cell.
-  const fan = layout({
-    name: 'fan',
-    start: 'build',
-    escalate: 'you',
-    states: [
-      { name: 'build', kind: 'agent', on: { done: 'done' } },
-      { name: 'done', kind: 'final', final: 'succeeded' },
-      { name: 'you', kind: 'human', on: { drop: 'cancelled', handoff: 'manual', go: 'build' } },
-      { name: 'cancelled', kind: 'final', final: 'cancelled' },
-      { name: 'manual', kind: 'final', final: 'cancelled' },
-    ],
-  })!;
-  const cells = fan.states.map((s) => `${s.col},${s.row}`);
-  assert.equal(new Set(cells).size, cells.length, `overlap: ${cells}`);
-  assert.equal(fan.rows, 3);
 });
 
 test('a project needs a name that can be an effort label, and maybe a repo', async () => {
