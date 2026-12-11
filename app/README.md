@@ -44,6 +44,16 @@ Two pages, in a slim sidebar.
   agent its chat and notebook, a project its notebook, a task its
   details, and a task's agent its chat.
 
+Briefs (`lib/brief.ts`): every agent keeps a brief in its notebook (a
+`brief` document in `agent:<id>`: Goal, Now, Decided, Needs you, Next),
+every lead keeps its project's (`project:<id>`), and the chief of staff
+keeps the factory's (`factory`: Needs you, Stuck, Moving, most important
+first). An agent's or project's side panel opens on its brief, with the
+chat and notebook below and a Brief only fold; the factory's brief tops
+the Chief of staff page; and each node in the tree reads in one line from
+its brief: what it needs from you, in blue, else what it's doing now. A
+brief that needs you marks its node like a task waiting on you.
+
 **Command** (`/command`), the projects and their leads:
 
 - **Projects** down the left, with New project and New agent at the top
@@ -89,7 +99,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
-| `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is |
+| `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is and each brief's one-line `status` |
 | `GET /api/projects` | Your projects, each with its lead's id, name and session |
 | `POST /api/projects` | A project and its lead, together: `{name, brief, repo?, message?}`; `message` is the lead's first message. The reply names the lead's agent id; 409 when the name is taken |
 | `GET /api/agents` | Your agents, each with its name, and its project's name, brief and repo |

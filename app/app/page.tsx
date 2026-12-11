@@ -2,6 +2,7 @@ import { NotebookPen } from 'lucide-react';
 
 import { AgentFrame } from '@/components/agent-frame';
 import { AgentName } from '@/components/agent-name';
+import { BriefCard } from '@/components/brief-card';
 import { FactoryTree } from '@/components/factory-tree';
 import { HealthDot } from '@/components/health-dot';
 import { Keys } from '@/components/keys';
@@ -15,9 +16,9 @@ import { TREE_WIDTH } from '@/lib/panes';
 import { getCurrentSession } from '@/lib/session';
 import { health, tree } from '@/lib/view';
 
-// The Chief of staff page, the app's top: a chat with the person's chief of
-// staff on the left, which they delegate to, and their whole factory on the
-// right as a tree to explore. The chief is created on the first visit.
+// The Chief of staff page, the app's top: the factory's brief, which the
+// chief keeps, over a chat with the chief, which the person delegates to,
+// on the left; their whole factory on the right as a tree to explore. The chief is created on the first visit.
 // Panels says what opens beside it.
 export const dynamic = 'force-dynamic';
 
@@ -38,7 +39,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
     const roles = await dbRepo.roles(owner);
     // One chief per person, made the first time they come here.
     if (roles.includes(CHIEF)) await dbRepo.ensureAgent(owner, CHIEF, CHIEF_HELLO);
-    const [events, recipes, agents, asks, pending, recent, beats, projects] = await Promise.all([
+    const [events, recipes, agents, asks, pending, recent, beats, projects, briefs] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.agents(owner),
@@ -47,14 +48,20 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
       dbRepo.recentRequests(owner, 100),
       dbRepo.heartbeats(owner),
       dbRepo.projects(owner),
+      dbRepo.briefs(owner),
     ]);
-    data = { runs: deriveRuns(events), recipes, agents, asks, pending, recent, beats, projects };
+    data = { runs: deriveRuns(events), recipes, agents, asks, pending, recent, beats, projects, briefs };
   } catch (err) {
     logger.warn({ err }, 'failed to load the chief of staff page');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
-  const { runs, recipes, agents, asks, pending, recent, beats, projects } = data;
-  const factory = tree(runs, projects, agents, recipes, pending, recent, asks, now);
+  const { runs, recipes, agents, asks, pending, recent, beats, projects, briefs } = data;
+  const factory = tree(runs, projects, agents, recipes, pending, recent, asks, now, briefs);
+  const brief = briefs.find((b) => b.scope === 'factory');
+  const writer = (by: string) => {
+    const a = agents.find((a) => `agent:${a.id}` === by);
+    return by === 'person' ? 'you' : a ? agentName(a, projects) : undefined;
+  };
   const chief = agents.filter((a) => a.role === CHIEF).at(-1);
   const url = homeSession(chief?.session_id);
   const name = chief ? agentName(chief, projects) : 'Chief of staff';
@@ -90,6 +97,14 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
             The factory needs a look: {pulse.failed.split('\n')[0]}
           </p>
         ) : null}
+        <BriefCard
+          body={brief?.body}
+          at={brief?.updated_at}
+          by={brief && writer(brief.updated_by)}
+          now={now}
+          empty="Your chief of staff keeps the factory's brief here: what's moving, what's stuck, and what needs you, most important first."
+          className="border-b px-4 py-3"
+        />
         <div className="flex min-h-0 flex-1 flex-col p-4">
           {url ? (
             <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />

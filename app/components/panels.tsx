@@ -38,6 +38,7 @@ export async function Panels({
   now: Date;
   overChat?: boolean; // see SideSheet
 }) {
+  const briefOf = async (scope: string) => (await dbRepo.briefs(owner)).find((b) => b.scope === scope);
   const who: Record<string, string> = { person: 'you', ...Object.fromEntries(agents.map((a) => [`agent:${a.id}`, agentName(a, projects)])) };
 
   if (open.run && runIdPattern.test(open.run)) {
@@ -68,7 +69,16 @@ export async function Panels({
   if (agent) {
     return (
       <SideSheet param="agent" wide overChat={overChat}>
-        <AgentPanel key={agent.id} agent={agent} projects={projects} notes={await dbRepo.notes(owner, `agent:${agent.id}`)} who={who} tab={open.tab} />
+        <AgentPanel
+          key={agent.id}
+          agent={agent}
+          projects={projects}
+          notes={await dbRepo.notes(owner, `agent:${agent.id}`)}
+          who={who}
+          tab={open.tab}
+          brief={await briefOf(`agent:${agent.id}`)}
+          now={now}
+        />
       </SideSheet>
     );
   }
@@ -82,6 +92,8 @@ export async function Panels({
           lead={lead ? <AgentName id={lead.id} name={agentName(lead, projects)} /> : undefined}
           notes={await dbRepo.notes(owner, `project:${project.id}`)}
           who={who}
+          brief={await briefOf(`project:${project.id}`)}
+          now={now}
         />
       </SideSheet>
     );

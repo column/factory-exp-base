@@ -1,6 +1,7 @@
 // What the pages show, folded from runs, requests and heartbeats. Plain
 // functions with relative imports, so `npm test` reaches them.
-import { agentName, CHIEF, leadOf, outcomes, type Agent, type Ask, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { agentName, CHIEF, leadOf, outcomes, type Agent, type Ask, type BriefNote, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { status, type Status } from './brief';
 import { span, time } from './time';
 
 export { ago, span } from './time';
@@ -127,10 +128,15 @@ export type Dot = 'you' | 'failed' | 'lead' | 'working';
 
 const urgency: Dot[] = ['you', 'failed', 'lead', 'working'];
 
+// first is the first status that needs the person, else the first there
+// is, so a node's line says why it carries a needs-you dot.
+const first = (...all: (Status | undefined)[]): Status | undefined => all.find((x) => x?.you) ?? all.find(Boolean);
+
 const worst = (dots: (Dot | undefined)[]): Dot | undefined =>
   urgency.find((u) => dots.includes(u));
 
-export type TreeAgent = { id: number; name: string; session_id: string | null };
+// A node's status is its brief in one line (see lib/brief.ts).
+export type TreeAgent = { id: number; name: string; session_id: string | null; status?: Status };
 
 // TreeTask is a task in the tree, with who is on it now and at which step.
 export type TreeTask = {
@@ -150,12 +156,14 @@ export type TreeProject = {
   lead?: TreeAgent;
   tasks: TreeTask[];
   older: number; // tasks that ended a while ago, left out
+  status?: Status; // the project's brief, else its lead's
   dot?: Dot;
 };
 
 // Tree is the person's factory as a hierarchy: their chief of staff, then
 // each project with its lead, its tasks, and each task's agent and step.
-export type Tree = { chief?: TreeAgent; projects: TreeProject[]; dot?: Dot };
+// status is the factory's brief, which the chief keeps.
+export type Tree = { chief?: TreeAgent; projects: TreeProject[]; status?: Status; dot?: Dot };
 
 export function tree(
   runs: Run[],
@@ -166,9 +174,15 @@ export function tree(
   recent: RequestRow[],
   asks: Ask[],
   now: Date,
+  briefs: BriefNote[] = [],
 ): Tree {
   const needs = needsYou(runs, recipes, pending, recent, now, asks);
-  const named = (a?: Agent): TreeAgent | undefined => a && { id: a.id, name: agentName(a, projects), session_id: a.session_id };
+  const brief = (scope: string) => briefs.find((b) => b.scope === scope)?.body;
+  // A brief that asks something of the person marks its node like a task
+  // waiting on them.
+  const asking = (scope: string): Dot | undefined => (status(brief(scope))?.you ? 'you' : undefined);
+  const named = (a?: Agent): TreeAgent | undefined =>
+    a && { id: a.id, name: agentName(a, projects), session_id: a.session_id, status: status(brief(`agent:${a.id}`)) };
   const refused = new Set(needs.refused.map((q) => effortOf(q, runs, projects, agents)));
   const dotOf = (r: Run): Dot | undefined => {
     const w = needs.waiting.find((x) => x.run_id === r.run_id);
@@ -190,19 +204,29 @@ export function tree(
         ...(t ? { agent: { role: t.role, state: t.state, status: t.status, turn: t.turn, started_at: t.started_at, url: t.url } } : {}),
       };
     });
+    const lead = named(l.lead);
+    const own = l.project ? `project:${l.project.id}` : undefined;
     return {
       effort: l.effort,
       project: l.project && { id: l.project.id, name: l.project.name, brief: l.project.brief, repo: l.project.repo },
-      lead: named(l.lead),
+      lead,
       tasks,
       older: l.older,
-      dot: worst([...tasks.map((t) => t.dot), refused.has(l.effort) ? 'you' : undefined]),
+      status: first(status(own && brief(own)), lead?.status),
+      dot: worst([
+        ...tasks.map((t) => t.dot),
+        refused.has(l.effort) ? 'you' : undefined,
+        own ? asking(own) : undefined,
+        l.lead ? asking(`agent:${l.lead.id}`) : undefined,
+      ]),
     };
   });
+  const chief = agents.filter((a) => a.role === CHIEF).at(-1);
   return {
-    chief: named(agents.filter((a) => a.role === CHIEF).at(-1)),
+    chief: named(chief),
     projects: out,
-    dot: worst(out.map((p) => p.dot)),
+    status: first(status(brief('factory')), named(chief)?.status),
+    dot: worst([...out.map((p) => p.dot), asking('factory'), chief ? asking(`agent:${chief.id}`) : undefined]),
   };
 }
 
