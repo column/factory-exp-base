@@ -713,6 +713,41 @@ test('a lead starts a task in its project through the API', async () => {
   assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
 });
 
+test('a start may name its own repo and base, in the column org only', async () => {
+  const repo = memRepo();
+  await repo.putRecipes('ann', fixture, []);
+  await repo.addProject('ann', 'docs', '', 'column/factory-exp-cyu');
+  const start = { kind: 'start', recipe: 'heartbeat', task: 'x', project: 'docs', by: 'lead' };
+  const data = async (body: object) => {
+    const r = await postRequest(repo, 'ann', { ...start, ...body });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    const { run_id } = r.body as { run_id: string };
+    return (await repo.pendingRequests('ann')).find((q) => q.run_id === run_id)!.data as Record<string, string>;
+  };
+
+  // Another repo and base, stored on the request; a GitHub URL is trimmed.
+  const other = await data({ repo: 'column/column', base: 'release/2026-12' });
+  assert.deepEqual([other.repo, other.base, other.effort], ['column/column', 'release/2026-12', 'docs']);
+  assert.equal((await data({ repo: ' https://github.com/column/factory-exp-base/ ' })).repo, 'column/factory-exp-base');
+  // Without them, the project's repo and its default branch.
+  const plain = await data({});
+  assert.deepEqual([plain.repo, plain.base], ['column/factory-exp-cyu', undefined]);
+  assert.deepEqual([(await data({ base: 'dev' })).repo, (await data({ base: 'dev' })).base], ['column/factory-exp-cyu', 'dev']);
+  // Without a project, only the repo named.
+  const bare = await data({ project: undefined, repo: 'Column/column' });
+  assert.deepEqual([bare.repo, bare.effort], ['Column/column', '']);
+
+  const refused = async (body: object, want: RegExp) => {
+    const r = await postRequest(repo, 'ann', { ...start, ...body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.match(JSON.stringify(r.body), want);
+  };
+  await refused({ repo: 'someone/column' }, /only work in a repo in the column org/);
+  await refused({ repo: 'column' }, /owner\/name/);
+  await refused({ repo: 'column/a/b' }, /owner\/name/);
+  for (const base of ['-x', 'main..evil', 'a b', '../main', '.hidden..x']) await refused({ base }, /a base is a branch name/);
+});
+
 test('the notebook: named documents under a scope, written by name or id, each version kept', async () => {
   const repo = memRepo();
   await repo.addProject('ann', 'Pay', 'Move ACH', null);

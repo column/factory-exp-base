@@ -154,9 +154,18 @@ are recorded in the turn's result as interventions.
 Each agent turn's handle holds its session id and its link in Home,
 `https://internalapps.column.com/home/jpow/sessions/<session id, escaped>`,
 which the command view shows as the task's agent. A start request names the
-task's repo (`owner/name`) and, optionally, the base branch; without one the
-agent branches from the repo's default branch. Dev mode has no jpow
-provider, so recipes that use it can't start there.
+task's repo (`owner/name`): its project's, or any repo in the `column` org
+the start names with `repo`, and optionally a `base` branch; without one the
+agent branches from the repo's default branch. The tick refuses a repo
+outside the org, and a base with `..` or a leading `-`. `run_started`'s
+workspace carries them, script turns get them as `LOOP_REPO` and
+`LOOP_BASE`, and the builder's hand-off names them, so the builder clones
+that repo, pushes the task's branch there and opens its draft PR against
+base. The recipe still comes from the person's repo. If the session's GitHub
+identity can't push to the repo, the builder ends its turn stuck. The PR
+check and the recipes' scripts read the repo from the PR's URL, so they work
+in any repo. Dev mode has no jpow provider, so recipes that use it can't
+start there.
 
 ## The PR check
 
@@ -280,5 +289,7 @@ go build -o /tmp/conductor ./conductor/cmd/conductor
 ```
 
 `conductor request stop <run>` stops a run the same way the app's Stop does.
+`conductor request -task-repo column/column -task-base main start ...`
+starts a task in another repo, as a lead's start with `repo` and `base` does.
 `/tmp/conductor watch -dev` applies requests as they come instead, until you
 stop it.

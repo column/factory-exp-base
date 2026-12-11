@@ -36,7 +36,8 @@ func Handoff(in provider.Handoff, marker, person string) string {
 			base = "the repo's default branch"
 		}
 		p("- Repo: %s (https://github.com/%s)\n", ws.Repo, ws.Repo)
-		p("- Branch: %s. If it doesn't exist on GitHub yet, create it from %s. Work only on this branch.\n\n", ws.Branch, base)
+		p("- Branch: %s. If it doesn't exist on GitHub yet, create it from %s. Work only on this branch.\n", ws.Branch, base)
+		p("- Open the pull request in %s, against %s.\n\n", ws.Repo, base)
 	}
 
 	if o := in.Previous; o != nil {

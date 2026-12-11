@@ -282,6 +282,25 @@ var (
 	branchName = regexp.MustCompile(`^[\w][\w./-]{0,199}$`)
 )
 
+// repoOrg is the one GitHub org a task may work in. The app refuses others
+// too; the conductor checks again, since a request is data.
+const repoOrg = "column"
+
+// checkWorkspace refuses a start's repo outside repoOrg, or a base branch
+// git could read as an option or a range. app/lib/api.ts checks the same.
+func checkWorkspace(repo, base string) error {
+	if repo != "" && !repoName.MatchString(repo) {
+		return fmt.Errorf("bad repo %q: want owner/name", repo)
+	}
+	if owner, _, _ := strings.Cut(repo, "/"); repo != "" && !strings.EqualFold(owner, repoOrg) {
+		return fmt.Errorf("repo %s is outside the %s org: a task can only work in a %s repo", repo, repoOrg, repoOrg)
+	}
+	if base != "" && (!branchName.MatchString(base) || strings.Contains(base, "..")) {
+		return fmt.Errorf("bad base branch %q", base)
+	}
+	return nil
+}
+
 // apply carries out one request. Each kind is safe to apply twice, since a
 // crash can come between applying a request and marking it applied.
 func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*recipe.Recipe) error {
@@ -323,11 +342,8 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 			return nil // started by an earlier tick
 		}
 		fmt.Fprintf(c.Out, "request %d: start %s as %s\n", req.ID, d.Recipe, req.RunID)
-		if d.Repo != "" && !repoName.MatchString(d.Repo) {
-			return fmt.Errorf("bad repo %q: want owner/name", d.Repo)
-		}
-		if d.Base != "" && !branchName.MatchString(d.Base) {
-			return fmt.Errorf("bad base branch %q", d.Base)
+		if err := checkWorkspace(d.Repo, d.Base); err != nil {
+			return err
 		}
 		ws := provider.Workspace{Repo: d.Repo, Branch: "factory/" + req.RunID, Base: d.Base}
 		r.Effort = d.Effort

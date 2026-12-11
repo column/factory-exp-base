@@ -390,6 +390,13 @@ const projectName = /^[\w][\w .&+-]{0,63}$/;
 
 export const repoPattern = /^[\w.-]+\/[\w.-]+$/;
 
+// branchPattern is a base branch a start may name: no leading '-' and no
+// '..'. conductor/tick.go checks the same.
+export const branchPattern = /^(?!.*\.\.)\w[\w./-]{0,199}$/;
+
+// A start may name its own repo, in the column org only.
+export const repoOrg = 'column';
+
 // projectInput checks a new project as the New project form sends it. The
 // name becomes each task's effort label; the repo is optional.
 export function projectInput(
@@ -867,14 +874,27 @@ const startBody = z.object({
   recipe: z.string().min(1).max(64),
   task: z.string().trim().min(1).max(4000),
   project: z.string().max(64).optional(),
+  repo: z.string().trim().max(200).optional(),
+  base: z.string().trim().max(200).optional(),
   by: z.literal(LEAD).optional(),
 });
 
+// startRepo checks a start's own repo and base branch. Empty means the
+// project's repo, and the repo's default branch.
+export function startRepo(repo = '', base = ''): { repo: string; base: string } | string {
+  repo = repo.replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
+  if (repo && !repoPattern.test(repo)) return 'a repo is owner/name, such as column/column';
+  if (repo && repo.split('/')[0].toLowerCase() !== repoOrg) return `a task can only work in a repo in the ${repoOrg} org, not ${repo}`;
+  if (base && !branchPattern.test(base)) return 'a base is a branch name, without .. or a leading -';
+  return { repo, base };
+}
+
 // POST /api/requests: a request from outside the pages, such as a project's
 // lead's. A start runs a recipe on a task, filed under a project and in its
-// repo, and returns the new task's id. An answer must answer the wait the
-// run is in now, with an outcome the step takes; the first answer wins, so
-// one is refused while another is pending or once the run moved on.
+// repo, or in the repo and base it names, and returns the new task's id. An
+// answer must answer the wait the run is in now, with an outcome the step
+// takes; the first answer wins, so one is refused while another is pending
+// or once the run moved on.
 export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
   const s = startBody.safeParse(body);
   if (s.success) {
@@ -883,8 +903,17 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
     if (!recipes.some((r) => r.name === recipe)) return bad(`no recipe ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}`);
     const p = project ? projects.find((x) => x.name === project) : undefined;
     if (project && !p) return bad(`no project ${project}`);
+    const where = startRepo(s.data.repo, s.data.base);
+    if (typeof where === 'string') return bad(where);
     const run_id = newRunId(now);
-    await repo.addRequest(owner, 'start', run_id, { recipe, task, effort: p?.name ?? '', repo: p?.repo ?? '', ...(by ? { by } : {}) });
+    await repo.addRequest(owner, 'start', run_id, {
+      recipe,
+      task,
+      effort: p?.name ?? '',
+      repo: where.repo || (p?.repo ?? ''),
+      ...(where.base ? { base: where.base } : {}),
+      ...(by ? { by } : {}),
+    });
     return { status: 202, body: { ok: true, run_id } };
   }
   const p = answerBody.safeParse(body);

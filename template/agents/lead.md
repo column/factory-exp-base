@@ -62,6 +62,9 @@ END
 Write the task in full: the agents that run it see only the task, not this
 conversation.
 
+To start a task in another repo, add `"repo": "column/<name>"` and maybe
+`"base": "<branch>"`; never build by hand in your own session.
+
 Follow your tasks: every task, with its step, status and PR, and one task's
 whole history:
 

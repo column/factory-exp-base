@@ -104,7 +104,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
-| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
+| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, repo?, base?, by?: "lead"}`, which returns the task's `run_id` and works in `repo` (owner/name, in the `column` org only) from `base` (a branch; default the repo's default branch), or else in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
 | `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is and each brief's one-line `status` |
@@ -148,7 +148,8 @@ migrations in `drizzle/`):
   one row per owner.
 - `heartbeats`: the last tick and the last watcher pass, for health.
 - `projects`: name, brief and repo. A run's `effort` is its project's name,
-  and a task started in it works in its repo. `lead_session_id` is from
+  and a task started in it works in its repo unless the start names
+  another. `lead_session_id` is from
   before agents and unused.
 - `agents`: role, name, project and JPow session of each agent you
   started here. A project's lead is its newest agent with the `lead` role.

@@ -13,6 +13,9 @@ the mandate improves it by draft PR.
 
 Each run copies its recipe's directory when it starts. Script turns run in
 the run's directory, so a recipe's own scripts are at `recipe/<script>`.
+A task works in its project's repo, or in any `column` repo its start names
+with `repo` and `base`: `$LOOP_REPO` and `$LOOP_BASE` in scripts. The recipe
+always comes from this repo.
 
 Recipes:
 
