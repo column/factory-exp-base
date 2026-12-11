@@ -2,22 +2,25 @@ import { NotebookPen } from 'lucide-react';
 
 import { AgentFrame } from '@/components/agent-frame';
 import { AgentName } from '@/components/agent-name';
+import { Briefing } from '@/components/briefing';
 import { FactoryTree } from '@/components/factory-tree';
 import { HealthDot } from '@/components/health-dot';
+import { HomeTabs } from '@/components/home-tabs';
 import { Keys } from '@/components/keys';
 import { Panels } from '@/components/panels';
 import { ParamLink } from '@/components/param-link';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, CHIEF, deriveRuns, homeSession } from '@/lib/api';
+import { agentName, briefing, CHIEF, deriveRuns, homeSession } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { TREE_WIDTH } from '@/lib/panes';
 import { getCurrentSession } from '@/lib/session';
 import { health, tree } from '@/lib/view';
 
-// The Chief of staff page, the app's top: a chat with the person's chief of
-// staff on the left, which they delegate to, and their whole factory on the
-// right as a tree to explore. The chief is created on the first visit.
+// The Chief of staff page, the app's top: on the left, the briefing the
+// chief of staff keeps, where the person lands and decides, and a tab with
+// the chat they delegate through; their whole factory on the right as a
+// tree to explore. The chief is created on the first visit.
 // Panels says what opens beside it.
 export const dynamic = 'force-dynamic';
 
@@ -38,7 +41,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
     const roles = await dbRepo.roles(owner);
     // One chief per person, made the first time they come here.
     if (roles.includes(CHIEF)) await dbRepo.ensureAgent(owner, CHIEF, CHIEF_HELLO);
-    const [events, recipes, agents, asks, pending, recent, beats, projects] = await Promise.all([
+    const [events, recipes, agents, asks, pending, recent, beats, projects, brief] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.agents(owner),
@@ -47,13 +50,14 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
       dbRepo.recentRequests(owner, 100),
       dbRepo.heartbeats(owner),
       dbRepo.projects(owner),
+      briefing(dbRepo, owner),
     ]);
-    data = { runs: deriveRuns(events), recipes, agents, asks, pending, recent, beats, projects };
+    data = { runs: deriveRuns(events), recipes, agents, asks, pending, recent, beats, projects, brief };
   } catch (err) {
     logger.warn({ err }, 'failed to load the chief of staff page');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
-  const { runs, recipes, agents, asks, pending, recent, beats, projects } = data;
+  const { runs, recipes, agents, asks, pending, recent, beats, projects, brief } = data;
   const factory = tree(runs, projects, agents, recipes, pending, recent, asks, now);
   const chief = agents.filter((a) => a.role === CHIEF).at(-1);
   const url = homeSession(chief?.session_id);
@@ -90,28 +94,33 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
             The factory needs a look: {pulse.failed.split('\n')[0]}
           </p>
         ) : null}
-        <div className="flex min-h-0 flex-1 flex-col p-4">
-          {url ? (
-            <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
-          ) : (
-            <div className="m-auto max-w-sm space-y-1 text-center text-paragraph-sm text-muted-foreground">
-              {chief ? (
-                <>
-                  <p className="text-paragraph text-foreground">Your chief of staff is starting</p>
-                  <p>Its chat shows here once the factory has started its session, within a few seconds of the next pass.</p>
-                </>
+        <HomeTabs
+          briefing={<Briefing data={brief} now={now} />}
+          chat={
+            <>
+              {url ? (
+                <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
               ) : (
-                <>
-                  <p className="text-paragraph text-foreground">No chief of staff yet</p>
-                  <p>
-                    Add a {CHIEF} role (agents/{CHIEF}.md) to your repo. Once the next tick reads it, coming here starts your
-                    chief of staff.
-                  </p>
-                </>
+                <div className="m-auto max-w-sm space-y-1 text-center text-paragraph-sm text-muted-foreground">
+                  {chief ? (
+                    <>
+                      <p className="text-paragraph text-foreground">Your chief of staff is starting</p>
+                      <p>Its chat shows here once the factory has started its session, within a few seconds of the next pass.</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-paragraph text-foreground">No chief of staff yet</p>
+                      <p>
+                        Add a {CHIEF} role (agents/{CHIEF}.md) to your repo. Once the next tick reads it, coming here starts your
+                        chief of staff.
+                      </p>
+                    </>
+                  )}
+                </div>
               )}
-            </div>
-          )}
-        </div>
+            </>
+          }
+        />
       </section>
       <section className={`flex shrink-0 flex-col ${TREE_WIDTH}`}>
         <FactoryTree tree={factory} person={session.displayName ?? owner.split('@')[0]} at={now.toISOString()} />

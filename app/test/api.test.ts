@@ -55,6 +55,8 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
+import { briefing } from '../lib/api';
+import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
@@ -810,3 +812,111 @@ test('the tree: chief at the root, projects with leads, tasks with their agent a
   assert.equal(t.dot, 'failed');
   assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], dot: undefined });
 });
+
+test('a decision doc: its header, options or approve/reject, and marked decided with the choice', () => {
+  const doc = '---\nstatus: open\noptions: [a, "b c"]\nrecommend: a\n---\n## Options\n- a: cheap\n';
+  assert.deepEqual(parseDecision(doc), { status: 'open', options: ['a', 'b c'], recommend: 'a', choice: undefined, body: '## Options\n- a: cheap\n' });
+  assert.deepEqual(parseDecision('---\r\nstatus: Open\r\noptions: x, y\r\n---\r\nbody')?.options, ['x', 'y'], 'CRLF, and a list without brackets');
+  assert.deepEqual(parseDecision('---\nstatus: open\n---\n')?.options, [], 'no options: approve or reject');
+  assert.equal(parseDecision('# no header\nstatus: open'), undefined);
+  assert.equal(parseDecision('---\noptions: [a]\n---\nx'), undefined, 'no status, no decision');
+  const decided = markDecided(doc, 'b c');
+  assert.equal(decided, '---\nstatus: decided\noptions: [a, "b c"]\nrecommend: a\nchoice: b c\n---\n## Options\n- a: cheap\n');
+  assert.deepEqual(parseDecision(decided)?.status, 'decided');
+  assert.equal(parseDecision(markDecided(decided, 'a'))?.choice, 'a', 'one choice line');
+});
+
+test('decide: marks the doc decided through the notebook and records the request; 409 once decided or moved on', async () => {
+  const repo = memRepo();
+  await repo.addProject('ann', 'Pay', 'Move ACH', null);
+  await repo.addAgent('ann', 'lead', 1, '');
+  const write = (name: string, body: string) => putNote(repo, 'ann', { scope: 'project:1', name, body, by: 1 });
+  await write('decisions/ledger', '---\nstatus: open\noptions: [v1, v2]\nrecommend: v2\n---\nPick a ledger.\n');
+  await write('decisions/ship', '---\nstatus: open\n---\nShip it?\n');
+  await write('decisions/old', '---\nstatus: decided\nchoice: approve\n---\n');
+  await write('notes', '---\nstatus: open\n---\nnot a decision');
+  await putNote(repo, 'ann', { scope: 'factory', name: 'briefing', body: '## Needs you\n\n## In flight\n' });
+  const decide = (b: object, owner = 'ann') => postRequest(repo, owner, { kind: 'decide', project: 'Pay', note_id: 1, note_version: 1, choice: 'v1', ...b });
+
+  const b = await briefing(repo, 'ann');
+  assert.equal(b.doc?.body, '## Needs you\n\n## In flight\n');
+  assert.deepEqual(b.decisions.map((d) => [d.note.name, d.project.name, d.decision.options]), [['decisions/ledger', 'Pay', ['v1', 'v2']], ['decisions/ship', 'Pay', []]]);
+  assert.deepEqual(await briefing(repo, 'bob'), { doc: undefined, decisions: [] });
+
+  assert.equal((await decide({ choice: 'v3' })).status, 400, 'a choice from its options');
+  assert.equal((await decide({ note_id: 2, choice: 'v1' })).status, 400, 'approve or reject when it has none');
+  assert.equal((await decide({ note_id: 4 })).status, 404, 'not a decision doc');
+  assert.equal((await decide({ project: 'Ops' })).status, 400);
+  assert.equal((await decide({}, 'bob')).status, 400, 'bob has no project Pay');
+  await repo.addProject('bob', 'Pay', 'his own', null);
+  assert.equal((await decide({}, 'bob')).status, 404, "another owner's doc");
+  assert.equal((await decide({ note_version: 2 })).status, 409, 'a stale version');
+
+  assert.deepEqual(await decide({ note: ' cheaper ' }), { status: 202, body: { ok: true, version: 2 } });
+  const doc = (await getNote(repo, 'ann', '1', new URL('http://x/'))).body as Note;
+  assert.equal(doc.body, '---\nstatus: decided\noptions: [v1, v2]\nrecommend: v2\nchoice: v1\n---\nPick a ledger.\n');
+  assert.equal(doc.updated_by, 'person');
+  const history = (await getNoteHistory(repo, 'ann', '1')).body as { versions: NoteVersion[] };
+  assert.deepEqual(history.versions.map((v) => [v.version, v.by]), [[2, 'person'], [1, 'agent:1']], 'history keeps both');
+  const sent = (await repo.pendingRequests('ann')).filter((q) => q.kind === 'decide');
+  assert.deepEqual(sent.map((q) => [q.run_id, q.data]), [[null, { project: 'Pay', note_id: 1, note_version: 1, choice: 'v1', note: 'cheaper' }]]);
+
+  assert.equal((await decide({ choice: 'v2' })).status, 409, 'already decided');
+  assert.equal((await decide({ note_version: 2, choice: 'v2' })).status, 409, 'already decided, at its new version too');
+  assert.equal((await decide({ note_id: 3, choice: 'approve' })).status, 409);
+  assert.equal((await decide({ note_id: 2, choice: 'reject' })).status, 202);
+  assert.deepEqual((await briefing(repo, 'ann')).decisions, [], 'none open');
+});
+
+test('svg: a drawing keeps its shapes and loses anything that runs or reaches out', () => {
+  const ok = '<svg viewBox="0 0 10 10"><g><rect width="4" height="4" fill="url(#g)"/><text x="1">a &amp; b</text></g></svg>';
+  assert.equal(sanitizeSvg(ok), '<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><g><rect width="4" height="4" fill="url(#g)"/><text x="1">a &amp; b</text></g></svg>');
+  const evil = [
+    '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "y">]>',
+    '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">',
+    '<script>alert(1)</script><SCRIPT xlink:href="x.js"/>',
+    '<foreignObject><div onclick="x()">html</div><svg><rect/></svg></foreignObject>',
+    '<a href="javascript:alert(1)"><circle r="1" ONMOUSEOVER="x()" style="background:url(https://e.vil/x)"/></a>',
+    '<use href="https://e.vil/s.svg#a"/><use xlink:href="#ok"/>',
+    '<image href="data:image/svg+xml,x"/><set attributeName="href" to="javascript:x"/>',
+    '<path d="M0 0" fill="url(https://e.vil)" stroke="java&#x09;script:x"/>',
+    '<style>@import url(https://e.vil/c.css); .a { fill: url(https://e.vil); } .b > .c { fill: red }</style>',
+    '<iframe src="x"><rect/></iframe>',
+    '<!-- <script>x</script> --><![CDATA[<script>]]>',
+    '</svg>',
+  ].join('');
+  const out = sanitizeSvg(evil);
+  for (const bad of ['<script', 'x.js', 'onload', 'onmouseover', 'foreignobject', 'html', 'javascript', 'e.vil', 'ENTITY', 'iframe', 'image', '<set', '<a ']) {
+    assert.ok(!out.toLowerCase().includes(bad.toLowerCase()), `kept ${bad}: ${out}`);
+  }
+  assert.ok(out.startsWith('<svg xmlns="http://www.w3.org/2000/svg">'), out);
+  assert.ok(out.includes('<circle r="1"/>') && out.includes('<use xlink:href="#ok"/>') && out.includes('<path d="M0 0"/>'), out);
+  assert.ok(out.includes('<style> .a { fill: none; } .b &gt; .c { fill: red }</style>'), out);
+  assert.ok(out.includes('&lt;script&gt;'), 'CDATA is text');
+  assert.equal(sanitizeSvg('<div>not a drawing</div>'), '');
+  assert.equal(sanitizeSvg('<script>x</script>'), '');
+  assert.equal(sanitizeSvg('<svg><rect>'), '<svg xmlns="http://www.w3.org/2000/svg"><rect></rect></svg>', 'closed for it');
+  assert.ok(svgImage('https://internalapps.column.com/diagram/d/1.svg') && svgImage('/diagram/x.svg?v=2'));
+  assert.ok(!svgImage('http://x/a.svg') && !svgImage('//e.vil/a.svg') && !svgImage('javascript:a.svg') && !svgImage('https://x/a.png'));
+});
+
+test('task links: [name](task:name) opens the task on the main page; only http(s) and mailto go out', () => {
+  assert.equal(taskHref('fix the README'), '/?task=fix%20the%20README');
+  assert.deepEqual(linkTarget('task:20261211-ab'), { href: '/?task=20261211-ab', external: false });
+  assert.deepEqual(linkTarget('task:fix%20it'), { href: '/?task=fix%20it', external: false });
+  assert.deepEqual(linkTarget('task:a&run=x'), { href: '/?task=a%26run%3Dx', external: false }, 'one param, whatever the name holds');
+  assert.deepEqual(linkTarget('https://github.com/x'), { href: 'https://github.com/x', external: true });
+  assert.equal(linkTarget('javascript:alert(1)'), undefined);
+  assert.equal(linkTarget('/admin'), undefined);
+});
+
+test('the briefing’s decisions go after its Needs you section', () => {
+  const doc = '# Briefing\n\n## Needs you\n- one\n### detail\n```\n## not a heading\n```\n## In flight\n- two\n## Done\n';
+  assert.deepEqual(splitNeedsYou(doc), {
+    head: '# Briefing\n\n## Needs you\n- one\n### detail\n```\n## not a heading\n```',
+    rest: '## In flight\n- two\n## Done\n',
+  });
+  assert.deepEqual(splitNeedsYou('## Needs you\n- x'), { head: '## Needs you\n- x', rest: '' });
+  assert.equal(splitNeedsYou('## In flight'), undefined);
+});
+

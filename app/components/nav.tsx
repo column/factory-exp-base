@@ -2,18 +2,18 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { FolderKanban, Network } from 'lucide-react';
+import { Network, Newspaper } from 'lucide-react';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 const PAGES = [
   { href: '/', label: 'Chief of staff', icon: Network, match: (p: string) => p === '/' },
-  { href: '/command', label: 'Command', icon: FolderKanban, match: (p: string) => p.startsWith('/command') },
+  { href: '/briefing', label: 'Briefing', icon: Newspaper, match: (p: string) => p.startsWith('/briefing') },
 ];
 
-// Nav is the app's slim vertical sidebar: the Chief of staff page, and
-// Command, the projects and their leads.
+// Nav is the app's slim vertical sidebar: the Chief of staff page, and the
+// briefing, full width.
 export function Nav() {
   const pathname = usePathname();
   return (

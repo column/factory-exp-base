@@ -1,11 +1,17 @@
 import { Fragment } from 'react';
+import Link from 'next/link';
 import { Square, SquareCheck } from 'lucide-react';
+
+import { MermaidDiagram, SvgDiagram } from '@/components/diagram';
+import { linkTarget, svgImage } from '@/lib/briefing';
 
 // Markdown draws the markdown agents write in the notebook: headings,
 // paragraphs, lists (with tasks and nesting by indent), quotes, fenced code,
 // tables, rules, and inline code, bold, italic and links. It builds React
 // elements, never HTML, so a document can't inject anything; links go only
-// to http(s) and mailto. Anything it doesn't know reads as text.
+// to http(s) and mailto, and [name](task:name) opens the task on the main
+// page. Diagrams draw inline as images: a ```mermaid or ```svg block, and
+// ![alt](url.svg). Anything it doesn't know reads as text.
 export function Markdown({ text }: { text: string }) {
   return <div className="space-y-3 text-paragraph break-words">{blocks(text.replace(/\r\n?/g, '\n').split('\n'))}</div>;
 }
@@ -27,6 +33,15 @@ function blocks(lines: string[]): React.ReactNode[] {
       const body: string[] = [];
       for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
       i++;
+      const lang = fence[2].trim().toLowerCase();
+      if (lang === 'mermaid' || lang === 'svg') {
+        out.push(
+          <div key={k()} className="overflow-x-auto">
+            {lang === 'mermaid' ? <MermaidDiagram code={body.join('\n')} /> : <SvgDiagram svg={body.join('\n')} />}
+          </div>,
+        );
+        continue;
+      }
       out.push(
         <pre key={k()} className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-[12px] leading-relaxed">
           {body.join('\n')}
@@ -150,10 +165,10 @@ function List({ items }: { items: { indent: number; ordered: boolean; text: stri
   );
 }
 
-// inline draws code, links, bold and italic within a line.
+// inline draws code, images, links, bold and italic within a line.
 function inline(text: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const re = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|(?<![\w])_([^_\s][^_]*)_(?![\w])/g;
+  const re = /`([^`]+)`|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|(?<![\w])_([^_\s][^_]*)_(?![\w])/g;
   let last = 0;
   for (const m of text.matchAll(re)) {
     if (m.index > last) out.push(text.slice(last, m.index));
@@ -164,25 +179,38 @@ function inline(text: string): React.ReactNode[] {
           {m[1]}
         </code>,
       );
-    } else if (m[2] !== undefined) {
-      const safe = /^(https?:|mailto:)/i.test(m[3]);
+    } else if (m[3] !== undefined) {
       out.push(
-        safe ? (
-          <a key={key} href={m[3]} target="_blank" rel="noreferrer" className="text-primary hover:underline">
-            {inline(m[2])}
-          </a>
+        svgImage(m[3]) ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img key={key} src={m[3]} alt={m[2]} className="inline-block max-w-full rounded-md border bg-background p-2" />
         ) : (
           <Fragment key={key}>{m[0]}</Fragment>
         ),
       );
-    } else if (m[4] !== undefined || m[5] !== undefined) {
+    } else if (m[4] !== undefined) {
+      const to = linkTarget(m[5]);
+      out.push(
+        !to ? (
+          <Fragment key={key}>{m[0]}</Fragment>
+        ) : to.external ? (
+          <a key={key} href={to.href} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+            {inline(m[4])}
+          </a>
+        ) : (
+          <Link key={key} href={to.href} className="text-primary hover:underline">
+            {inline(m[4])}
+          </Link>
+        ),
+      );
+    } else if (m[6] !== undefined || m[7] !== undefined) {
       out.push(
         <strong key={key} className="font-semibold">
-          {inline(m[4] ?? m[5])}
+          {inline(m[6] ?? m[7])}
         </strong>,
       );
     } else {
-      out.push(<em key={key}>{inline(m[6] ?? m[7])}</em>);
+      out.push(<em key={key}>{inline(m[8] ?? m[9])}</em>);
     }
     last = m.index + m[0].length;
   }

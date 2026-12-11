@@ -7,9 +7,10 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
+import { BRIEFING, choices, DECISIONS, markDecided, parseDecision, type Decision } from './briefing';
 import { tree } from './view';
 
-export type Kind = 'start' | 'answer' | 'stop' | 'create_agent';
+export type Kind = 'start' | 'answer' | 'stop' | 'create_agent' | 'decide';
 
 // EventRow is one runner event as the conductor posts it: data is the whole
 // event, seq, type and time included.
@@ -731,12 +732,22 @@ const startBody = z.object({
   by: z.literal(LEAD).optional(),
 });
 
+const decideBody = z.object({
+  kind: z.literal('decide'),
+  project: z.string().min(1).max(64),
+  note_id: z.number().int().min(1),
+  note_version: z.number().int().min(1),
+  choice: z.string().trim().min(1).max(64),
+  note: z.string().max(4000).optional(),
+});
+
 // POST /api/requests: a request from outside the pages, such as a project's
-// lead's. A start runs a recipe on a task, filed under a project and in its
+// lead's. A decide settles a decision doc (see postDecide). A start runs a recipe on a task, filed under a project and in its
 // repo, and returns the new task's id. An answer must answer the wait the
 // run is in now, with an outcome the step takes; the first answer wins, so
 // one is refused while another is pending or once the run moved on.
 export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
+  if ((body as { kind?: unknown } | null)?.kind === 'decide') return postDecide(repo, owner, body);
   const s = startBody.safeParse(body);
   if (s.success) {
     const { recipe, task, project, by } = s.data;
@@ -764,6 +775,59 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
   if (!allowed.includes(outcome)) return bad(`outcome must be one of: ${allowed.join(', ')}`);
   await repo.addRequest(owner, 'answer', run_id, { outcome, note: note ?? '', wait_seq, ...(by ? { by } : {}) });
   return { status: 202, body: { ok: true } };
+}
+
+// postDecide is the person's choice on a decision doc: {project, note_id,
+// note_version, choice, note?}. It marks the doc decided with the choice,
+// through the notebook so its history keeps it, then records a decide
+// request the conductor applies by telling the project's lead. 409 when the
+// doc is decided already or has moved past note_version.
+async function postDecide(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = decideBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const { project, note_id, note_version, choice, note } = p.data;
+  const proj = (await repo.projects(owner)).find((x) => x.name === project || String(x.id) === project);
+  if (!proj) return bad(`no project ${project}`);
+  const doc = await repo.note(owner, note_id);
+  const d = doc && doc.scope === `project:${proj.id}` && doc.name.startsWith(DECISIONS) ? parseDecision(doc.body) : undefined;
+  if (!doc || !d) return { status: 404, body: { error: `no decision ${note_id} in ${proj.name}` } };
+  if (d.status !== 'open') return { status: 409, body: { error: `already ${d.status}${d.choice ? `: ${d.choice}` : ''}` } };
+  if (doc.version !== note_version) return changed;
+  const allowed = choices(d);
+  if (!allowed.includes(choice)) return bad(`choice must be one of: ${allowed.join(', ')}`);
+  const w = await repo.writeNote(owner, { id: doc.id, format: doc.format, body: markDecided(doc.body, choice), by: 'person', base: note_version });
+  if (w === 'conflict' || w === 'taken') return changed;
+  if (w === 'missing') return { status: 404, body: { error: `no decision ${note_id} in ${proj.name}` } };
+  await repo.addRequest(owner, 'decide', null, { project: proj.name, note_id, note_version, choice, note: note?.trim() ?? '' });
+  return { status: 202, body: { ok: true, version: w.version } };
+}
+
+// OpenDecision is a decision doc still waiting on the person.
+export type OpenDecision = { project: Pick<Project, 'id' | 'name'>; note: Pick<Note, 'id' | 'name' | 'version' | 'updated_at'>; decision: Decision };
+
+// Briefing is what the briefing draws: the chief of staff's doc, if they
+// wrote one yet, and every open decision across projects.
+export type Briefing = { doc?: Pick<Note, 'id' | 'body' | 'version' | 'updated_at' | 'updated_by'>; decisions: OpenDecision[] };
+
+// briefing reads the briefing doc and the open decisions, oldest first.
+//
+// ponytail: reads every decision doc's body on each load. Keep the status
+// in a column when projects pile up decided ones.
+export async function briefing(repo: Repo, owner: string): Promise<Briefing> {
+  const [notes, projects] = await Promise.all([repo.notes(owner), repo.projects(owner)]);
+  const info = notes.find((n) => n.scope === BRIEFING.scope && n.name === BRIEFING.name);
+  const byScope = new Map(projects.map((p) => [`project:${p.id}`, p]));
+  const docs = notes.filter((n) => byScope.has(n.scope) && n.name.startsWith(DECISIONS) && n.format === 'markdown');
+  const [doc, ...bodies] = await Promise.all([info ? repo.note(owner, info.id) : undefined, ...docs.map((n) => repo.note(owner, n.id))]);
+  const decisions: OpenDecision[] = [];
+  for (const n of bodies) {
+    const d = n && parseDecision(n.body);
+    if (!n || !d || d.status !== 'open') continue;
+    const p = byScope.get(n.scope)!;
+    decisions.push({ project: { id: p.id, name: p.name }, note: { id: n.id, name: n.name, version: n.version, updated_at: n.updated_at }, decision: d });
+  }
+  decisions.sort((a, b) => +new Date(a.note.updated_at) - +new Date(b.note.updated_at));
+  return { doc: doc ? { id: doc.id, body: doc.body, version: doc.version, updated_at: doc.updated_at, updated_by: doc.updated_by } : undefined, decisions };
 }
 
 const askBody = z.object({ run_id: z.string().regex(runIdPattern), wait_seq: z.number().int().min(1), agent_id: z.number().int().min(1) });

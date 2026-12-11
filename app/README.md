@@ -24,11 +24,12 @@ state and session. Workflows (recipes) are for the agents, through
 `GET /api/recipes`: the UI never shows or names them, nor the
 conductor.
 
-Two pages, in a slim sidebar.
+In a slim sidebar: Chief of staff and Briefing.
 
 **Chief of staff** (`/`), the top:
 
-- **A chat with your chief of staff** on the left: an agent with the
+- **The briefing** on the left, where you land (see Briefing below), with
+  a **Chat** tab beside it: the chat with your chief of staff, an agent with the
   `chief_of_staff` role, one per person, made the first time you come
   here (when your repo has the role). You delegate to it; it hands work to
   leads, makes projects with their leads when work fits none, follows up,
@@ -43,6 +44,48 @@ Two pages, in a slim sidebar.
   and the tree stays clickable: you opens your factory's notebook, an
   agent its chat and notebook, a project its notebook, a task its
   details, and a task's agent its chat.
+
+**Briefing** (`/briefing`, full width, and the main page's first tab):
+one place to review status and decide (`components/briefing.tsx`,
+`briefing()` in `lib/api.ts`).
+
+- **The chief of staff's doc**: the notebook doc `briefing` in the
+  `factory` scope, with sections Needs you, In flight and Done, which the
+  chief keeps current. Without one, an empty state says the chief writes
+  it.
+- **Open decisions** under Needs you: every project notebook doc named
+  `decisions/<slug>` whose header says `status: open`, oldest first, with
+  its body. A lead writes one instead of asking in chat:
+
+  ```
+  ---
+  status: open
+  options: [a, b]
+  recommend: a
+  ---
+  ## Options ...
+  ```
+
+  Each gets a button per option (approve and reject when it lists none;
+  the recommended one is blue) and a note. A click is a `decide` request:
+  it rewrites the header to `status: decided` and `choice: <option>`
+  through the notebook, so the doc's history keeps it, and records
+  `{project, note_id, note_version, choice, note}`. The conductor applies
+  it by sending the project's lead the choice and note as a message that
+  starts `factory-decision: <id>/<version>`, the way it sends leads their
+  asks; a busy lead gets it after its turn.
+
+Notebook markdown (`components/markdown.tsx`) renders GFM tables, and:
+
+- **Task links**: `[name](task:name)` opens the task on the main page,
+  `/?task=<name>`. Other links go only to http(s) and mailto.
+- **Diagrams**, inline: a ```` ```mermaid ```` block (mermaid, loaded only
+  when a doc has one, in strict mode), a ```` ```svg ```` block, and an image
+  link to an `.svg` over https or on the app's origin, such as one from the
+  diagram app. Inline SVG and mermaid's output go through `sanitizeSvg`
+  (`lib/briefing.ts`), which keeps the drawing and drops scripts, event
+  handlers, foreign objects, outside references and doctypes; every
+  diagram is drawn as an `<img>`, where nothing in it runs.
 
 **Command** (`/command`), the projects and their leads:
 
@@ -86,7 +129,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
-| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
+| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way. A decide: `{kind: "decide", project, note_id, note_version, choice, note?}` marks a decision doc decided; 409 when it already is or has moved past `note_version` |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
 | `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is |
@@ -118,7 +161,8 @@ migrations in `drizzle/`):
 
 - `events`: each run's event log, unique on `(owner, run_id, seq)`. That key
   is what stops two conductors (or a tick and a watcher) from driving one run.
-- `requests`: starts, answers, stops and new agents (`create_agent`), with
+- `requests`: starts, answers, stops, new agents (`create_agent`) and
+  decisions (`decide`), with
   when each was applied and the error when it couldn't be.
 - `recipes`: the recipe graphs and agent roles your conductor last posted,
   one row per owner.
@@ -167,8 +211,11 @@ uploads sends it, so edit it there when what the app does changes.
 
 ## Dependencies
 
-Exactly the template's, with its lockfile unchanged. On 2026-12-10 every pinned
-version was more than a week old and `npm audit` found nothing. The
+The template's, plus `mermaid` 12.4.1 for diagrams. On 2026-12-10 every
+pinned version was more than a week old and `npm audit` found nothing; on
+2026-12-11 mermaid (released 2026-12-01) went in with
+`npm install --before=2026-12-04`, and `npm audit` and osv.dev found
+nothing in it or the 105 packages it brings. The
 [dependencies guide](https://internalapps.column.com/home/documentation/apps#dependencies)
 has the rules for changing them.
 
