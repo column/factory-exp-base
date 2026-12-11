@@ -1,0 +1,88 @@
+{
+  "recipes": [
+    {
+      "name": "build-review",
+      "start": "build",
+      "escalate": "you",
+      "states": [
+        {
+          "name": "build",
+          "kind": "agent",
+          "on": {
+            "done": "checks"
+          }
+        },
+        {
+          "name": "cancelled",
+          "kind": "final",
+          "final": "cancelled"
+        },
+        {
+          "name": "checks",
+          "kind": "script",
+          "max": 5,
+          "on": {
+            "fail": "fix",
+            "ok": "review"
+          }
+        },
+        {
+          "name": "done",
+          "kind": "final",
+          "final": "succeeded"
+        },
+        {
+          "name": "fix",
+          "kind": "agent",
+          "on": {
+            "done": "checks"
+          }
+        },
+        {
+          "name": "review",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "approve": "done",
+            "changes": "fix"
+          }
+        },
+        {
+          "name": "you",
+          "kind": "human",
+          "on": {
+            "drop": "cancelled",
+            "go": "build"
+          }
+        }
+      ]
+    },
+    {
+      "name": "heartbeat",
+      "start": "beat",
+      "escalate": "you",
+      "states": [
+        {
+          "name": "beat",
+          "kind": "script",
+          "on": {
+            "ok": "you"
+          }
+        },
+        {
+          "name": "done",
+          "kind": "final",
+          "final": "succeeded"
+        },
+        {
+          "name": "you",
+          "kind": "human",
+          "on": {
+            "again": "beat",
+            "done": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

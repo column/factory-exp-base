@@ -56,19 +56,35 @@ type Conductor struct {
 	Repo  string        // the person's repo checkout: factory.yaml and recipes/<name>/
 	State string        // local state: runs/<run>/ holds each run's recipe copy and turn files
 	App   App           // the factory app, which keeps requests and every run's events
-	Drive time.Duration // how long a tick drives each run; a turn still running waits for the next tick
+	Drive time.Duration // how long a pass drives each run; a turn still running waits for the next pass
 	Out   io.Writer
+	// Interval is the schedule's tick interval. The app calls the conductor
+	// stale when no tick came for two of them.
+	Interval time.Duration
 }
 
-// Tick applies pending requests, posts the recipes, drives every open run
-// for c.Drive, and returns. Running it again, or after a crash, repeats
-// nothing: every step starts from the app's record.
+// Tick posts the recipes, applies pending requests, drives every open run
+// for c.Drive, records the tick in the app, and returns. Running it again,
+// or after a crash, repeats nothing: every step starts from the app's
+// record.
 func (c *Conductor) Tick(ctx context.Context) error {
+	start := time.Now()
+	// Without the lock there is nothing to record: the tick that holds it
+	// reports for itself.
 	unlock, err := c.lock()
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	err = c.pass(ctx)
+	unlock()
+	if berr := c.beat(ctx, "tick", c.Interval, start, err); berr != nil {
+		err = errors.Join(err, fmt.Errorf("record the tick: %w", berr))
+	}
+	return err
+}
+
+// pass is a tick's work.
+func (c *Conductor) pass(ctx context.Context) error {
 	recipes, infos, errs := c.recipes()
 	if err := c.App.PutRecipes(ctx, infos); err != nil {
 		errs = append(errs, fmt.Errorf("post recipes: %w", err))
@@ -104,7 +120,7 @@ func (c *Conductor) Tick(ctx context.Context) error {
 		}
 		r, err := c.runner(run.ID)
 		if err == nil {
-			_, err = c.drive(ctx, run.ID, func(ctx context.Context) (string, error) { return r.Drive(ctx) })
+			_, err = c.drive(ctx, r, r.Drive)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("run %s: %w", run.ID, err))
@@ -130,8 +146,8 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		return fmt.Errorf("bad run id %q", req.RunID)
 	}
 	var d struct {
-		Recipe, Task, Outcome, Note string
-		WaitSeq                     int `json:"wait_seq"`
+		Recipe, Task, Effort, Outcome, Note string
+		WaitSeq                             int `json:"wait_seq"`
 	}
 	if err := json.Unmarshal(req.Data, &d); err != nil {
 		return fmt.Errorf("bad data: %w", err)
@@ -161,6 +177,7 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		}
 		fmt.Fprintf(c.Out, "request %d: start %s as %s\n", req.ID, d.Recipe, req.RunID)
 		ws := provider.Workspace{Branch: "factory/" + req.RunID}
+		r.Effort = d.Effort
 		drive = func(ctx context.Context) (string, error) { return r.Begin(ctx, d.Task, ws) }
 	case "answer":
 		// An answer names the wait it answers, so a retry after the run has
@@ -180,7 +197,7 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		fmt.Fprintf(c.Out, "request %d: answer %s with %s\n", req.ID, req.RunID, d.Outcome)
 		drive = func(ctx context.Context) (string, error) { return r.Answer(ctx, d.Outcome, d.Note) }
 	case "stop":
-		reason := "stopped from the inbox"
+		reason := "stopped from the factory app"
 		if d.Note != "" {
 			reason += ": " + d.Note
 		}
@@ -189,22 +206,37 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 	default:
 		return fmt.Errorf("unknown kind %q", req.Kind)
 	}
-	_, err = c.drive(ctx, req.RunID, drive)
+	_, err = c.drive(ctx, r, drive)
 	return err
 }
 
-// drive runs one step of a run under the tick's drive budget. Running out
-// of budget is not an error: the turn goes on and the next tick reattaches.
-func (c *Conductor) drive(ctx context.Context, run string, f func(context.Context) (string, error)) (string, error) {
-	fmt.Fprintf(c.Out, "run %s:\n", run)
+// drive runs one step of a run under the pass's drive budget. Running out
+// of budget is not an error: the turn goes on and the next pass reattaches.
+func (c *Conductor) drive(ctx context.Context, r *runner.Runner, f func(context.Context) (string, error)) (string, error) {
+	var events bytes.Buffer
+	r.Out = &events
 	dctx, cancel := context.WithTimeout(ctx, c.Drive)
 	defer cancel()
 	result, err := f(dctx)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		err = nil
 	}
-	fmt.Fprintf(c.Out, "run %s: %s\n", run, result)
+	fmt.Fprintf(c.Out, "run %s:\n%srun %s: %s\n", r.ID, events.Bytes(), r.ID, result)
 	return result, err
+}
+
+// beat records a tick or a watcher pass in the app: how long it took, whether
+// it failed, and when the next one is due.
+func (c *Conductor) beat(ctx context.Context, source string, interval time.Duration, start time.Time, err error) error {
+	return c.App.Beat(ctx, Heartbeat{Source: source, DurationMS: time.Since(start).Milliseconds(),
+		IntervalS: int(interval.Seconds()), Error: errText(err)})
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // lock keeps one tick at a time on this box. Without it, a tick that reads a
@@ -257,8 +289,9 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 	}, nil
 }
 
-// recipes loads every recipes/<name>/recipe.yaml in the person's repo. A
-// recipe that does not load is reported and left out.
+// recipes loads every recipes/<name>/recipe.yaml in the person's repo, with
+// the graph the app draws of each. A recipe that does not load is reported
+// and left out.
 func (c *Conductor) recipes() (map[string]*recipe.Recipe, []RecipeInfo, []error) {
 	paths, _ := filepath.Glob(filepath.Join(c.Repo, "recipes", "*", "recipe.yaml"))
 	if len(paths) == 0 {
@@ -277,15 +310,41 @@ func (c *Conductor) recipes() (map[string]*recipe.Recipe, []RecipeInfo, []error)
 			continue
 		}
 		recipes[rec.Name] = rec
-		info := RecipeInfo{Name: rec.Name, Outcomes: map[string][]string{}}
-		for name, st := range rec.States {
-			info.States = append(info.States, name)
-			if st.IsHuman() {
-				info.Outcomes[name] = st.Outcomes()
-			}
-		}
-		sort.Strings(info.States)
-		infos = append(infos, info)
+		infos = append(infos, recipeInfo(rec))
 	}
 	return recipes, infos, errs
+}
+
+// recipeInfo is a recipe's graph: each state's kind, max and transitions.
+// Every agent and script state may also escalate (stuck, error or a spent
+// max), which the app draws from Escalate.
+func recipeInfo(rec *recipe.Recipe) RecipeInfo {
+	info := RecipeInfo{Name: rec.Name, Start: rec.Start, Escalate: rec.Escalate, States: []StateInfo{}}
+	names := make([]string, 0, len(rec.States))
+	for name := range rec.States {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		st := rec.States[name]
+		s := StateInfo{Name: name, Max: st.Max, Final: st.Final}
+		switch {
+		case st.Final != "":
+			s.Kind = "final"
+		case st.IsHuman():
+			s.Kind = "human"
+		case st.Run != "":
+			s.Kind = "script"
+		default:
+			s.Kind = "agent"
+		}
+		if st.Final == "" {
+			s.On = map[string]string{}
+			for _, o := range st.Outcomes() {
+				s.On[o], _ = st.Target(o)
+			}
+		}
+		info.States = append(info.States, s)
+	}
+	return info
 }

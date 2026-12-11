@@ -48,11 +48,29 @@ type Request struct {
 	CreatedAt time.Time       `json:"created_at"`
 }
 
-// RecipeInfo is what the board and the inbox need to know about a recipe.
+// RecipeInfo is a recipe as the app draws it and offers it.
 type RecipeInfo struct {
-	Name     string              `json:"name"`
-	States   []string            `json:"states"`
-	Outcomes map[string][]string `json:"outcomes"` // by human state
+	Name     string      `json:"name"`
+	Start    string      `json:"start"`
+	Escalate string      `json:"escalate,omitempty"`
+	States   []StateInfo `json:"states"`
+}
+
+// StateInfo is one state of a recipe's graph.
+type StateInfo struct {
+	Name  string            `json:"name"`
+	Kind  string            `json:"kind"` // agent, script, human or final
+	Max   int               `json:"max,omitempty"`
+	Final string            `json:"final,omitempty"` // how a final state ends the run
+	On    map[string]string `json:"on,omitempty"`    // outcome to the next state
+}
+
+// Heartbeat is a tick's or a watcher's report that the conductor is alive.
+type Heartbeat struct {
+	Source     string `json:"source"` // tick or watch
+	DurationMS int64  `json:"duration_ms"`
+	IntervalS  int    `json:"interval_s"` // the next one is due within this
+	Error      string `json:"error,omitempty"`
 }
 
 // Run is a run as the app derives it from its events.
@@ -112,6 +130,11 @@ func (a App) Applied(ctx context.Context, id int64, failure string) error {
 // PutRecipes replaces the person's recipe list in the app.
 func (a App) PutRecipes(ctx context.Context, recipes []RecipeInfo) error {
 	return a.call(ctx, "PUT", "/api/recipes", map[string]any{"recipes": recipes}, nil)
+}
+
+// Beat records a heartbeat.
+func (a App) Beat(ctx context.Context, hb Heartbeat) error {
+	return a.call(ctx, "PUT", "/api/heartbeat", hb, nil)
 }
 
 // Runs returns the person's runs.

@@ -41,10 +41,11 @@ type devEvent struct {
 }
 
 type devState struct {
-	NextID   int64           `json:"next_id"`
-	Requests []devRequest    `json:"requests"`
-	Events   []devEvent      `json:"events"`
-	Recipes  json.RawMessage `json:"recipes,omitempty"`
+	NextID     int64                      `json:"next_id"`
+	Requests   []devRequest               `json:"requests"`
+	Events     []devEvent                 `json:"events"`
+	Recipes    json.RawMessage            `json:"recipes,omitempty"`
+	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
 }
 
 var appliedPath = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
@@ -91,6 +92,16 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/recipes":
 		out = map[string]any{"recipes": st.Recipes}
+	case route == "PUT /api/heartbeat":
+		var in struct{ Source string }
+		if err := json.Unmarshal(body, &in); err != nil || (in.Source != "tick" && in.Source != "watch") {
+			return nil, &StatusError{Status: 400, Body: "source must be tick or watch"}
+		}
+		if st.Heartbeats == nil {
+			st.Heartbeats = map[string]json.RawMessage{}
+		}
+		st.Heartbeats[in.Source] = body
+		out = map[string]bool{"ok": true}
 	case route == "GET /api/events":
 		run := u.Query().Get("run")
 		rows := []eventRow{}

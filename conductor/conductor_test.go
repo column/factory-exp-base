@@ -161,7 +161,8 @@ func requestError(t *testing.T, dev *DevApp, id int64) string {
 
 func TestHeartbeat(t *testing.T) {
 	c, dev, out := newConductor(t, "../template")
-	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "say hello"})
+	c.Interval = 10 * time.Minute
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "say hello", "effort": "proof"})
 	tick(t, c)
 	run := runOf(t, c, start.RunID)
 	if run.Status != "waiting" || run.State != "you" || run.Recipe != "heartbeat" || run.Task != "say hello" {
@@ -174,11 +175,24 @@ func TestHeartbeat(t *testing.T) {
 	if !strings.HasPrefix(string(log), "heartbeat from run "+start.RunID) {
 		t.Fatalf("output = %q", log)
 	}
+	events, _ := c.App.Events(context.Background(), start.RunID)
+	if events[0].Effort != "proof" || events[2].Command == "" {
+		t.Fatalf("run_started = %+v, turn_started = %+v", events[0], events[2])
+	}
 	st, _ := dev.load()
 	var recipes bytes.Buffer
 	json.Compact(&recipes, st.Recipes)
-	if !strings.Contains(recipes.String(), `{"name":"heartbeat","states":["beat","done","you"],"outcomes":{"you":["again","done"]}}`) {
+	want := `{"name":"heartbeat","start":"beat","escalate":"you","states":[` +
+		`{"name":"beat","kind":"script","on":{"ok":"you"}},` +
+		`{"name":"done","kind":"final","final":"succeeded"},` +
+		`{"name":"you","kind":"human","on":{"again":"beat","done":"done"}}]}`
+	if !strings.Contains(recipes.String(), want) {
 		t.Fatalf("recipes = %s", recipes.String())
+	}
+	var hb Heartbeat
+	json.Unmarshal(st.Heartbeats["tick"], &hb)
+	if hb.Source != "tick" || hb.IntervalS != 600 || hb.Error != "" {
+		t.Fatalf("heartbeat = %+v", hb)
 	}
 
 	// The inbox answers the wait it shows. A different answer to the same
@@ -261,7 +275,7 @@ func TestAnswerRetriedAfterTheRunMovedOn(t *testing.T) {
 }
 
 func TestOneTickAtATime(t *testing.T) {
-	c, _, _ := newConductor(t, "../template")
+	c, dev, _ := newConductor(t, "../template")
 	unlock, err := c.lock()
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +283,23 @@ func TestOneTickAtATime(t *testing.T) {
 	defer unlock()
 	if err := c.Tick(context.Background()); err == nil || !strings.Contains(err.Error(), "another tick") {
 		t.Fatalf("err = %v", err)
+	}
+	// The tick that holds the lock reports, so this one records nothing.
+	if st, _ := dev.load(); st.Heartbeats != nil {
+		t.Fatalf("heartbeats = %s", st.Heartbeats)
+	}
+}
+
+func TestFailedTickIsRecorded(t *testing.T) {
+	c, dev, _ := newConductor(t, t.TempDir()) // a repo with no recipes
+	if err := c.Tick(context.Background()); err == nil {
+		t.Fatal("a tick with no recipes passed")
+	}
+	st, _ := dev.load()
+	var hb Heartbeat
+	json.Unmarshal(st.Heartbeats["tick"], &hb)
+	if !strings.Contains(hb.Error, "no recipes") {
+		t.Fatalf("heartbeat = %+v", hb)
 	}
 }
 
@@ -331,7 +362,7 @@ func TestStop(t *testing.T) {
 	dev.AddRequest("stop", start.RunID, map[string]string{"note": "wrong task"})
 	tick(t, c)
 	run := runOf(t, c, start.RunID)
-	if run.Status != "cancelled" || run.Reason != "stopped from the inbox: wrong task" {
+	if run.Status != "cancelled" || run.Reason != "stopped from the factory app: wrong task" {
 		t.Fatalf("after stop: %+v\n%s", run, out)
 	}
 	events, _ := c.App.Events(context.Background(), start.RunID)
@@ -361,5 +392,19 @@ func TestAppDownLeavesRequestsPending(t *testing.T) {
 	tick(t, c)
 	if run := runOf(t, c, start.RunID); run.Status != "waiting" {
 		t.Fatalf("after the app came back: %+v\n%s", run, out)
+	}
+}
+
+// The app's tests read the recipe list a conductor posts for template/, so
+// the two sides agree on its shape.
+func TestRecipesFixture(t *testing.T) {
+	_, infos, errs := (&Conductor{Repo: "../template"}).recipes()
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	want, _ := json.MarshalIndent(map[string]any{"recipes": infos}, "", "  ")
+	got, _ := os.ReadFile("../app/test/recipes.json")
+	if !bytes.Equal(bytes.TrimSpace(got), want) {
+		t.Fatalf("app/test/recipes.json is out of date; it should be:\n%s", want)
 	}
 }
