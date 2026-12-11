@@ -5,9 +5,17 @@ import type { Waiting } from '@/lib/view';
 
 // Asks are thin lines above a project's lead, only while something there
 // waits on the person: each question with its answers, to give or leave to
-// the lead (which is asked first when there is one), and any request of
+// the lead, by name (which is asked first when there is one), and any request of
 // theirs that couldn't be applied.
-export function Asks({ waiting, refused }: { waiting: Waiting[]; refused: (RequestRow & { task?: string })[] }) {
+export function Asks({
+  waiting,
+  refused,
+  lead = 'the lead',
+}: {
+  waiting: Waiting[];
+  refused: (RequestRow & { task?: string })[];
+  lead?: string; // the project's lead's name
+}) {
   return (
     <>
       {waiting.map((r) => (
@@ -21,7 +29,7 @@ export function Asks({ waiting, refused }: { waiting: Waiting[]; refused: (Reque
           <p className="min-w-0 flex-1 truncate" title={r.reason || undefined}>
             <span className="font-medium">{r.task}</span>
             <span className="text-muted-foreground"> · {r.reason || `waiting at ${r.state}`}</span>
-            {r.lead === 'left' ? <span> · the lead left it for you{r.why ? `: ${r.why}` : ''}</span> : null}
+            {r.lead === 'left' ? <span> · {lead} left it for you{r.why ? `: ${r.why}` : ''}</span> : null}
           </p>
           {r.pending ? (
             <span className="shrink-0 text-muted-foreground">Answer sent</span>
@@ -34,7 +42,7 @@ export function Asks({ waiting, refused }: { waiting: Waiting[]; refused: (Reque
               ))}
               {r.lead === 'left' ? null : (
                 <span className="shrink-0 text-muted-foreground">
-                  {r.lead === 'asked' ? 'or leave it with the lead' : 'or leave it to the lead'}
+                  {r.lead === 'asked' ? `or leave it with ${lead}` : `or leave it to ${lead}`}
                 </span>
               )}
             </>

@@ -28,6 +28,8 @@ import {
   getAgents,
   leadOf,
   postAgentSession,
+  patchAgent,
+  agentName,
   newRunId,
   postApplied,
   postEvent,
@@ -113,7 +115,7 @@ function memRepo(): Repo {
       return agents.filter((a) => a.owner === owner).map(strip);
     },
     async addAgent(owner, role, projectId, message) {
-      agents.push({ owner, id: agents.length + 1, role, project_id: projectId, session_id: null, created_at: new Date() });
+      agents.push({ owner, id: agents.length + 1, role, name: null, project_id: projectId, session_id: null, created_at: new Date() });
       await this.addRequest(owner, 'create_agent', null, { agent_id: agents.length, message });
       return agents.length;
     },
@@ -127,6 +129,11 @@ function memRepo(): Repo {
     async leaveAsk(owner, runId, waitSeq, why) {
       const a = asks.find((a) => a.owner === owner && a.run_id === runId && a.wait_seq === waitSeq);
       if (a) Object.assign(a, { left_at: new Date(), why });
+      return !!a;
+    },
+    async renameAgent(owner, id, name) {
+      const a = agents.find((a) => a.owner === owner && a.id === id);
+      if (a) a.name = name;
       return !!a;
     },
     async setAgentSession(owner, id, session) {
@@ -455,6 +462,29 @@ test('agents: a role from the repo, maybe a project, and one session each', asyn
     [3, null, undefined, undefined],
   ]);
   assert.deepEqual((await getAgents(repo, 'bob')).body, { agents: [] });
+});
+
+test('agents go by a name from their role and project until they or the person set one', async () => {
+  const repo = memRepo();
+  await repo.addProject('ann', 'Pay', 'Move ACH', 'column/pay');
+  await repo.addAgent('ann', 'lead', 1, '');
+  await repo.addAgent('ann', 'chief_of_staff', null, '');
+  const names = async (owner = 'ann') =>
+    ((await getAgents(repo, owner)).body as { agents: { name: string }[] }).agents.map((a) => a.name);
+  assert.deepEqual(await names(), ['Pay lead', 'Chief of staff']);
+
+  const r = await patchAgent(repo, 'ann', '1', { name: '  ACH   wrangler ' });
+  assert.deepEqual(r, { status: 200, body: { ok: true, name: 'ACH wrangler' } });
+  assert.deepEqual(await names(), ['ACH wrangler', 'Chief of staff']);
+  assert.equal((await patchAgent(repo, 'bob', '1', { name: 'mine' })).status, 404, 'owner-scoped');
+  assert.equal((await patchAgent(repo, 'ann', '9', { name: 'x' })).status, 404);
+  assert.equal((await patchAgent(repo, 'ann', 'x', { name: 'x' })).status, 400);
+  assert.equal((await patchAgent(repo, 'ann', '1', { name: 'x'.repeat(65) })).status, 400);
+  assert.equal((await patchAgent(repo, 'ann', '1', { name: 'a\u0007b' })).status, 400);
+  assert.equal((await patchAgent(repo, 'ann', '1', {})).status, 400);
+  assert.deepEqual((await patchAgent(repo, 'ann', '1', { name: null })).body, { ok: true, name: 'Pay lead' }, 'null goes back to the default');
+  assert.deepEqual((await patchAgent(repo, 'ann', '1', { name: ' ' })).body, { ok: true, name: 'Pay lead' });
+  assert.equal(agentName({ name: null, role: 'builder', project_id: 1 }, [{ id: 1, name: 'Pay' }]), 'Pay builder');
 });
 
 test('the conductor posts the roles with the recipes', async () => {

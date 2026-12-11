@@ -148,6 +148,7 @@ export const dbRepo: Repo = {
       .select({
         id: agents.id,
         role: agents.role,
+        name: agents.name,
         project_id: agents.projectId,
         session_id: agents.sessionId,
         created_at: agents.createdAt,
@@ -172,6 +173,12 @@ export const dbRepo: Repo = {
       .where(
         and(eq(agents.id, id), eq(agents.owner, owner), or(isNull(agents.sessionId), eq(agents.sessionId, session))),
       );
+    return res.affectedRows > 0;
+  },
+
+  async renameAgent(owner, id, name) {
+    // mysql2 connects with FOUND_ROWS, so an unchanged name still counts.
+    const [res] = await getAppDb().update(agents).set({ name }).where(and(eq(agents.id, id), eq(agents.owner, owner)));
     return res.affectedRows > 0;
   },
 

@@ -98,13 +98,16 @@ export const projects = mysqlTable(
 // agents are long-lived JPow sessions the person starts from the app, each
 // with a role from their repo's agents/ and maybe a project. The app writes
 // the row and a create_agent request; the conductor creates the session as
-// the person and records its id here.
+// the person and records its id here. name is what the agent (or the
+// person) calls it; until one is set, the app names it from its role and
+// project.
 export const agents = mysqlTable(
   'agents',
   {
     id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
     owner: varchar('owner', { length: 255 }).notNull(),
     role: varchar('role', { length: 64 }).notNull(),
+    name: varchar('name', { length: 64 }),
     projectId: bigint('project_id', { mode: 'number', unsigned: true }),
     sessionId: varchar('session_id', { length: 255 }),
     createdAt: timestamp('created_at').notNull().defaultNow(),

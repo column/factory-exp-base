@@ -59,8 +59,16 @@ export type Project = { id: number; name: string; brief: string; repo: string | 
 
 // Agent is a long-lived JPow session the person started from the app, with
 // a role from their repo's agents/ and maybe a project. session_id is null
-// until the conductor has created the session.
-export type Agent = { id: number; role: string; project_id: number | null; session_id: string | null; created_at: Date };
+// until the conductor has created the session. name is null until the agent
+// or the person names it; agentName says what to call it meanwhile.
+export type Agent = {
+  id: number;
+  role: string;
+  name: string | null;
+  project_id: number | null;
+  session_id: string | null;
+  created_at: Date;
+};
 
 // LEAD is the role that makes an agent its project's lead.
 export const LEAD = 'lead';
@@ -106,6 +114,9 @@ export interface Repo {
   // setAgentSession records an agent's session once: it returns false when
   // the owner has no such agent, or it already has another session.
   setAgentSession(owner: string, id: number, session: string): Promise<boolean>;
+  // renameAgent sets an agent's name, or clears it with null; false when
+  // the owner has no such agent.
+  renameAgent(owner: string, id: number, name: string | null): Promise<boolean>;
   // asks returns the questions put to leads, oldest first.
   asks(owner: string): Promise<Ask[]>;
   // addAsk records a question put to a lead; asking again changes nothing.
@@ -319,17 +330,55 @@ export function agentInput(
   return { role, projectId: p?.id ?? null, message };
 }
 
-// AgentInfo is an agent as the conductor reads it, with its project.
-export type AgentInfo = Agent & { project?: { name: string; brief: string; repo: string | null } };
+// agentName is what to call an agent: the name it was given, or else one
+// from its role and project, such as "Payments lead" or "Builder".
+export function agentName(a: Pick<Agent, 'name' | 'role' | 'project_id'>, projects: Pick<Project, 'id' | 'name'>[]): string {
+  if (a.name) return a.name;
+  const role = a.role.replace(/[_-]+/g, ' ');
+  const project = projects.find((p) => p.id === a.project_id)?.name;
+  return project ? `${project} ${role}` : role.charAt(0).toUpperCase() + role.slice(1);
+}
 
-// GET /api/agents: the person's agents, each with its project.
+// nameInput checks an agent's new name: one line of at most 64 characters.
+// An empty name goes back to the one from its role and project.
+export function nameInput(name: string): string | null | { error: string } {
+  name = name.trim().replace(/\s+/g, ' ');
+  if (name.length > 64) return { error: 'a name is at most 64 characters' };
+  if (/\p{Cc}/u.test(name)) return { error: 'a name is plain text' };
+  return name || null;
+}
+
+// AgentInfo is an agent as the conductor and other agents read it, named,
+// with its project.
+export type AgentInfo = Omit<Agent, 'name'> & { name: string; project?: { name: string; brief: string; repo: string | null } };
+
+// GET /api/agents: the person's agents, each named and with its project.
 export async function getAgents(repo: Repo, owner: string): Promise<Result> {
   const [agents, projects] = await Promise.all([repo.agents(owner), repo.projects(owner)]);
   const out: AgentInfo[] = agents.map((a) => {
+    const named = { ...a, name: agentName(a, projects) };
     const p = projects.find((p) => p.id === a.project_id);
-    return p ? { ...a, project: { name: p.name, brief: p.brief, repo: p.repo } } : a;
+    return p ? { ...named, project: { name: p.name, brief: p.brief, repo: p.repo } } : named;
   });
   return ok({ agents: out });
+}
+
+const renameBody = z.object({ name: z.string().max(200).nullable() });
+
+// PATCH /api/agents/:id: an agent names itself, or the person renames it.
+// {"name": null} or an empty name goes back to the one from its role and
+// project. The reply has the name it goes by now.
+export async function patchAgent(repo: Repo, owner: string, id: string, body: unknown): Promise<Result> {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n < 1) return bad('bad agent id');
+  const p = renameBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const name = nameInput(p.data.name ?? '');
+  if (name && typeof name === 'object') return bad(name.error);
+  if (!(await repo.renameAgent(owner, n, name))) return { status: 404, body: { error: 'no such agent' } };
+  const [agents, projects] = await Promise.all([repo.agents(owner), repo.projects(owner)]);
+  const a = agents.find((a) => a.id === n);
+  return ok({ ok: true, name: a ? agentName(a, projects) : name });
 }
 
 const agentSessionBody = z.object({ session_id: z.string().refine((s) => sessionIdPattern.test(s), 'not a session id') });

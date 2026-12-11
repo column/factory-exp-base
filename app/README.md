@@ -30,11 +30,13 @@ One page, **Command** (`/`):
   and a dot on each project where something needs you (a task waiting on
   you, one that failed or ran out of turns, or a request that couldn't
   apply). `j`/`k` move between them. Tasks under no project show as
-  Unfiled while they're recent. Your agents are listed at the foot, each
-  linking to its session in Home. New agent starts one from a role in your
+  Unfiled while they're recent. Your agents are listed at the foot by
+  name; a click opens one in a side panel (`?agent=`) with its chat, and
+  a double-click renames it. New agent starts one from a role in your
   repo's `agents/`; New project offers to start the project's lead.
 - **The project's lead** (its newest agent with the `lead` role) fills the
-  rest: its Home session in a frame, to talk to in place (`LeadSlot`).
+  rest: its Home session in a frame, to talk to in place (`LeadSlot`),
+  with its name under it, renamed in place.
   Without one, a line offers Create lead.
 - **Asks**: only while something in the project waits on you, a thin line
   above the lead with the question and its answers. Answer it, or leave it
@@ -61,7 +63,8 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
-| `GET /api/agents` | Your agents, each with its project's name, brief and repo |
+| `GET /api/agents` | Your agents, each with its name, and its project's name, brief and repo |
+| `PATCH /api/agents/:id` | Names an agent: `{"name": "..."}`, one line of at most 64 characters; `null` or empty goes back to the name from its role and project. Agents name themselves this way |
 | `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
 | `GET /api/schema` | The newest migration the database has, so the tick holds back an app that needs a newer one |
@@ -88,8 +91,10 @@ migrations in `drizzle/`):
 - `projects`: name, brief and repo. A run's `effort` is its project's name,
   and a task started in it works in its repo. `lead_session_id` is from
   before agents and unused.
-- `agents`: role, project and JPow session of each agent you started here.
-  A project's lead is its newest agent with the `lead` role.
+- `agents`: role, name, project and JPow session of each agent you
+  started here. A project's lead is its newest agent with the `lead` role.
+  An agent with no name goes by one from its role and project, such as
+  "Payments lead".
 - `asks`: each question the conductor put to a lead (a run's wait), and
   whether and why the lead left it for you. Needs you shows a task "with
   lead" until the lead answers or leaves it.

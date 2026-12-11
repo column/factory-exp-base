@@ -1,0 +1,1 @@
+ALTER TABLE `agents` ADD `name` varchar(64);
