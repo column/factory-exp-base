@@ -8,7 +8,7 @@ the mandate improves it by draft PR.
 | Path | Holds |
 | --- | --- |
 | `factory.yaml` | The person, the engine repo and ref, the app, the tick interval, and the mandate's settings |
-| `recipes/<name>/` | One recipe each: `recipe.yaml` with its prompts and scripts next to it |
+| `recipes/<name>/` | One workflow each: `recipe.yaml`, with a `description` of what it is for, and its prompts and scripts next to it. Leads pick, combine and write them; check one with `conductor check -repo .` from the engine |
 | `agents/<role>.md` | The prompt of each role you can start a long-lived agent with from the app; `{person}` is filled in. Each tells the agent to name itself in the app |
 
 Each run copies its recipe's directory when it starts. Script turns run in

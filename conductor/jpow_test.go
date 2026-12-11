@@ -436,7 +436,7 @@ func TestBuildReviewWithJPow(t *testing.T) {
 func TestCreateAgent(t *testing.T) {
 	repo := buildReviewRepo(t)
 	os.MkdirAll(filepath.Join(repo, "agents"), 0o755)
-	os.WriteFile(filepath.Join(repo, "agents", "lead.md"), []byte("You are {person}'s project lead."), 0o644)
+	os.WriteFile(filepath.Join(repo, "agents", "lead.md"), []byte("You are {person}'s project lead.\n\n{workflows}"), 0o644)
 	os.WriteFile(filepath.Join(repo, "agents", "Not A Role.md"), []byte("x"), 0o644)
 	c, dev, out := newConductor(t, repo)
 	f := newFakeSessions()
@@ -459,7 +459,7 @@ func TestCreateAgent(t *testing.T) {
 		t.Fatalf("create_agent: %s", e)
 	}
 	intro := f.sessions["api-1"].events[0].Text
-	for _, want := range []string{"You are Charles's project lead.", "## Your project: docs", "Keep the READMEs short.", "github.com/column/factory-exp-cyu",
+	for _, want := range []string{"You are Charles's project lead.", "- `build-review`: (no description)", "## Your project: docs", "Keep the READMEs short.", "github.com/column/factory-exp-cyu",
 		fmt.Sprintf("You are agent %d", a.ID), "## From Charles\n\nSay hi."} {
 		if !strings.Contains(intro, want) {
 			t.Errorf("intro lacks %q:\n%s", want, intro)
@@ -547,5 +547,22 @@ func TestLeadIsAsked(t *testing.T) {
 	b := f.sessions["api-1"].events
 	if last := b[len(b)-1].Text; !strings.Contains(last, "## Note from lead, answering for Charles\n\nthe top-level one") {
 		t.Fatalf("builder's hand-off:\n%s", last)
+	}
+}
+
+// check lists what a tick would read, and fails on a recipe that doesn't
+// load: a cycle with no max.
+func TestCheck(t *testing.T) {
+	repo := buildReviewRepo(t)
+	var out strings.Builder
+	if err := (&Conductor{Repo: repo}).Check(&out); err != nil || !strings.Contains(out.String(), "workflow build-review: 7 steps, roles builder (jpow, write), reviewer (jpow, read)") {
+		t.Fatalf("check: %v\n%s", err, out.String())
+	}
+	bad := filepath.Join(repo, "recipes", "loop")
+	os.MkdirAll(bad, 0o755)
+	os.WriteFile(filepath.Join(bad, "recipe.yaml"), []byte("name: loop\nstart: a\nmax_turns: 5\nstates:\n  a: {run: 'true', next: b}\n  b: {run: 'true', next: a}\n"), 0o644)
+	out.Reset()
+	if err := (&Conductor{Repo: repo}).Check(&out); err == nil || !strings.Contains(out.String(), "cycle with no max") {
+		t.Fatalf("check a cycle: %v\n%s", err, out.String())
 	}
 }

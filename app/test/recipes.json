@@ -2,6 +2,7 @@
   "recipes": [
     {
       "name": "build-review",
+      "description": "Make one code change and get it reviewed: a builder opens a draft PR on the task's branch, the PR's checks gate it, and a reviewer approves it or sends it back to the builder. For any change small enough for one PR.",
       "start": "build",
       "escalate": "you",
       "states": [
@@ -59,6 +60,7 @@
     },
     {
       "name": "heartbeat",
+      "description": "Prove the factory is alive: a script says hello, then the task waits for an answer. For checking the conductor, not for real work.",
       "start": "beat",
       "escalate": "you",
       "states": [

@@ -23,6 +23,7 @@ const usage = `usage:
   conductor tick [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-engine DIR]
   conductor watch [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-every DURATION]
   conductor runs [-dev] [-repo DIR] [-state DIR]
+  conductor check [-repo DIR]
   conductor request [-state DIR] start <recipe> <task>
   conductor request [-state DIR] answer <run> <outcome> [note]
   conductor request [-state DIR] stop <run> [note]
@@ -31,6 +32,9 @@ const usage = `usage:
 -dev the conductor reaches the app through internalappsproxy-client, which
 exists only in a JPow session. With -dev the app is a file, <state>/app.json,
 -repo defaults to template/, and request stands in for the board and inbox.
+
+check loads every recipe and agent role in -repo the way a tick reads them,
+lists them, and fails when one doesn't load.
 
 watch does a tick's work every few seconds until it is stopped, so answers
 and stops apply within seconds. scripts/conductor-tick.sh keeps one running.
@@ -70,6 +74,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if cmd == "request" {
 		*dev = true
+	}
+	if cmd == "check" {
+		// Only reads the repo: no app, no state.
+		if *repo == "" {
+			*repo = "."
+		}
+		return (&conductor.Conductor{Repo: *repo, Out: out}).Check(out)
 	}
 	if err := defaults(*dev, repo, state); err != nil {
 		return err

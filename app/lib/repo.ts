@@ -133,10 +133,18 @@ export const dbRepo: Repo = {
       .orderBy(asc(projects.id));
   },
 
-  async addProject(owner, name, brief, repo) {
+  async addProject(owner, name, brief, repo, lead) {
     try {
-      const [res] = await getAppDb().insert(projects).values({ owner, name, brief, repo });
-      return res.insertId;
+      return await getAppDb().transaction(async (tx) => {
+        const [res] = await tx.insert(projects).values({ owner, name, brief, repo });
+        if (lead) {
+          const [a] = await tx.insert(agents).values({ owner, role: lead.role, projectId: res.insertId });
+          await tx
+            .insert(requests)
+            .values({ owner, runId: null, kind: 'create_agent', data: { agent_id: a.insertId, message: lead.message } });
+        }
+        return res.insertId;
+      });
     } catch (err) {
       if (duplicateKey(err)) return false;
       throw err;

@@ -2,6 +2,10 @@
 # run's branch, the PR's required checks gate it, and a JPow reviewer
 # approves or sends it back.
 name: build-review
+description: >-
+  Make one code change and get it reviewed: a builder opens a draft PR on the
+  task's branch, the PR's checks gate it, and a reviewer approves it or sends
+  it back to the builder. For any change small enough for one PR.
 roles:
   builder:  {prompt: builder.md, provider: jpow, access: write, resume: true}
   reviewer: {prompt: reviewer.md, provider: jpow}

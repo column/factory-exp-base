@@ -16,16 +16,14 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 
 // NewProject makes a project, a name its tasks are filed under, a short
-// brief and the repo its tasks work in, and opens it. When the person's repo
-// has the lead role (canLead), it can create the project's lead too.
+// brief and the repo its tasks work in, together with its lead, and opens
+// it. It needs the lead role in the person's repo (canLead).
 export function NewProject({ canLead }: { canLead: boolean }) {
   const [open, setOpen] = useState(false);
-  const [lead, setLead] = useState(true);
   const router = useRouter();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -62,24 +60,18 @@ export function NewProject({ canLead }: { canLead: boolean }) {
               <Input id="project-repo" name="repo" maxLength={200} autoComplete="off" placeholder="column/factory-exp-cyu" />
               <FieldDescription>Where its tasks work. Optional.</FieldDescription>
             </Field>
-            {canLead ? (
-              <>
-                <Field orientation="horizontal">
-                  <Checkbox id="project-lead" checked={lead} onCheckedChange={(v) => setLead(v === true)} />
-                  <FieldLabel htmlFor="project-lead">Create its lead</FieldLabel>
-                  <input type="hidden" name="lead" value={lead ? 'on' : ''} />
-                </Field>
-                {lead ? (
-                  <Field>
-                    <FieldLabel htmlFor="project-message">First message to the lead</FieldLabel>
-                    <Textarea id="project-message" name="message" maxLength={4000} rows={2} placeholder="Optional" />
-                  </Field>
-                ) : null}
-              </>
-            ) : null}
+            <Field>
+              <FieldLabel htmlFor="project-message">First message to its lead</FieldLabel>
+              <Textarea id="project-message" name="message" maxLength={4000} rows={2} placeholder="Optional" />
+              {canLead ? null : (
+                <FieldDescription>Add a lead role (agents/lead.md) to your repo first: every project gets a lead.</FieldDescription>
+              )}
+            </Field>
           </FieldGroup>
           <DialogFooter>
-            <Button type="submit">Create project</Button>
+            <Button type="submit" disabled={!canLead}>
+              Create project
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

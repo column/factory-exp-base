@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -463,17 +464,58 @@ func (c *Conductor) recipes() (map[string]*recipe.Recipe, []RecipeInfo, []error)
 			errs = append(errs, err)
 			continue
 		}
+		if len(rec.Description) > maxDescription {
+			errs = append(errs, fmt.Errorf("%s: description is longer than %d characters", p, maxDescription))
+			continue
+		}
 		recipes[rec.Name] = rec
 		infos = append(infos, recipeInfo(rec))
 	}
 	return recipes, infos, errs
 }
 
+// Check loads every recipe and agent role in the person's repo and lists
+// them, the way a tick would read them. It fails when any recipe doesn't
+// load, so a change to the repo can be checked before it merges.
+func (c *Conductor) Check(out io.Writer) error {
+	recipes, infos, errs := c.recipes()
+	for _, info := range infos {
+		rec := recipes[info.Name]
+		roles := make([]string, 0, len(rec.Roles))
+		for name, r := range rec.Roles {
+			roles = append(roles, name+" ("+r.Provider+", "+r.Access+")")
+		}
+		sort.Strings(roles)
+		if len(roles) == 0 {
+			roles = []string{"none"}
+		}
+		fmt.Fprintf(out, "workflow %s: %d steps, roles %s\n  %s\n", info.Name, len(info.States), strings.Join(roles, ", "), info.Description)
+	}
+	roles := c.roles()
+	for _, role := range roles {
+		b, err := os.ReadFile(filepath.Join(c.Repo, "agents", role+".md"))
+		if err == nil && len(bytes.TrimSpace(b)) == 0 {
+			err = errors.New("empty")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("agents/%s.md: %w", role, err))
+		}
+	}
+	fmt.Fprintf(out, "agent roles: %s\n", strings.Join(roles, ", "))
+	for _, err := range errs {
+		fmt.Fprintf(out, "error: %v\n", err)
+	}
+	return errors.Join(errs...)
+}
+
+// maxDescription is the longest recipe description the app takes.
+const maxDescription = 2000
+
 // recipeInfo is a recipe's graph: each state's kind, max and transitions.
 // Every agent and script state may also escalate (stuck, error or a spent
 // max), which the app draws from Escalate.
 func recipeInfo(rec *recipe.Recipe) RecipeInfo {
-	info := RecipeInfo{Name: rec.Name, Start: rec.Start, Escalate: rec.Escalate, States: []StateInfo{}}
+	info := RecipeInfo{Name: rec.Name, Description: strings.TrimSpace(rec.Description), Start: rec.Start, Escalate: rec.Escalate, States: []StateInfo{}}
 	names := make([]string, 0, len(rec.States))
 	for name := range rec.States {
 		names = append(names, name)

@@ -85,11 +85,13 @@ func (c *Conductor) createAgent(ctx context.Context, req Request) error {
 }
 
 // agentIntro is an agent's first message: its role's prompt, with {person}
+// and {workflows} (the recipes in the person's repo and what each is for)
 // filled in, its project, and what the person said.
 func (c *Conductor) agentIntro(a Agent, prompt, message string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
-	p("%s\n\n", strings.ReplaceAll(strings.TrimSpace(prompt), "{person}", c.person()))
+	prompt = strings.ReplaceAll(strings.TrimSpace(prompt), "{person}", c.person())
+	p("%s\n\n", strings.ReplaceAll(prompt, "{workflows}", c.workflowList()))
 	if pr := a.Project; pr != nil {
 		p("## Your project: %s\n\n", pr.Name)
 		if pr.Brief != "" {
@@ -118,4 +120,19 @@ func (c *Conductor) appName() string {
 		return c.AppName
 	}
 	return "factory-exp"
+}
+
+// workflowList lists the recipes in the person's repo, one line each with
+// what it is for.
+func (c *Conductor) workflowList() string {
+	_, infos, _ := c.recipes()
+	var b strings.Builder
+	for _, info := range infos {
+		desc := strings.Join(strings.Fields(info.Description), " ")
+		if desc == "" {
+			desc = "(no description)"
+		}
+		fmt.Fprintf(&b, "- `%s`: %s\n", info.Name, desc)
+	}
+	return strings.TrimSpace(b.String())
 }

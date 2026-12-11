@@ -24,12 +24,13 @@ const (
 )
 
 type Recipe struct {
-	Name     string           `yaml:"name"`
-	Roles    map[string]Role  `yaml:"roles"`
-	Start    string           `yaml:"start"`
-	Escalate string           `yaml:"escalate"`
-	MaxTurns int              `yaml:"max_turns"`
-	States   map[string]State `yaml:"states"`
+	Name        string           `yaml:"name"`
+	Description string           `yaml:"description"` // what the recipe is for, for whoever picks one
+	Roles       map[string]Role  `yaml:"roles"`
+	Start       string           `yaml:"start"`
+	Escalate    string           `yaml:"escalate"`
+	MaxTurns    int              `yaml:"max_turns"`
+	States      map[string]State `yaml:"states"`
 
 	// Dir is the directory the recipe was loaded from; role prompts are
 	// relative to it.

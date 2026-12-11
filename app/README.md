@@ -33,7 +33,7 @@ One page, **Command** (`/`):
   Unfiled while they're recent. Your agents are listed at the foot by
   name; a click opens one in a side panel (`?agent=`) with its chat, and
   a double-click renames it. New agent starts one from a role in your
-  repo's `agents/`; New project offers to start the project's lead.
+  repo's `agents/`; New project creates the project with its lead.
 - **The project's lead** (its newest agent with the `lead` role) fills the
   rest: its Home session in a frame, to talk to in place (`LeadSlot`),
   with its name under it, renamed in place.

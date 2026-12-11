@@ -106,9 +106,10 @@ function memRepo(): Repo {
     async projects(owner) {
       return projects.filter((p) => p.owner === owner).map(strip);
     },
-    async addProject(owner, name, brief, repo) {
+    async addProject(owner, name, brief, repo, lead) {
       if (projects.some((p) => p.owner === owner && p.name === name)) return false;
       projects.push({ owner, id: projects.length + 1, name, brief, repo, created_at: new Date() });
+      if (lead) await this.addAgent(owner, lead.role, projects.length, lead.message);
       return projects.length;
     },
     async agents(owner) {
@@ -424,6 +425,12 @@ test('a project needs a name that can be an effort label, and maybe a repo', asy
   assert.equal(await repo.addProject('ann', 'pay', '', null), 1);
   assert.equal(await repo.addProject('ann', 'pay', 'again', null), false, 'names are unique per owner');
   assert.equal(await repo.addProject('bob', 'pay', '', 'column/x'), 2);
+  assert.equal(await repo.addProject('ann', 'docs', '', null, { role: 'lead', message: 'hi' }), 3);
+  assert.deepEqual(
+    (await repo.agents('ann')).map((a) => [a.role, a.project_id]),
+    [['lead', 3]],
+    'a project and its lead are made together',
+  );
 });
 
 test('agents: a role from the repo, maybe a project, and one session each', async () => {
