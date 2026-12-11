@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 import { BRIEFING, choices, DECISIONS, markDecided, parseDecision, type Decision } from './briefing';
-import { DESK, DESK_DONE, DONE_KEPT, deskCount, deskItems, donePrs, parseDesk, removeDeskItem, type DeskItem } from './desk';
+import { DESK, DESK_DONE, deskCount, deskItems, donePrs, parseDesk, removeDeskItem, type DeskItem } from './desk';
 import { needsYou, tree } from './view';
 
 export type Kind = 'start' | 'answer' | 'stop' | 'create_agent' | 'decide';
@@ -897,41 +897,45 @@ const deskChanged = { status: 409, body: { error: 'the desk changed: reload' } }
 // postDeskDone takes something off the desk as the person. {item,
 // base_version} removes the doc's nth numbered item, through the notebook
 // on top of that version, so history keeps it; 409 when the doc moved on.
-// When the item names a PR, or for {pr}, the PR is marked done too, so it
-// doesn't come back as a live item.
+// When the item names a PR, or for {pr}, the PR is marked done first, so
+// it doesn't come back as a live item.
 export async function postDeskDone(repo: Repo, owner: string, body: unknown): Promise<Result> {
   const p = deskDoneBody.safeParse(body);
   if (!p.success) return bad(p.error);
-  let pr: string | undefined;
-  if ('item' in p.data) {
-    const info = (await repo.notes(owner, DESK.scope)).find((n) => n.name === DESK.name);
-    const doc = info && (await repo.note(owner, info.id));
-    if (!doc) return { status: 404, body: { error: 'no desk doc' } };
-    if (doc.version !== p.data.base_version) return deskChanged;
-    const entry = parseDesk(doc.body).items[p.data.item];
-    const next = removeDeskItem(doc.body, p.data.item);
-    if (!entry || next === undefined) return { status: 404, body: { error: 'no such item on the desk' } };
-    const w = await repo.writeNote(owner, { id: doc.id, format: doc.format, body: next, by: 'person', base: doc.version });
-    if (w === 'conflict' || w === 'taken' || w === 'missing') return deskChanged;
-    pr = entry.pr;
-    if (!pr) return ok({ ok: true, version: w.version });
-  } else {
-    pr = prUrl(p.data.pr);
+  if (!('item' in p.data)) {
+    const pr = prUrl(p.data.pr);
     if (!pr) return bad('pr is a GitHub pull request link');
+    return (await markPrDone(repo, owner, pr)) ? ok({ ok: true }) : deskChanged;
   }
-  // The done list is the app's, so a write that loses a race tries again.
+  const info = (await repo.notes(owner, DESK.scope)).find((n) => n.name === DESK.name);
+  const doc = info && (await repo.note(owner, info.id));
+  if (!doc) return { status: 404, body: { error: 'no desk doc' } };
+  if (doc.version !== p.data.base_version) return deskChanged;
+  const entry = parseDesk(doc.body).items[p.data.item];
+  const next = removeDeskItem(doc.body, p.data.item);
+  if (!entry || next === undefined) return { status: 404, body: { error: 'no such item on the desk' } };
+  if (entry.pr && !(await markPrDone(repo, owner, entry.pr))) return deskChanged;
+  const w = await repo.writeNote(owner, { id: doc.id, format: doc.format, body: next, by: 'person', base: doc.version });
+  if (typeof w !== 'object') return deskChanged;
+  return ok({ ok: true, version: w.version });
+}
+
+// markPrDone adds a PR to DESK_DONE. The list is the app's, so a write
+// that loses a race tries again; false when it keeps losing.
+async function markPrDone(repo: Repo, owner: string, pr: string): Promise<boolean> {
   for (let tries = 0; tries < 3; tries++) {
     const info = (await repo.notes(owner, DESK_DONE.scope)).find((n) => n.name === DESK_DONE.name);
     const cur = info && (await repo.note(owner, info.id));
-    const prs = donePrs(cur?.body).filter((x) => x !== pr);
-    const next = JSON.stringify({ prs: [...prs, pr].slice(-DONE_KEPT) }, null, 2);
+    const prs = donePrs(cur?.body);
+    if (prs.includes(pr)) return true;
+    const next = JSON.stringify({ prs: [...prs, pr] }, null, 2);
     const w = await repo.writeNote(
       owner,
       cur ? { id: cur.id, format: 'json', body: next, by: 'person', base: cur.version } : { ...DESK_DONE, format: 'json', body: next, by: 'person', base: 0 },
     );
-    if (typeof w === 'object') return ok({ ok: true });
+    if (typeof w === 'object') return true;
   }
-  return deskChanged;
+  return false;
 }
 
 const askBody = z.object({ run_id: z.string().regex(runIdPattern), wait_seq: z.number().int().min(1), agent_id: z.number().int().min(1) });

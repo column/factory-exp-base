@@ -14,9 +14,6 @@ export const DESK = { scope: 'factory', name: 'desk' };
 // merged or closed, so a PR stays on the desk until then.
 export const DESK_DONE = { scope: 'factory', name: 'desk-done' };
 
-// DONE_KEPT is how many done PRs DESK_DONE remembers, newest last.
-export const DONE_KEPT = 500;
-
 // DeskEntry is one numbered item under On the desk: its text, the lines it
 // spans in the doc, and the PR it names, if any.
 export type DeskEntry = { text: string; start: number; end: number; pr?: string };
