@@ -11,6 +11,12 @@ The source is checked into [column/factory-exp-base](https://github.com/column/f
 in `app/`. Work from the repo, not from the deployed tarball. The plan is
 `docs/plan.md` there, and the conductor that calls this app is `conductor/`.
 
+On live it is `factory-exp` (`iapp_3NJ8u97hcZ4qqtoV56mfFXc2hcT`), registered
+with `disable_user_access: false` so a conductor's JPow session can call it
+for its owner. Its data is the `factory_exp` schema
+(`iapr_3NJ8ueZ32CtmxHjVKqU1B4adh9P`). Deploy by uploading
+`git archive --format=tar.gz HEAD:app`.
+
 ## What it does
 
 Pages:
