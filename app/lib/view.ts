@@ -1,6 +1,6 @@
 // What the pages show, folded from runs, requests and heartbeats. Plain
 // functions with relative imports, so `npm test` reaches them.
-import { leadOf, outcomes, type Agent, type Ask, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { agentName, CHIEF, leadOf, outcomes, type Agent, type Ask, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
 import { span, time } from './time';
 
 export { ago, span } from './time';
@@ -109,3 +109,100 @@ export function elapsed(r: Run, now: Date): string {
   const end = active(r) ? now.getTime() : time(r.updated_at);
   return span(end - time(r.started_at));
 }
+
+// effortOf is the project a refused request belongs to: its task's, or its
+// agent's.
+export function effortOf(q: RequestRow, runs: Run[], projects: Project[], agents: Agent[]): string {
+  const d = (q.data ?? {}) as { effort?: string; agent_id?: number };
+  const agent = agents.find((a) => a.id === d.agent_id);
+  return (
+    runs.find((r) => r.run_id === q.run_id)?.effort ?? d.effort ?? projects.find((p) => agent && p.id === agent.project_id)?.name ?? ''
+  );
+}
+
+// Dot is what a node in the factory's tree shows, most urgent first: you
+// (it waits on the person), failed, lead (a question is with the lead) and
+// working. A node shows the most urgent dot of anything under it.
+export type Dot = 'you' | 'failed' | 'lead' | 'working';
+
+const urgency: Dot[] = ['you', 'failed', 'lead', 'working'];
+
+const worst = (dots: (Dot | undefined)[]): Dot | undefined =>
+  urgency.find((u) => dots.includes(u));
+
+export type TreeAgent = { id: number; name: string; session_id: string | null };
+
+// TreeTask is a task in the tree, with who is on it now and at which step.
+export type TreeTask = {
+  run_id: string;
+  task: string;
+  status: string;
+  state: string;
+  reason?: string;
+  updated_at: string;
+  dot?: Dot;
+  agent?: { role?: string; state: string; status: string; turn: number; started_at: string; url?: string };
+};
+
+export type TreeProject = {
+  effort: string; // the project's name; '' for tasks under no project
+  project?: { id: number; name: string; brief: string; repo: string | null };
+  lead?: TreeAgent;
+  tasks: TreeTask[];
+  older: number; // tasks that ended a while ago, left out
+  dot?: Dot;
+};
+
+// Tree is the person's factory as a hierarchy: their chief of staff, then
+// each project with its lead, its tasks, and each task's agent and step.
+export type Tree = { chief?: TreeAgent; projects: TreeProject[]; dot?: Dot };
+
+export function tree(
+  runs: Run[],
+  projects: Project[],
+  agents: Agent[],
+  recipes: RecipeInfo[],
+  pending: RequestRow[],
+  recent: RequestRow[],
+  asks: Ask[],
+  now: Date,
+): Tree {
+  const needs = needsYou(runs, recipes, pending, recent, now, asks);
+  const named = (a?: Agent): TreeAgent | undefined => a && { id: a.id, name: agentName(a, projects), session_id: a.session_id };
+  const refused = new Set(needs.refused.map((q) => effortOf(q, runs, projects, agents)));
+  const dotOf = (r: Run): Dot | undefined => {
+    const w = needs.waiting.find((x) => x.run_id === r.run_id);
+    if (w) return w.pending ? 'working' : w.lead === 'asked' ? 'lead' : 'you';
+    if (needs.ended.some((x) => x.run_id === r.run_id)) return 'failed';
+    return active(r) ? 'working' : undefined;
+  };
+  const out = lanes(runs, projects, now, false, agents).map((l): TreeProject => {
+    const tasks = l.runs.map((r): TreeTask => {
+      const t = active(r) ? (r.turn ?? r.point) : undefined;
+      return {
+        run_id: r.run_id,
+        task: r.task,
+        status: r.status,
+        state: r.state,
+        reason: r.reason,
+        updated_at: r.updated_at,
+        dot: dotOf(r),
+        ...(t ? { agent: { role: t.role, state: t.state, status: t.status, turn: t.turn, started_at: t.started_at, url: t.url } } : {}),
+      };
+    });
+    return {
+      effort: l.effort,
+      project: l.project && { id: l.project.id, name: l.project.name, brief: l.project.brief, repo: l.project.repo },
+      lead: named(l.lead),
+      tasks,
+      older: l.older,
+      dot: worst([...tasks.map((t) => t.dot), refused.has(l.effort) ? 'you' : undefined]),
+    };
+  });
+  return {
+    chief: named(agents.filter((a) => a.role === CHIEF).at(-1)),
+    projects: out,
+    dot: worst(out.map((p) => p.dot)),
+  };
+}
+

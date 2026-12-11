@@ -196,6 +196,24 @@ export const dbRepo: Repo = {
     });
   },
 
+  ensureAgent(owner, role, message) {
+    return getAppDb().transaction(async (tx) => {
+      // Locking the owner's agents (and the gap after them) makes a second
+      // caller wait here, then find the first one's agent.
+      const mine = await tx
+        .select({ id: agents.id, role: agents.role, archivedAt: agents.archivedAt })
+        .from(agents)
+        .where(eq(agents.owner, owner))
+        .orderBy(asc(agents.id))
+        .for('update');
+      const found = mine.filter((a) => a.role === role && !a.archivedAt).at(-1);
+      if (found) return found.id;
+      const [res] = await tx.insert(agents).values({ owner, role });
+      await tx.insert(requests).values({ owner, runId: null, kind: 'create_agent', data: { agent_id: res.insertId, message } });
+      return res.insertId;
+    });
+  },
+
   async setAgentSession(owner, id, session) {
     const [res] = await getAppDb()
       .update(agents)

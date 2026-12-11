@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 import { AgentName } from '@/components/agent-name';
+import { PANELS } from '@/components/param-link';
 
 // Agents lists the person's agents at the foot of the rail, newest first,
 // each by name with its project. A click opens the agent beside the page
@@ -18,7 +19,7 @@ export function Agents({ agents }: { agents: RailAgent[] }) {
   if (agents.length === 0) return null;
   const open = (id: number) => {
     const p = new URLSearchParams(params);
-    for (const k of ['run', 'proj', 'tab']) p.delete(k);
+    for (const k of PANELS) p.delete(k);
     p.set('agent', String(id));
     router.push(`${pathname}?${p}`, { scroll: false });
   };

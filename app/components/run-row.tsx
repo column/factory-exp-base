@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
+import { PANELS } from '@/components/param-link';
 import { cn } from '@/lib/utils';
 
 // RunRow is one task on the page: click it, or focus it and press Enter, to
@@ -24,6 +25,7 @@ export function RunRow({
   const selected = params.get('run') === run;
   const open = () => {
     const p = new URLSearchParams(params);
+    for (const k of PANELS) p.delete(k);
     p.set('run', run);
     router.push(`${pathname}?${p}`, { scroll: false });
   };

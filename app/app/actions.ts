@@ -8,6 +8,7 @@ import {
   getNote,
   getNoteHistory,
   LEAD,
+  LEAD_HELLO,
   nameInput,
   patchNote,
   projectInput,
@@ -62,8 +63,6 @@ export async function stopRun(form: FormData) {
   revalidatePath('/');
 }
 
-// LEAD_HELLO is a new lead's first message when the person gives none.
-const LEAD_HELLO = 'Read your brief, then say in two lines what you will decide on your own and what you will leave for me.';
 
 // addProject makes a project and its lead together: the person talks to a
 // project through its lead.

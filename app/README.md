@@ -24,7 +24,27 @@ state and session. Workflows (recipes) are for the agents, through
 `GET /api/recipes`: the UI never shows or names them, nor the
 conductor.
 
-One page, **Command** (`/`):
+Two pages, in a slim sidebar.
+
+**Chief of staff** (`/`), the top:
+
+- **A chat with your chief of staff** on the left: an agent with the
+  `chief_of_staff` role, one per person, made the first time you come
+  here (when your repo has the role). You delegate to it; it hands work to
+  leads, makes projects with their leads when work fits none, follows up,
+  and tells you only what needs you. Its name renames in place; Notebook
+  opens its own.
+- **Your factory as a tree** on the right (`FactoryTree`, from `tree()` in
+  `lib/view.ts`): you and your chief of staff at the root, then each
+  project with its lead, its tasks, and each task's agent and step. Every
+  level folds (kept per browser); a dot shows the most urgent thing under
+  a node, so a task waiting on you marks its project and the root. Arrow
+  keys move and fold. A click opens the node's side panel over the chat,
+  and the tree stays clickable: you opens your factory's notebook, an
+  agent its chat and notebook, a project its notebook, a task its
+  details, and a task's agent its chat.
+
+**Command** (`/command`), the projects and their leads:
 
 - **Projects** down the left, with New project and New agent at the top
   and a dot on each project where something needs you (a task waiting on
@@ -51,7 +71,10 @@ One page, **Command** (`/`):
   and whether the watcher is alive). A failed tick also shows as a red line
   above the lead.
 
-`/workflows` and `/inbox` go to `/`.
+`/workflows` and `/inbox` go to `/`. Side panels are search params on
+either page (`components/panels.tsx`): `?run=`, `?turn=<task>` (the
+task's agent), `?agent=` (`&tab=notebook`), `?proj=` and
+`?notebook=factory`.
 
 The pages only record requests. Nothing happens to a task until your
 conductor picks it up. Nothing in the app sends messages to sessions.
@@ -66,6 +89,9 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
+| `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is |
+| `GET /api/projects` | Your projects, each with its lead's id, name and session |
+| `POST /api/projects` | A project and its lead, together: `{name, brief, repo?, message?}`; `message` is the lead's first message. The reply names the lead's agent id; 409 when the name is taken |
 | `GET /api/agents` | Your agents, each with its name, and its project's name, brief and repo |
 | `PATCH /api/agents/:id` | Names an agent: `{"name": "..."}`, one line of at most 64 characters; `null` or empty goes back to the name from its role and project. Agents name themselves this way |
 | `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
