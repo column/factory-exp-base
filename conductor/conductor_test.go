@@ -503,3 +503,16 @@ func TestAppDeploySetting(t *testing.T) {
 		}
 	}
 }
+
+// With app_deploy off there is no engine to deploy from, but an engine
+// commit that failed its checks still holds the factory back.
+func TestEngineFailedWithoutDeploys(t *testing.T) {
+	c := &Conductor{State: t.TempDir()}
+	if err := c.updates(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(c.State, engineFailed), []byte("abc123\ndef456\ngo test failed\n"), 0o644)
+	if err := c.updates(context.Background()); err == nil || !strings.Contains(err.Error(), "engine abc123 failed its checks") {
+		t.Fatalf("updates = %v", err)
+	}
+}
