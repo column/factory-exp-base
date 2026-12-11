@@ -56,10 +56,16 @@ func (c *Conductor) registerChief(ctx context.Context) error {
 		if registered == "" {
 			return nil
 		}
+		// A 404 is a registration already gone; a 405, a route taken away,
+		// which a later tick tries again.
 		err := c.JPow.API.UnregisterSlackDM(ctx, registered)
-		if s := sessionStatus(err); err != nil && s != 404 && s != 405 {
+		if s := sessionStatus(err); s == 405 {
+			fmt.Fprintf(c.Out, "%s slack DM: the Sessions API can't unregister %s now (HTTP 405); trying again later\n", stamp(), registered)
+			return nil
+		} else if err != nil && s != 404 {
 			return fmt.Errorf("unregister the chief of staff's Slack DM: %w", err)
 		}
+		fmt.Fprintf(c.Out, "%s slack DM: unregistered the chief of staff's session %s\n", stamp(), registered)
 		return os.Remove(c.slackDMFile())
 	}
 	agents, err := c.App.Agents(ctx)

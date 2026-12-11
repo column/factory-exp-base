@@ -19,6 +19,7 @@ import (
 type slackDMServer struct {
 	mu       sync.Mutex
 	deployed bool
+	refuse   bool     // answer 405
 	calls    []string // method, session and body of each call
 }
 
@@ -31,6 +32,8 @@ func (s *slackDMServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !ok || !s.deployed:
 		http.NotFound(w, r)
+	case s.refuse:
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	case r.Method == "PUT":
 		w.Write(body)
 	case r.Method == "DELETE":
@@ -129,11 +132,19 @@ func TestChiefSlackDM(t *testing.T) {
 		t.Fatalf("calls = %q", calls)
 	}
 
-	// Off: the registration is removed, once, and nothing else is called.
+	// Off: the registration is removed, retried while the route refuses
+	// it, then once, and nothing else is called.
 	c.SlackDM = false
+	s.mu.Lock()
+	s.refuse = true
+	s.mu.Unlock()
+	tick(t, c)
+	s.mu.Lock()
+	s.refuse = false
+	s.mu.Unlock()
 	tick(t, c)
 	tick(t, c)
-	if calls := s.took(); strings.Join(calls, "\n") != "DELETE api-3" {
+	if calls := s.took(); strings.Join(calls, "\n") != "DELETE api-3\nDELETE api-3" {
 		t.Fatalf("calls = %q", calls)
 	}
 }
