@@ -63,6 +63,13 @@ type Conductor struct {
 	// stale when no tick came for two of them.
 	Interval time.Duration
 
+	// Engine is the engine checkout the tick deploys the app from, if any,
+	// and AppName the app it deploys to, as factory.yaml names it. Exec runs
+	// git and internalappsproxy-client for that.
+	Engine  string
+	AppName string
+	Exec    Exec
+
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
 }
@@ -84,6 +91,9 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	}
 	err = c.pass(ctx, true)
 	unlock()
+	// What keeps the factory from updating itself goes first: the app keeps
+	// the first 1024 characters of a heartbeat's error.
+	err = errors.Join(c.updates(ctx), err)
 	if berr := c.beat(ctx, "tick", c.Interval, start, err); berr != nil {
 		err = errors.Join(err, fmt.Errorf("record the tick: %w", berr))
 	}

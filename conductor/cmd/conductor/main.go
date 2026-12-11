@@ -20,7 +20,7 @@ import (
 )
 
 const usage = `usage:
-  conductor tick [-dev] [-repo DIR] [-state DIR] [-drive DURATION]
+  conductor tick [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-engine DIR]
   conductor watch [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-every DURATION]
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor request [-state DIR] start <recipe> <task>
@@ -33,7 +33,10 @@ exists only in a JPow session. With -dev the app is a file, <state>/app.json,
 -repo defaults to template/, and request stands in for the board and inbox.
 
 watch does a tick's work every few seconds until it is stopped, so answers
-and stops apply within seconds. scripts/conductor-tick.sh keeps one running.`
+and stops apply within seconds. scripts/conductor-tick.sh keeps one running.
+
+tick -engine DIR also deploys the factory app from DIR/app when it changed,
+if engine_ref is main and the person owns the app.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -55,6 +58,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	state := fs.String("state", "", "local state directory (default: ~/.factory, or ~/.factory-dev with -dev)")
 	drive := fs.Duration("drive", 0, "how long a pass drives each run (default 5s, or 1s for watch)")
 	every := fs.Duration("every", 3*time.Second, "how often watch does a pass")
+	engine := fs.String("engine", "", "tick: the engine checkout; when factory.yaml's engine_ref is main, the tick deploys the app from its app/")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -88,6 +92,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out,
 		Interval: cfg.Tick}
+	if *engine != "" && !*dev && cfg.EngineRef == "main" {
+		c.Engine, c.AppName, c.Exec = *engine, cfg.App, conductor.RunCommand
+	}
 
 	switch cmd {
 	case "tick":

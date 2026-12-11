@@ -55,6 +55,35 @@ sets each agent turn's handle to its session id and its link in Home,
 `https://internalapps.column.com/home/jpow/sessions/<session id, escaped>`,
 which the command view shows as the task's agent.
 
+## Updating itself
+
+Merging to main is the only step. Each tick:
+
+- **Moves the engine only to a commit that passes its checks.** The script
+  checks out main's latest commit in `factory/candidate/` and builds the
+  conductor there, then runs `go vet ./...`, the conductor's tests and
+  `sh -n` on itself. Only if all pass do `factory/engine/` (which the
+  schedule runs this script from) and `bin/conductor` move to it, and the
+  watcher restarts into the new binary. Otherwise the last good engine,
+  binary and watcher keep running, `state/engine-failed` holds the commit
+  and the end of the output, and the next tick tries again.
+- **Deploys the factory app from the engine's `app/`** when its git tree
+  differs from what the app runs, if `engine_ref` is `main` and the person
+  owns the app. It uploads `git archive HEAD:app` through
+  `internalappsproxy-client internalappsapi`, with `app/catalog.json` as the
+  catalog entry and the commits since the last deploy as the description,
+  and `state/deploy.json` remembers what went out. The platform keeps the
+  running version until a new one is ready, so one that fails to build
+  changes nothing; that `app/` isn't sent again.
+- **Holds an app that needs a migration.** Apps can't change their own
+  schema: only owners have DDL, and never from a deployed pod. When the
+  newest migration in `app/drizzle` is newer than what the running app
+  reports (`GET /api/schema`), the tick waits until the person runs
+  `npm run db:migrate` in `app/`, then deploys.
+
+Whatever holds an update back goes first in the tick's heartbeat error: the
+health dot turns red and the command view's Needs you says why.
+
 ## The schedule
 
 Create it private (never shared: whoever can edit a schedule runs prompts as
@@ -91,6 +120,7 @@ After the tick, also run and report each of these:
   go version
   gh auth status
   gh pr checks https://github.com/column/factory-exp-base/pull/<any open PR> --required; echo "exit $?"
+  git -C factory/engine log --oneline -1; cat factory/state/deploy.json; cat factory/state/engine-failed
 ```
 
 It passes when:
@@ -99,6 +129,7 @@ It passes when:
 - **The box clones and builds.** The tick script got past `go build`. `go version` must be 1.26 or later, or able to download it (`GOTOOLCHAIN=auto`).
 - **A row lands in the app as the owner.** Start a `heartbeat` run from the command view. Once the conductor applies it, the run shows under Needs you, waiting in `you`, and its rows in `events` carry the owner's email. Answer `done`; the run then shows succeeded. The header shows the tick that applied it. The session reaches the app as an agent acting for its owner, which the platform blocks unless the app was registered with `"disable_user_access": false`.
 - **The watcher survives between ticks.** The tick reports `watcher: running as pid N` with the same pid and start time as the last tick (unless the conductor binary changed, which restarts it under the same pid), `watch.log` shows passes from between the ticks, and the command view says "watching". If each tick has to start a new watcher, JPow ended it with the turn: the factory still works, at tick speed. Also check that the watcher's calls to the app keep working after the turn that started it ends, since it keeps that turn's environment.
+- **Merging deploys.** After a merge to main, the next tick prints `engine: at <commit>` (its checks, `go test` included, passed on the box) and, if `app/` changed, `uploaded the app from <commit> as vN`. A later tick prints `app vN is live`, and the app's Versions page shows it described "From main <commit>". There is no `engine-failed`.
 - **`gh pr checks` runs on the box.** It prints the PR's checks and exits 0, 1 or 8, not an authentication error. Scheduled sessions use `jpow-column[bot]` for git and `gh`, which needs read access to the repos whose checks it watches.
 
 ## Running a tick locally

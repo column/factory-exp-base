@@ -45,12 +45,13 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const map = lanes(runs, projects, now, all === '1');
   const opened = history(openEvents);
 
+  const pulse = health(beats, now);
   return (
     <div className="space-y-6">
       <Keys />
       <header className="flex items-center gap-2">
         <h1 className="text-headline">Command</h1>
-        <HealthDot health={health(beats, now)} now={now} />
+        <HealthDot health={pulse} now={now} />
       </header>
       <div className="space-y-1.5">
         <CommandBar recipes={recipes} projects={projects} />
@@ -69,7 +70,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
           </span>
         </div>
       </div>
-      <NeedsYou needs={needsYou(runs, recipes, pending, recent, now)} now={now} />
+      <NeedsYou needs={needsYou(runs, recipes, pending, recent, now)} now={now} failed={pulse.failed} since={pulse.tick?.at} />
       {map.length ? (
         <RunMap lanes={map} recipes={recipes} now={now} all={all === '1'} />
       ) : (

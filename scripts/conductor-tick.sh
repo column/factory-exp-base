@@ -8,7 +8,9 @@
 #
 # FACTORY_HOME (default ./factory, run from the session workspace) holds:
 #   person/  the person's repo, at its default branch
-#   engine/  this repo, at factory.yaml's engine_ref
+#   engine/  this repo, at the last commit of factory.yaml's engine_ref
+#            that passed its checks
+#   candidate/  this repo, at the commit being checked
 #   bin/     the conductor
 #   state/   each run's recipe copy and turn files, watch.pid and watch.log
 set -eu
@@ -20,18 +22,52 @@ main() {
 	# The watcher reads person/ in its passes, so check it out under the lock
 	# a pass holds: a pass never sees a recipe half-written.
 	locked sync_repo "$person" "$home/person" HEAD
-	engine=$(setting engine_repo)
-	ref=$(setting engine_ref)
-	sync_repo "$engine" "$home/engine" "$ref"
-	# -o: a plain `go build ./conductor/cmd/conductor` would write ./conductor,
-	# which is the package's directory. Build beside the binary and move it in
-	# only when it changed: the watcher restarts into a new file, never a
-	# half-written one.
 	bin=$home/bin/conductor
-	(cd "$home/engine" && go build -o "$bin.new" ./conductor/cmd/conductor)
-	if cmp -s "$bin.new" "$bin"; then rm "$bin.new"; else mv -f "$bin.new" "$bin"; fi
+	update_engine "$(setting engine_repo)" "$(setting engine_ref)"
 	watcher
-	"$bin" tick -repo "$home/person" -state "$home/state"
+	"$bin" tick -repo "$home/person" -state "$home/state" -engine "$home/engine"
+}
+
+# update_engine moves engine/ and the conductor binary to the latest $2 of
+# $1, but only to a commit that builds, vets, passes the conductor's tests
+# and has a script that parses. It checks each new commit in candidate/, a
+# second checkout, so a bad commit reaches neither engine/, which this script
+# runs from, nor bin/. A failure keeps the last good engine and binary (and
+# the watcher on it), and leaves the commit, the one still running and the
+# end of the output in state/engine-failed for the tick to report. The next
+# tick tries again, in case it was a flake.
+update_engine() {
+	sync_repo "$1" "$home/candidate" "$2"
+	commit=$(git -C "$home/candidate" rev-parse HEAD)
+	if [ -x "$bin" ] && [ "$commit" = "$(git -C "$home/engine" rev-parse HEAD 2>/dev/null)" ]; then
+		return
+	fi
+	# Chained with &&: set -e doesn't apply inside a condition. -o: a plain
+	# `go build ./conductor/cmd/conductor` would write ./conductor, which is
+	# the package's directory.
+	if out=$( { cd "$home/candidate" &&
+		go build -o "$bin.new" ./conductor/cmd/conductor &&
+		go vet ./... &&
+		go test ./conductor/... &&
+		sh -n scripts/conductor-tick.sh; } 2>&1); then
+		sync_repo "$1" "$home/engine" "$2"
+		git -C "$home/engine" checkout -q --detach "$commit"
+		# Moved in only when it changed: the watcher restarts into a new
+		# file, never a half-written one.
+		if cmp -s "$bin.new" "$bin"; then rm "$bin.new"; else mv -f "$bin.new" "$bin"; fi
+		rm -f "$home/state/engine-failed"
+		echo "engine: at $commit"
+		return
+	fi
+	rm -f "$bin.new"
+	{
+		git -C "$home/candidate" rev-parse --short HEAD
+		git -C "$home/engine" rev-parse --short HEAD 2>/dev/null || echo none
+		printf '%s\n' "$out" | tail -n 15
+	} >"$home/state/engine-failed"
+	echo "engine: $commit failed its checks; staying on the last good build" >&2
+	printf '%s\n' "$out" | tail -n 15 >&2
+	[ -x "$bin" ] || { echo "engine: no good conductor to run yet" >&2; exit 1; }
 }
 
 # watcher starts `conductor watch` in the background unless one is alive.
@@ -76,11 +112,12 @@ setting() {
 # sync_repo clones a GitHub repo if it is not there yet, then checks out the
 # latest ref.
 sync_repo() {
-	[ -d "$2/.git" ] || git clone -q "https://github.com/$1.git" "$2"
+	[ -d "$2/.git" ] || git clone -q "${FACTORY_GIT:-https://github.com}/$1.git" "$2"
 	git -C "$2" fetch -q origin "$3"
 	git -C "$2" checkout -q --detach FETCH_HEAD
 }
 
 # On one line, so the shell has read the exit before main updates this
-# file's own checkout.
-main "$@"; exit
+# file's own checkout. FACTORY_TICK_LIB=1 only defines the functions, for
+# trying them in a scratch directory (FACTORY_GIT points the clones there).
+[ -n "${FACTORY_TICK_LIB:-}" ] || { main "$@"; exit; }
