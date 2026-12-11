@@ -1,5 +1,6 @@
 import { ArrowUpRight, Bot, GitPullRequest } from 'lucide-react';
 
+import { AgentFrame } from '@/components/agent-frame';
 import { AnswerForm } from '@/components/answer-form';
 import { RunStatus, statusWord } from '@/components/run-status';
 import { StageLine } from '@/components/stage-line';
@@ -91,12 +92,14 @@ export function RunPanel({
 }
 
 // Agent is who is on the task: the session of its current or last agent
-// turn, and the way to talk to it, which is Home. JPow takes a message only
+// turn, and the way to talk to it. While the task is active its Home
+// session sits here in a frame; after, a link. JPow takes a message only
 // between turns.
 function Agent({ run, now }: { run: Run; now: Date }) {
   const t = run.point;
   const url = homeUrl(t?.url);
   const live = run.turn;
+  const chat = url && active(run);
   return (
     <section className="space-y-2 rounded-lg border p-3">
       <div className="flex items-center justify-between gap-3">
@@ -113,10 +116,10 @@ function Agent({ run, now }: { run: Run; now: Date }) {
             <p className="text-paragraph-sm text-muted-foreground">No agent has worked on this task yet.</p>
           )}
         </div>
-        {url ? (
-          <Button asChild size="sm">
+        {url && !chat ? (
+          <Button asChild size="sm" variant="secondary">
             <a href={url} target="_blank" rel="noreferrer">
-              Open session
+              Open in Home
               <ArrowUpRight />
             </a>
           </Button>
@@ -126,9 +129,10 @@ function Agent({ run, now }: { run: Run; now: Date }) {
         <p className="text-paragraph-sm">
           <span className="text-muted-foreground">Now: </span>
           turn {live.turn} at {live.state}, {live.role ? `${live.role} is` : 'a script is'} {live.status} for {ago(live.started_at, now)}
-          {url && live === t ? '. Messages reach it in Home between turns.' : ''}
+          {url && live === t ? '. Messages reach it between turns.' : ''}
         </p>
       ) : null}
+      {chat ? <AgentFrame href={url} title={`${t?.role ?? 'Agent'} session`} /> : null}
     </section>
   );
 }
