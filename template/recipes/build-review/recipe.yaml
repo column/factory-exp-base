@@ -1,9 +1,9 @@
 # The reference recipe from the plan: a JPow builder opens a draft PR on the
 # run's branch, the PR's required checks gate it, and a JPow reviewer
-# approves or sends it back. Needs the jpow provider (milestone 2).
+# approves or sends it back.
 name: build-review
 roles:
-  builder:  {prompt: builder.md, provider: jpow, resume: true}
+  builder:  {prompt: builder.md, provider: jpow, access: write, resume: true}
   reviewer: {prompt: reviewer.md, provider: jpow}
 start: build
 escalate: you

@@ -33,7 +33,7 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("factory app: HTTP %d: %s", e.Status, e.Body)
+	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Body)
 }
 
 // App is the factory app's API as the conductor uses it.
@@ -102,11 +102,11 @@ func (a App) call(ctx context.Context, method, path string, in, out any) error {
 		}
 	}
 	resp, err := a.Do(ctx, method, path, body)
-	if se := (*StatusError)(nil); err != nil && !errors.As(err, &se) {
+	if err != nil {
 		return fmt.Errorf("%w: %s %s: %w", ErrApp, method, path, err)
 	}
-	if err != nil || out == nil {
-		return err
+	if out == nil {
+		return nil
 	}
 	if err := json.Unmarshal(resp, out); err != nil {
 		return fmt.Errorf("%w: %s %s: %w", ErrApp, method, path, err)

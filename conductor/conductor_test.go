@@ -215,7 +215,7 @@ func TestHeartbeat(t *testing.T) {
 
 func TestRequestsThatCannotApply(t *testing.T) {
 	c, dev, _ := newConductor(t, "../template")
-	// build-review needs the jpow provider, which comes in milestone 2.
+	// build-review needs the jpow provider, which dev mode lacks.
 	br, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "x"})
 	nope, _ := dev.AddRequest("start", "", map[string]string{"recipe": "nope", "task": "x"})
 	hb, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x"})

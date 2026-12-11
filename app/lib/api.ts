@@ -103,6 +103,7 @@ export type Turn = {
   note?: string;
   detail?: string;
   tail?: string; // a script's last lines of output
+  interventions?: string[]; // what the person did in the agent's session besides the hand-off
 };
 
 // Run is one run, folded from its events.
@@ -319,6 +320,7 @@ type EventData = {
     tail?: string;
     session?: string;
     fields?: Record<string, string>;
+    interventions?: string[];
   };
 };
 
@@ -395,6 +397,7 @@ function fold(f: Folded, row: EventRow) {
           detail: res.detail || undefined,
           tail: res.tail || undefined,
         });
+        if (res.interventions?.length) t.interventions = res.interventions;
         t.session ??= res.session || undefined;
       }
       if (r.turn === t) delete r.turn;
@@ -458,13 +461,14 @@ export function history(events: EventRow[]): { run: Run; steps: Step[] } | undef
   return { run: f.run, steps: f.steps };
 }
 
-// StepIn is a time the person stepped into a run: an answer, or a stop. It
-// counts against the state the run was in.
-export type StepIn = { run_id: string; recipe: string; state: string; kind: 'answer' | 'stop' };
+// StepIn is a time the person stepped into a run: an answer, a stop, or
+// something they did in an agent's session during its turn, such as
+// sending it a message. It counts against the state the run was in.
+export type StepIn = { run_id: string; recipe: string; state: string; kind: 'answer' | 'stop' | 'session' };
 
-// stepIns finds every answer and stop in the events. A stop ends a run
-// cancelled with a reason; a recipe's own final cancelled state ends it
-// with none.
+// stepIns finds every answer, stop and session intervention in the events.
+// A stop ends a run cancelled with a reason; a recipe's own final cancelled
+// state ends it with none.
 export function stepIns(events: EventRow[]): StepIn[] {
   const at = new Map<string, { recipe: string; state: string }>();
   const out: StepIn[] = [];
@@ -475,6 +479,9 @@ export function stepIns(events: EventRow[]): StepIn[] {
     if (row.type === 'run_started') r.recipe = ev.recipe ?? '';
     if (row.type === 'state_entered') r.state = ev.state ?? '';
     if (row.type === 'answer') out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'answer' });
+    for (const _ of row.type === 'turn_finished' ? (ev.result?.interventions ?? []) : []) {
+      out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'session' });
+    }
     if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason) {
       out.push({ run_id: row.run_id, recipe: r.recipe, state: r.state, kind: 'stop' });
     }

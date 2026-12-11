@@ -109,7 +109,7 @@ func claudeResult(code int, stdout, stderr []byte) Result {
 	}
 	res := Result{Status: Completed, Session: out.SessionID}
 	var err error
-	if res.Outcome, res.Note, res.Fields, err = parseOutcome(out.Structured); err != nil {
+	if res.Outcome, res.Note, res.Fields, err = ParseOutcome(out.Structured); err != nil {
 		res.Note, res.Detail = out.Result, "no structured outcome"
 	}
 	return res

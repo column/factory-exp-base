@@ -217,6 +217,11 @@ function TurnLine({ turn: t, now, when }: { turn: Turn; now: Date; when: React.R
         </div>
       ) : null}
       {t.detail ? <p className="text-paragraph-sm text-destructive">{t.detail}</p> : null}
+      {t.interventions?.map((i, n) => (
+        <p key={n} className="text-paragraph-sm text-muted-foreground">
+          You stepped in: {i}
+        </p>
+      ))}
       {t.tail ? (
         <details className="text-paragraph-sm">
           <summary className="cursor-pointer text-muted-foreground">Output</summary>

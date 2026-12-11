@@ -62,6 +62,9 @@ type Conductor struct {
 	// Interval is the schedule's tick interval. The app calls the conductor
 	// stale when no tick came for two of them.
 	Interval time.Duration
+	// JPow runs the agent turns of recipes whose roles use the jpow
+	// provider. It is nil in dev mode, where those recipes can't start.
+	JPow *JPow
 
 	// Engine is the engine checkout the tick deploys the app from, if any,
 	// and AppName the app it deploys to, as factory.yaml names it. Exec runs
@@ -218,7 +221,11 @@ func appError(err error) bool {
 	return errors.As(err, &se) || errors.Is(err, ErrApp) || errors.Is(err, runner.ErrSeqTaken)
 }
 
-var runID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+var (
+	runID      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	repoName   = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
+	branchName = regexp.MustCompile(`^[\w][\w./-]{0,199}$`)
+)
 
 // apply carries out one request. Each kind is safe to apply twice, since a
 // crash can come between applying a request and marking it applied.
@@ -228,7 +235,8 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 	}
 	var d struct {
 		Recipe, Task, Effort, Outcome, Note string
-		WaitSeq                             int `json:"wait_seq"`
+		Repo, Base                          string // the repo a start works in, and the branch its task's branch starts from
+		WaitSeq                             int    `json:"wait_seq"`
 	}
 	if err := json.Unmarshal(req.Data, &d); err != nil {
 		return fmt.Errorf("bad data: %w", err)
@@ -257,7 +265,13 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 			return nil // started by an earlier tick
 		}
 		fmt.Fprintf(c.Out, "request %d: start %s as %s\n", req.ID, d.Recipe, req.RunID)
-		ws := provider.Workspace{Branch: "factory/" + req.RunID}
+		if d.Repo != "" && !repoName.MatchString(d.Repo) {
+			return fmt.Errorf("bad repo %q: want owner/name", d.Repo)
+		}
+		if d.Base != "" && !branchName.MatchString(d.Base) {
+			return fmt.Errorf("bad base branch %q", d.Base)
+		}
+		ws := provider.Workspace{Repo: d.Repo, Branch: "factory/" + req.RunID, Base: d.Base}
 		r.Effort = d.Effort
 		drive = func(ctx context.Context) (string, error) { return r.Begin(ctx, d.Task, ws) }
 	case "answer":
@@ -402,9 +416,13 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 		return nil, err
 	}
 	local := provider.Local{Home: c.State, RunDir: dir, Workdir: dir}
+	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local}}
+	if c.JPow != nil {
+		providers["jpow"] = c.JPow
+	}
 	return &runner.Runner{
 		ID: run, Dir: dir, Store: AppStore{App: c.App, Run: run, Dir: dir}, Recipe: rec, Out: c.Out,
-		Providers: map[string]provider.Provider{"shell": provider.Shell{Local: local}},
+		Providers: providers,
 	}, nil
 }
 
