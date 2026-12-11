@@ -85,6 +85,65 @@
           }
         }
       ]
+    },
+    {
+      "name": "vibe-build",
+      "description": "Quick, low-stakes change in one builder turn: a draft PR with no CI wait, and a quick review only when the diff is larger. Much faster than build-review. For small fixes, UI tweaks, copy and docs. Use build-review for anything risky: data, money, migrations, auth, the conductor, or a change you'd want CI and a full review on.",
+      "start": "build",
+      "escalate": "you",
+      "states": [
+        {
+          "name": "build",
+          "kind": "agent",
+          "on": {
+            "done": "gate"
+          }
+        },
+        {
+          "name": "cancelled",
+          "kind": "final",
+          "final": "cancelled"
+        },
+        {
+          "name": "done",
+          "kind": "final",
+          "final": "succeeded"
+        },
+        {
+          "name": "fix",
+          "kind": "agent",
+          "on": {
+            "done": "gate"
+          }
+        },
+        {
+          "name": "gate",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "fail": "fix",
+            "review": "review",
+            "small": "done"
+          }
+        },
+        {
+          "name": "review",
+          "kind": "agent",
+          "max": 2,
+          "on": {
+            "approve": "done",
+            "changes": "fix"
+          }
+        },
+        {
+          "name": "you",
+          "kind": "human",
+          "on": {
+            "drop": "cancelled",
+            "go": "build"
+          }
+        }
+      ]
     }
   ]
 }
