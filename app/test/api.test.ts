@@ -12,6 +12,8 @@ import {
   type RequestRow,
   type Run,
   getEvents,
+  getInterventions,
+  type Intervention,
   getRecipes,
   getSchema,
   getRequests,
@@ -892,4 +894,122 @@ test("an agent's activity: tasks it started, questions it answered or left, and 
   const s = items.find((i) => i.kind === 'started');
   assert.equal(s?.kind === 'started' && s.run?.task, 'Say hi');
   assert.equal(items.filter((i) => i.kind === 'started').length, 1, "the person's start isn't the lead's");
+});
+
+test('interventions: answers, interrupts, hand fixes, closed PRs, failures and stalls, since a time, the owner\'s only', async () => {
+  const repo = memRepo();
+  const now = new Date('2026-12-11T12:00:00Z');
+  const pr = 'https://github.com/column/factory-exp-cyu/pull/7';
+  const t = (h: number) => new Date(now.getTime() - h * 3600_000).toISOString();
+  const ev = (run: string, seq: number, type: string, data: object): EventRow => ({ run_id: run, seq, type, data: { seq, type, ...data } });
+  const started = (run: string, h: number, effort = 'payments') => [
+    ev(run, 1, 'run_started', { time: t(h), recipe: 'build-review', task: 'x', effort }),
+    ev(run, 2, 'state_entered', { time: t(h), state: 'build' }),
+  ];
+  await post(repo, 'ann', [
+    // Answered by the person, then by a lead (not an intervention), then
+    // stopped.
+    ...started('a', 10),
+    ev('a', 3, 'state_entered', { time: t(9), state: 'you' }),
+    ev('a', 4, 'waiting', { time: t(9), state: 'you' }),
+    ev('a', 5, 'answer', { time: t(8), state: 'you', outcome: 'go', note: 'try\nagain' }),
+    ev('a', 6, 'waiting', { time: t(7), state: 'you' }),
+    ev('a', 7, 'answer', { time: t(6), state: 'you', outcome: 'go', by: 'lead' }),
+    ev('a', 8, 'run_ended', { time: t(5), end: 'cancelled', reason: 'stopped from the factory app: wrong repo' }),
+    // A builder's PR with a hand fix in its session and on its branch,
+    // closed unmerged. An old answer falls before since.
+    ...started('b', 30, ''),
+    ev('b', 3, 'waiting', { time: t(29), state: 'build' }),
+    ev('b', 4, 'answer', { time: t(28), state: 'build', outcome: 'go' }),
+    ev('b', 5, 'turn_finished', { time: t(4), turn: 1, state: 'build', result: { status: 'completed', fields: { pr }, interventions: ['message: use tabs', 'aborted the turn'] } }),
+    ev('b', 6, 'run_ended', { time: t(4), end: 'succeeded' }),
+    ev('b', 7, 'intervention', { time: t(3), kind: 'hand_fix', sha: 'abc1234', pr, detail: 'abc1234 by cyu: fix typo' }),
+    ev('b', 8, 'intervention', { time: t(2), kind: 'closed_pr', pr, detail: 'closed without merging' }),
+    // Failed, and out of turns.
+    ...started('c', 3),
+    ev('c', 3, 'run_ended', { time: t(1), end: 'failed', reason: 'build: error: boom' }),
+    ...started('d', 3),
+    ev('d', 3, 'run_ended', { time: t(1.5), end: 'exhausted', reason: "the run's max_turns of 20 is spent" }),
+    // Stalled: waiting for two days; succeeded four days ago with its PR open.
+    ...started('e', 48),
+    ev('e', 3, 'waiting', { time: t(48), state: 'build' }),
+    ...started('f', 100),
+    ev('f', 3, 'turn_finished', { time: t(100), turn: 1, state: 'build', result: { status: 'completed', fields: { pr } } }),
+    ev('f', 4, 'run_ended', { time: t(100), end: 'succeeded' }),
+    // Not stalled: one merged, one quiet for less than a day, one succeeded
+    // a day ago.
+    ...started('g', 100),
+    ev('g', 3, 'turn_finished', { time: t(96), turn: 1, state: 'build', result: { status: 'completed', fields: { pr } } }),
+    ev('g', 4, 'run_ended', { time: t(96), end: 'succeeded' }),
+    ev('g', 5, 'pr_merged', { time: t(0.5), pr }),
+    ...started('h', 23),
+    ...started('i', 30),
+    ev('i', 3, 'turn_finished', { time: t(24), turn: 1, state: 'build', result: { status: 'completed', fields: { pr } } }),
+    ev('i', 4, 'run_ended', { time: t(24), end: 'succeeded' }),
+  ]);
+  await post(repo, 'bob', [...started('z', 2), ev('z', 3, 'answer', { time: t(1), outcome: 'go' })]);
+
+  const get = async (q = '', owner = 'ann') => {
+    const r = await getInterventions(repo, owner, url(q), now);
+    assert.equal(r.status, 200);
+    return r.body as { since: string; interventions: Intervention[]; merged_prs: number };
+  };
+  const got = await get();
+  assert.equal(got.since, t(24));
+  assert.equal(got.merged_prs, 1);
+  assert.deepEqual(
+    got.interventions.map((i) => [i.kind, i.run_id, i.at]),
+    [
+      ['stalled', 'f', t(28)], // 100h ago + 3 days
+      ['stalled', 'e', t(24)], // 48h ago + a day
+      ['answer', 'a', t(8)],
+      ['interrupt', 'a', t(5)],
+      ['interrupt', 'b', t(4)],
+      ['hand_fix', 'b', t(3)],
+      ['closed_pr', 'b', t(2)],
+      ['failed', 'd', t(1.5)],
+      ['failed', 'c', t(1)],
+    ],
+  );
+  const one = (kind: string, run: string) => got.interventions.find((i) => i.kind === kind && i.run_id === run)!;
+  assert.deepEqual(one('answer', 'a'), { kind: 'answer', run_id: 'a', project: 'payments', at: t(8), pr: null, detail: 'answered you with go: try again' });
+  assert.equal(one('interrupt', 'a').detail, 'stopped from the factory app: wrong repo');
+  assert.deepEqual(one('interrupt', 'b'), { kind: 'interrupt', run_id: 'b', project: null, at: t(4), pr, detail: 'in turn 1 (build): message: use tabs (+1 more)' });
+  assert.equal(one('hand_fix', 'b').detail, 'abc1234 by cyu: fix typo');
+  assert.equal(one('failed', 'd').detail, "exhausted: the run's max_turns of 20 is spent");
+  assert.equal(one('stalled', 'f').pr, pr);
+
+  // since narrows the window, but a stall is listed while it lasts.
+  assert.deepEqual(
+    (await get(`since=${encodeURIComponent(t(2.5))}`)).interventions.map((i) => i.kind),
+    ['stalled', 'stalled', 'closed_pr', 'failed', 'failed'],
+  );
+  assert.equal((await get(`since=${encodeURIComponent(t(40))}`)).interventions.filter((i) => i.kind === 'answer').length, 2);
+  for (const since of ['yesterday', '2026-12-10T12:00:00', '2026-12-10']) {
+    assert.equal((await getInterventions(repo, 'ann', url(`since=${since}`), now)).status, 400, since);
+  }
+  assert.deepEqual((await get('', 'bob')).interventions.map((i) => [i.kind, i.run_id]), [['answer', 'z']]);
+  assert.deepEqual(await get('', 'carl'), { since: t(24), interventions: [], merged_prs: 0 });
+});
+
+test('the PR check\'s events don\'t move a run: a waiting run stays waiting, an ended one ended', async () => {
+  const repo = memRepo();
+  const pr = 'https://github.com/column/factory-exp-cyu/pull/7';
+  const ev = (seq: number, type: string, data: object): EventRow => ({ run_id: 'r', seq, type, data: { seq, type, time: '2026-12-11T00:00:00Z', ...data } });
+  const runs = async () => ((await getRuns(repo, 'ann')).body as { runs: Run[] }).runs;
+  await post(repo, 'ann', [
+    ev(1, 'run_started', { recipe: 'build-review' }),
+    ev(2, 'turn_finished', { turn: 1, state: 'build', result: { status: 'completed', fields: { pr } } }),
+    ev(3, 'waiting', { state: 'you' }),
+    ev(4, 'intervention', { time: '2026-12-11T01:00:00Z', kind: 'hand_fix', sha: 'abc', pr }),
+  ]);
+  assert.deepEqual(pick(await runs(), 'status', 'wait_seq', 'updated_at', 'pr_state'), [{ status: 'waiting', wait_seq: 3, updated_at: '2026-12-11T00:00:00Z' }]);
+  await post(repo, 'ann', [ev(5, 'answer', { outcome: 'drop' }), ev(6, 'run_ended', { end: 'cancelled' }), ev(7, 'pr_merged', { pr })]);
+  assert.deepEqual(pick(await runs(), 'status', 'pr_state'), [{ status: 'cancelled', pr_state: 'merged' }]);
+  await post(repo, 'ann', [ev(8, 'intervention', { kind: 'closed_pr', pr })]);
+  assert.deepEqual(pick(await runs(), 'pr_state'), [{ pr_state: 'closed' }]);
+  // A new PR is checked afresh, and the old one's events don't end its check.
+  const next = 'https://github.com/column/factory-exp-cyu/pull/8';
+  await post(repo, 'ann', [ev(9, 'turn_finished', { turn: 2, result: { status: 'completed', fields: { pr: next } } }), ev(10, 'pr_merged', { pr })]);
+  assert.deepEqual(pick(await runs(), 'pr', 'pr_state'), [{ pr: next }]);
 });

@@ -1,17 +1,21 @@
 package conductor
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -168,6 +172,16 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/runs":
 		out = map[string]any{"runs": deriveRuns(st.Events)}
+	case route == "GET /api/interventions":
+		now := time.Now().UTC()
+		since := now.Add(-24 * time.Hour)
+		if raw := u.Query().Get("since"); raw != "" {
+			if since, err = time.Parse(time.RFC3339, raw); err != nil {
+				return nil, &StatusError{Status: 400, Body: "since must be an RFC3339 time"}
+			}
+		}
+		list, merged := deriveInterventions(st.Events, since, now)
+		out = map[string]any{"since": since.UTC().Format(time.RFC3339Nano), "interventions": list, "merged_prs": merged}
 	default:
 		return nil, &StatusError{Status: 404, Body: "no route " + route}
 	}
@@ -285,7 +299,11 @@ func deriveRuns(events []devEvent) []Run {
 	runs := []Run{}
 	at := map[string]int{}
 	for _, row := range events {
-		var ev runner.Event
+		var ev struct {
+			runner.Event
+			Kind string `json:"kind"`
+			PR   string `json:"pr"`
+		}
 		if json.Unmarshal(row.Data, &ev) != nil {
 			continue
 		}
@@ -296,6 +314,17 @@ func deriveRuns(events []devEvent) []Run {
 			runs = append(runs, Run{ID: row.RunID})
 		}
 		r := &runs[i]
+		if prCheckEvent(ev.Type) {
+			// A PR that merged or closed ends the check only while it is the run's.
+			mine := ev.PR == "" || ev.PR == r.PR
+			switch {
+			case mine && ev.Type == evPRMerged:
+				r.PRState = "merged"
+			case mine && ev.Kind == "closed_pr":
+				r.PRState = "closed"
+			}
+			continue // doesn't move the run
+		}
 		r.Status, r.WaitSeq = "running", 0
 		switch ev.Type {
 		case runner.RunStarted:
@@ -305,12 +334,156 @@ func deriveRuns(events []devEvent) []Run {
 		case runner.Waiting:
 			r.Status, r.WaitSeq, r.Reason = "waiting", ev.Seq, ev.Reason
 		case runner.TurnFinished:
-			if ev.Result != nil && ev.Result.Fields["pr"] != "" {
-				r.PR = ev.Result.Fields["pr"]
+			if ev.Result != nil && ev.Result.Fields["pr"] != "" && ev.Result.Fields["pr"] != r.PR {
+				r.PR, r.PRState = ev.Result.Fields["pr"], "" // a new PR, checked afresh
 			}
 		case runner.RunEnded:
 			r.Status, r.Reason = ev.End, ev.Reason
 		}
 	}
 	return runs
+}
+
+// Intervention is one entry of GET /api/interventions.
+type Intervention struct {
+	Kind    string  `json:"kind"` // answer, interrupt, hand_fix, closed_pr, failed or stalled
+	RunID   string  `json:"run_id"`
+	Project *string `json:"project"`
+	At      string  `json:"at"`
+	PR      *string `json:"pr"`
+	Detail  string  `json:"detail"`
+}
+
+// Stalls, as app/lib/api.ts has them.
+const (
+	stalledRun = 24 * time.Hour
+	stalledPR  = 3 * 24 * time.Hour
+)
+
+// deriveInterventions lists the interventions since `since` and counts the
+// PRs merged since, as GET /api/interventions does: see interventions in
+// app/lib/api.ts.
+func deriveInterventions(events []devEvent, since, now time.Time) ([]Intervention, int) {
+	type item struct {
+		Intervention
+		at time.Time
+	}
+	var items []item
+	merged := 0
+	byRun := map[string][]devEvent{}
+	var order []string
+	for _, row := range events {
+		if _, ok := byRun[row.RunID]; !ok {
+			order = append(order, row.RunID)
+		}
+		byRun[row.RunID] = append(byRun[row.RunID], row)
+	}
+	for _, id := range order {
+		rows := byRun[id]
+		run := deriveRuns(rows)[0]
+		var project *string
+		var updated time.Time
+		ended := false
+		state := ""
+		add := func(kind string, at time.Time, detail, pr string) {
+			if at.Before(since) || at.After(now) {
+				return
+			}
+			items = append(items, item{Intervention{kind, id, project, at.UTC().Format(time.RFC3339Nano), optional(pr), oneLine(detail)}, at})
+		}
+		for _, row := range rows {
+			var ev struct {
+				runner.Event
+				Kind   string `json:"kind"`
+				PR     string `json:"pr"`
+				Detail string `json:"detail"`
+			}
+			if json.Unmarshal(row.Data, &ev) != nil {
+				continue
+			}
+			if !prCheckEvent(ev.Type) && !ev.Time.IsZero() {
+				updated = ev.Time
+			}
+			switch ev.Type {
+			case runner.RunStarted:
+				project = optional(ev.Effort)
+			case runner.StateEntered:
+				state = ev.State
+			case runner.Answered:
+				if ev.By != "lead" {
+					detail := "answered " + cmp.Or(ev.State, state) + " with " + ev.Outcome
+					if ev.Note != "" {
+						detail += ": " + ev.Note
+					}
+					add("answer", ev.Time, detail, run.PR)
+				}
+			case runner.TurnFinished:
+				if ev.Result != nil && len(ev.Result.Interventions) > 0 {
+					people := ev.Result.Interventions
+					detail := fmt.Sprintf("in turn %d (%s): %s", ev.Turn, cmp.Or(ev.State, state), people[0])
+					if len(people) > 1 {
+						detail += fmt.Sprintf(" (+%d more)", len(people)-1)
+					}
+					add("interrupt", ev.Time, detail, run.PR)
+				}
+			case runner.RunEnded:
+				ended = true
+				switch {
+				case ev.End == "cancelled" && ev.Reason != "":
+					add("interrupt", ev.Time, ev.Reason, run.PR)
+				case ev.End == "failed" || ev.End == "exhausted":
+					add("failed", ev.Time, strings.TrimSuffix(ev.End+": "+ev.Reason, ": "), run.PR)
+				}
+			case evIntervention:
+				if ev.Kind == "hand_fix" || ev.Kind == "closed_pr" {
+					add(ev.Kind, ev.Time, cmp.Or(ev.Detail, ev.Kind), cmp.Or(ev.PR, run.PR))
+				}
+			case evPRMerged:
+				if !ev.Time.Before(since) && !ev.Time.After(now) {
+					merged++
+				}
+			}
+		}
+		if updated.IsZero() {
+			continue
+		}
+		var at time.Time
+		var detail string
+		last := updated.UTC().Format(time.RFC3339Nano)
+		switch {
+		case !ended && now.Sub(updated) >= stalledRun:
+			status := "running"
+			if run.Status == "waiting" {
+				status = "waiting"
+			}
+			at, detail = updated.Add(stalledRun), status+" in "+run.State+" with no event since "+last
+		case run.Status == "succeeded" && run.PR != "" && run.PRState == "" && now.Sub(updated) >= stalledPR:
+			at, detail = updated.Add(stalledPR), "succeeded "+last+"; its PR is still open"
+		default:
+			continue
+		}
+		items = append(items, item{Intervention{"stalled", id, project, at.UTC().Format(time.RFC3339Nano), optional(run.PR), oneLine(detail)}, at})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+	out := make([]Intervention, len(items))
+	for i, it := range items {
+		out[i] = it.Intervention
+	}
+	return out, merged
+}
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// oneLine folds whitespace and cuts s to 200 characters.
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:199]) + "…"
+	}
+	return s
 }

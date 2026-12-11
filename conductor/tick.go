@@ -86,6 +86,8 @@ type Conductor struct {
 	Engine  string
 	AppName string
 	Exec    Exec
+	// GH runs gh for the PR check each tick; nil skips the check.
+	GH Exec
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
@@ -98,9 +100,9 @@ type Conductor struct {
 var tickWait = time.Minute
 
 // Tick posts the recipes, applies pending requests, drives every open run
-// for c.Drive, records the tick in the app, and returns. Running it again,
-// or after a crash, repeats nothing: every step starts from the app's
-// record.
+// for c.Drive, checks the runs' PRs (prs.go), records the tick in the app,
+// and returns. Running it again, or after a crash, repeats nothing: every
+// step starts from the app's record.
 func (c *Conductor) Tick(ctx context.Context) error {
 	start := time.Now()
 	// Without the lock there is nothing to record: the pass that holds it
@@ -110,6 +112,9 @@ func (c *Conductor) Tick(ctx context.Context) error {
 		return err
 	}
 	err = c.pass(ctx, true)
+	if c.GH != nil {
+		err = errors.Join(err, c.checkPRs(ctx))
+	}
 	unlock()
 	// What keeps the factory from updating itself goes first: the app keeps
 	// the first 1024 characters of a heartbeat's error.
@@ -285,6 +290,8 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 	if err != nil {
 		return err
 	}
+	// The PR check's events can come between a wait and its answer.
+	events = slices.DeleteFunc(events, func(e runner.Event) bool { return prCheckEvent(e.Type) })
 	var drive func(context.Context) (string, error)
 	switch req.Kind {
 	case "start":
