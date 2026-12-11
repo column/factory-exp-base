@@ -50,7 +50,7 @@ export function NoDatabase({ error }: { error: string }) {
       title="Can't reach the database"
       detail={
         <>
-          The factory keeps runs in internal_apps_db. For local dev, set{' '}
+          The factory keeps its tasks in internal_apps_db. For local dev, set{' '}
           <code>INTERNALAPPSPROXY_INTERNALAPPSDB_URL</code> in <code>.env.local</code> (see{' '}
           <code>lib/db.ts</code>).
         </>

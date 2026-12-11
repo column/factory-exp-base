@@ -3,29 +3,47 @@ import { test } from 'node:test';
 
 import {
   type EventRow,
+  type Heartbeat,
   type Kind,
-  type Recipes,
+  type RecipeInfo,
   type Repo,
   type RequestRow,
+  type Run,
   getEvents,
-  getInbox,
   getRecipes,
   getRequests,
   getRuns,
+  history,
+  homeSession,
+  homeUrl,
+  leadInput,
   newRunId,
   postApplied,
   postEvent,
   prUrl,
+  projectInput,
+  type Project,
+  putHeartbeat,
   putRecipes,
   runIdPattern,
+  stepIns,
 } from '../lib/api';
+import { layout, mainPath } from '../lib/graph';
+import { RECENT, health, lanes, needsYou, span } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
+import recipeFixture from './recipes.json';
+
+const fixture = recipeFixture.recipes as RecipeInfo[];
+const recipe = (name: string) => fixture.find((r) => r.name === name)!;
 
 // memRepo is Repo the way the tables behave: (owner, run_id, seq) is unique,
 // and every read is one owner's.
 function memRepo(): Repo {
   const events: (EventRow & { owner: string })[] = [];
   const requests: (RequestRow & { owner: string })[] = [];
+  const recipes = new Map<string, RecipeInfo[]>();
+  const beats = new Map<string, Heartbeat>();
+  const projects: (Project & { owner: string })[] = [];
   const strip = <T extends { owner: string }>({ owner: _, ...row }: T) => row;
   return {
     async events(owner, runId) {
@@ -50,6 +68,31 @@ function memRepo(): Repo {
       if (!q) return false;
       Object.assign(q, { applied_at: new Date(), error });
       return true;
+    },
+    async recipes(owner) {
+      return recipes.get(owner) ?? [];
+    },
+    async putRecipes(owner, list) {
+      recipes.set(owner, list);
+    },
+    async heartbeats(owner) {
+      return [...beats].filter(([k]) => k.startsWith(owner + ' ')).map(([, b]) => b);
+    },
+    async beat(owner, hb) {
+      beats.set(`${owner} ${hb.source}`, hb);
+    },
+    async projects(owner) {
+      return projects.filter((p) => p.owner === owner).map(strip);
+    },
+    async addProject(owner, name, brief) {
+      if (projects.some((p) => p.owner === owner && p.name === name)) return false;
+      projects.push({ owner, id: projects.length + 1, name, brief, lead_session_id: null, created_at: new Date() });
+      return true;
+    },
+    async setLead(owner, id, session) {
+      const p = projects.find((p) => p.owner === owner && p.id === id);
+      if (p) p.lead_session_id = session;
+      return !!p;
     },
   };
 }
@@ -91,66 +134,307 @@ test('a malformed event is a 400 and is not stored', async () => {
   assert.deepEqual(await repo.events('ann'), []);
 });
 
+// pick keeps the fields a test looks at, as a response sends them: JSON
+// drops the ones left undefined.
+function pick(runs: Run[], ...keys: (keyof Run)[]) {
+  return JSON.parse(JSON.stringify(runs.map((r) => Object.fromEntries(keys.map((k) => [k, r[k]])))));
+}
+
 test('runs fold from events: waiting with its seq, answered, then ended', async () => {
   const repo = memRepo();
-  // As the response sends them: JSON drops the fields left undefined.
-  const runs = async (owner = 'ann') => JSON.parse(JSON.stringify((await getRuns(repo, owner)).body)).runs;
+  const runs = async (owner = 'ann') => ((await getRuns(repo, owner)).body as { runs: Run[] }).runs;
+  const keys = ['run_id', 'recipe', 'task', 'effort', 'status', 'state', 'wait_seq', 'turns'] as const;
 
   await post(repo, 'ann', heartbeat.slice(0, 7));
-  assert.deepEqual(await runs(), [
-    { run_id: run, recipe: 'heartbeat', task: 'say hello', status: 'waiting', state: 'you', wait_seq: 7 },
+  assert.deepEqual(pick(await runs(), ...keys), [
+    { run_id: run, recipe: 'heartbeat', task: 'say hello', effort: 'proof', status: 'waiting', state: 'you', wait_seq: 7, turns: 1 },
   ]);
   await post(repo, 'ann', heartbeat.slice(7, 8));
-  assert.deepEqual(await runs(), [
-    { run_id: run, recipe: 'heartbeat', task: 'say hello', status: 'running', state: 'you' },
-  ]);
+  assert.deepEqual(pick(await runs(), 'status', 'state', 'wait_seq'), [{ status: 'running', state: 'you' }]);
   await post(repo, 'ann', heartbeat.slice(8));
-  assert.deepEqual(await runs(), [
-    { run_id: run, recipe: 'heartbeat', task: 'say hello', status: 'succeeded', state: 'done' },
+  const [r] = await runs();
+  assert.deepEqual(pick([r], 'status', 'state', 'trail', 'started_at', 'updated_at'), [
+    {
+      status: 'succeeded',
+      state: 'done',
+      trail: ['beat', 'you', 'done'],
+      started_at: '2026-12-11T01:42:31.661093Z',
+      updated_at: '2026-12-11T01:42:33.77457Z',
+    },
   ]);
+  assert.equal(r.turn, undefined);
+  assert.equal(r.point, undefined, 'a script turn has no agent');
   assert.deepEqual(await runs('bob'), []);
 });
 
-test('a run shows the PR its last agent reported', async () => {
-  const repo = memRepo();
-  const finished = (seq: number, fields?: Record<string, string>) => ({
+test('a run’s history: each turn with where it ran, how long, and how it ended', () => {
+  const h = history(heartbeat as EventRow[])!;
+  assert.deepEqual(
+    h.steps.map((s) => s.kind),
+    ['start', 'enter', 'turn', 'enter', 'wait', 'answer', 'enter', 'end'],
+  );
+  const turn = h.steps.find((s) => s.kind === 'turn')!;
+  assert.ok(turn.kind === 'turn');
+  assert.deepEqual(
+    { ...turn.turn, tail: turn.turn.tail?.slice(0, 15) },
+    {
+      turn: 1,
+      state: 'beat',
+      role: undefined,
+      provider: 'shell',
+      command: heartbeat[2].data.command,
+      started_at: '2026-12-11T01:42:31.661762Z',
+      finished_at: '2026-12-11T01:42:31.873475Z',
+      status: 'completed',
+      outcome: 'ok',
+      note: undefined,
+      detail: undefined,
+      tail: 'heartbeat from ',
+      session: undefined,
+      url: undefined,
+    },
+  );
+  const answer = h.steps.find((s) => s.kind === 'answer');
+  assert.deepEqual(answer, { kind: 'answer', at: '2026-12-11T01:42:33.773874Z', state: 'you', outcome: 'done', note: 'looks alive' });
+  assert.equal(history([]), undefined);
+});
+
+// agentRun is a run whose agent is mid-turn on a session.
+const agentRun: EventRow[] = [
+  { run_id: 'r1', seq: 1, type: 'run_started', data: { time: '2026-12-11T10:00:00Z', recipe: 'build-review', task: 'fix it' } },
+  { run_id: 'r1', seq: 2, type: 'state_entered', data: { time: '2026-12-11T10:00:01Z', state: 'build' } },
+  { run_id: 'r1', seq: 3, type: 'turn_started', data: { time: '2026-12-11T10:00:02Z', turn: 1, state: 'build', role: 'builder', provider: 'jpow' } },
+  {
     run_id: 'r1',
-    seq,
-    type: 'turn_finished',
-    data: { type: 'turn_finished', result: { status: 'completed', fields } },
-  });
-  await post(repo, 'ann', [finished(1, { pr: 'https://github.com/o/r/pull/7' }), finished(2)]);
-  const { runs } = (await getRuns(repo, 'ann')).body as { runs: { pr?: string }[] };
-  assert.equal(runs[0].pr, 'https://github.com/o/r/pull/7');
+    seq: 4,
+    type: 'turn_handle',
+    data: {
+      time: '2026-12-11T10:00:30Z',
+      turn: 1,
+      session: 's-1',
+      handle: { id: 's-1', session: 's-1', url: 'https://internalapps.column.com/home/jpow/sessions/s-1' },
+    },
+  },
+];
+
+test('the agent on a run is the session of its current or last agent turn', () => {
+  const h = history(agentRun)!;
+  assert.equal(h.run.turn?.status, 'running');
+  assert.equal(h.run.point?.session, 's-1');
+  assert.equal(h.run.point?.url, 'https://internalapps.column.com/home/jpow/sessions/s-1');
+  assert.equal(h.run.effort, '', 'a run without an effort is unfiled');
+
+  const after = history([
+    ...agentRun,
+    { run_id: 'r1', seq: 5, type: 'turn_finished', data: { time: '2026-12-11T10:05:00Z', turn: 1, result: { status: 'completed', outcome: 'done', fields: { pr: 'https://github.com/o/r/pull/7' } } } },
+    { run_id: 'r1', seq: 6, type: 'state_entered', data: { time: '2026-12-11T10:05:01Z', state: 'checks' } },
+    { run_id: 'r1', seq: 7, type: 'turn_started', data: { time: '2026-12-11T10:05:02Z', turn: 2, state: 'checks', provider: 'shell', command: 'gh pr checks' } },
+  ])!;
+  assert.equal(after.run.turn?.command, 'gh pr checks');
+  assert.equal(after.run.point?.turn, 1, 'the builder stays the agent while a script runs');
+  assert.equal(after.run.point?.status, 'completed');
+  assert.equal(after.run.pr, 'https://github.com/o/r/pull/7');
 });
 
-test('the inbox lists waiting runs with their outcomes and any answer already sent', async () => {
+test('step-ins are answers and stops, counted in the state they happened in', () => {
+  const ev = (run: string, seq: number, type: string, data: object): EventRow => ({ run_id: run, seq, type, data });
+  const events = [
+    ...(heartbeat as EventRow[]), // answered in you
+    ev('s', 1, 'run_started', { recipe: 'slow' }),
+    ev('s', 2, 'state_entered', { state: 'work' }),
+    ev('s', 3, 'run_ended', { end: 'cancelled', reason: 'stopped from the factory app' }),
+    ev('d', 1, 'run_started', { recipe: 'build-review' }),
+    ev('d', 2, 'state_entered', { state: 'cancelled' }),
+    ev('d', 3, 'run_ended', { end: 'cancelled' }), // the recipe's own drop: not a stop
+  ];
+  assert.deepEqual(stepIns(events), [
+    { run_id: run, recipe: 'heartbeat', state: 'you', kind: 'answer' },
+    { run_id: 's', recipe: 'slow', state: 'work', kind: 'stop' },
+  ]);
+});
+
+test('recipes are kept per owner, graphs and all', async () => {
   const repo = memRepo();
-  const recipes: Recipes = new Map();
-  const waiting = async (owner = 'ann') =>
-    ((await getInbox(repo, recipes, owner)).body as { runs: { outcomes: string[]; pending?: Kind }[] }).runs;
-  await post(repo, 'ann', heartbeat.slice(0, 7));
-  assert.deepEqual((await waiting())[0].outcomes, []);
-
-  putRecipes(recipes, 'ann', {
-    recipes: [{ name: 'heartbeat', states: ['beat', 'done', 'you'], outcomes: { you: ['again', 'done'] } }],
-  });
-  await repo.addRequest('ann', 'answer', run, { outcome: 'done', wait_seq: 7 });
-  const [r] = await waiting();
-  assert.deepEqual(r.outcomes, ['again', 'done']);
-  assert.equal(r.pending, 'answer');
-  assert.deepEqual(await waiting('bob'), []);
+  assert.equal((await putRecipes(repo, 'ann', recipeFixture)).status, 200);
+  assert.deepEqual((await getRecipes(repo, 'ann')).body, recipeFixture);
+  assert.deepEqual((await getRecipes(repo, 'bob')).body, { recipes: [] });
+  for (const body of [undefined, { recipes: [{ name: 'x' }] }, { recipes: [{ name: 'x', start: 'a', states: [{ name: 'a', kind: 'robot' }] }] }]) {
+    assert.equal((await putRecipes(repo, 'ann', body)).status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual((await getRecipes(repo, 'ann')).body, recipeFixture);
 });
 
-test('recipes are per owner and must be well formed', () => {
-  const recipes: Recipes = new Map();
-  const list = [{ name: 'heartbeat', states: ['beat'], outcomes: {} }];
-  assert.equal(putRecipes(recipes, 'ann', { recipes: list }).status, 200);
-  assert.deepEqual(getRecipes(recipes, 'ann').body, { recipes: list });
-  assert.deepEqual(getRecipes(recipes, 'bob').body, { recipes: [] });
-  assert.equal(putRecipes(recipes, 'ann', { recipes: [{ name: 'x' }] }).status, 400);
-  assert.equal(putRecipes(recipes, 'ann', undefined).status, 400);
-  assert.deepEqual(getRecipes(recipes, 'ann').body, { recipes: list });
+test('a conductor from before graphs can still post its recipes', async () => {
+  const repo = memRepo();
+  const legacy = { recipes: [{ name: 'heartbeat', states: ['beat', 'done', 'you'], outcomes: { you: ['again', 'done'] } }] };
+  assert.equal((await putRecipes(repo, 'ann', legacy)).status, 200);
+  const [r] = await repo.recipes('ann');
+  assert.equal(r.start, '');
+  assert.equal(layout(r), undefined, 'no graph to draw');
+  const waiting = needsYou(
+    [{ ...history(heartbeat.slice(0, 7) as EventRow[])!.run }],
+    [r],
+    [],
+    [],
+    new Date('2026-12-11T02:00:00Z'),
+  ).waiting;
+  assert.deepEqual(waiting[0].outcomes, ['again', 'done'], 'its human states still take answers');
+});
+
+test('heartbeats: the latest per source, stamped by the app', async () => {
+  const repo = memRepo();
+  const now = new Date('2026-12-11T12:00:00Z');
+  assert.equal((await putHeartbeat(repo, 'ann', { source: 'tick', duration_ms: 900, interval_s: 600 }, now)).status, 200);
+  assert.equal((await putHeartbeat(repo, 'ann', { source: 'tick', duration_ms: 1200, interval_s: 600, error: 'x'.repeat(2000), session: 'cron-abc' }, now)).status, 200);
+  assert.equal((await putHeartbeat(repo, 'ann', { source: 'cron', duration_ms: 1, interval_s: 1 })).status, 400);
+  const [hb] = await repo.heartbeats('ann');
+  assert.equal(hb.duration_ms, 1200);
+  assert.equal(hb.error?.length, 1024);
+  assert.equal('session' in hb, false, 'a session from an older conductor is dropped');
+  assert.equal(hb.at, now);
+  assert.deepEqual(await repo.heartbeats('bob'), []);
+});
+
+test('health: stale after two intervals, failed when the last tick failed', () => {
+  const now = new Date('2026-12-11T12:00:00Z');
+  const beat = (source: 'tick' | 'watch', minsAgo: number, extra: Partial<Heartbeat> = {}): Heartbeat => ({
+    source,
+    at: new Date(now.getTime() - minsAgo * 60_000),
+    duration_ms: 1000,
+    interval_s: source === 'tick' ? 600 : 30,
+    error: null,
+    ...extra,
+  });
+  assert.deepEqual(health([], now), { tick: undefined, due: undefined, stale: true, failed: undefined, watching: false });
+
+  const h = health([beat('tick', 3), beat('watch', 0.2)], now);
+  assert.equal(h.stale, false);
+  assert.equal(h.watching, true);
+  assert.equal(h.due?.toISOString(), '2026-12-11T12:07:00.000Z');
+
+  assert.equal(health([beat('tick', 21)], now).stale, true);
+  assert.equal(health([beat('tick', 3, { error: 'boom' })], now).failed, 'boom');
+  assert.equal(health([beat('tick', 3), beat('watch', 0.1, { error: 'app down' })], now).failed, 'app down');
+  assert.equal(health([beat('tick', 3), beat('watch', 5, { error: 'old' })], now).failed, undefined, 'a dead watcher’s error is old news');
+});
+
+test('projects: every project gets a lane, then other efforts, unfiled last; old ended runs are counted, not shown', () => {
+  const now = new Date('2026-12-11T12:00:00Z');
+  const r = (id: string, effort: string, status: string, updated: string): Run => ({
+    run_id: id, recipe: 'heartbeat', task: id, effort, status, state: 'beat',
+    started_at: updated, updated_at: updated, turns: 1, trail: ['beat'],
+  });
+  const old = new Date(now.getTime() - RECENT - 1000).toISOString();
+  const project = (id: number, name: string, created: string): Project => ({
+    id, name, brief: '', lead_session_id: null, created_at: new Date(created),
+  });
+  const ls = lanes(
+    [
+      r('a', '', 'running', '2026-12-11T11:59:00Z'),
+      r('b', 'pay', 'succeeded', '2026-12-11T11:00:00Z'),
+      r('c', 'pay', 'waiting', '2026-12-11T10:00:00Z'),
+      r('d', 'pay', 'succeeded', old),
+      r('e', 'old', 'failed', old),
+    ],
+    [project(1, 'pay', '2026-12-01T00:00:00Z'), project(2, 'new', '2026-12-11T11:30:00Z')],
+    now,
+  );
+  assert.deepEqual(
+    ls.map((l) => [l.effort, l.project?.id, l.runs.map((x) => x.run_id), l.older]),
+    [['new', 2, [], 0], ['pay', 1, ['c', 'b'], 1], ['old', undefined, [], 1], ['', undefined, ['a'], 0]],
+  );
+  assert.equal(lanes([r('d', 'pay', 'succeeded', old)], [], now, true)[0].runs.length, 1);
+});
+
+test('needs you: waiting runs with their outcomes, recent failures, refused requests', async () => {
+  const now = new Date('2026-12-11T02:00:00Z');
+  const waiting = history(heartbeat.slice(0, 7) as EventRow[])!.run;
+  const failed: Run = { ...waiting, run_id: 'f', status: 'exhausted', updated_at: '2026-12-11T01:00:00Z' };
+  const stale: Run = { ...failed, run_id: 'g', updated_at: '2026-12-01T01:00:00Z' };
+  const req = (id: number, error: string | null, applied: string | null, kind: Kind = 'start'): RequestRow => ({
+    id, run_id: 'x', kind, data: {}, created_at: now, applied_at: applied ? new Date(applied) : null, error,
+  });
+  const pending = [{ ...req(9, null, null, 'answer'), run_id: waiting.run_id }];
+  const n = needsYou([waiting, failed, stale], fixture, pending, [req(1, 'no recipe "nope"', '2026-12-11T01:30:00Z'), req(2, null, '2026-12-11T01:30:00Z'), req(3, 'old', '2026-12-01T00:00:00Z')], now);
+  assert.deepEqual(n.waiting.map((w) => [w.run_id, w.outcomes, w.pending]), [[waiting.run_id, ['again', 'done'], 'answer']]);
+  assert.deepEqual(n.ended.map((r) => r.run_id), ['f']);
+  assert.deepEqual(n.refused.map((q) => q.id), [1]);
+});
+
+test('a recipe’s main path runs from its start to success', () => {
+  assert.deepEqual(mainPath(recipe('heartbeat')), ['beat', 'you', 'done']);
+  assert.deepEqual(mainPath(recipe('build-review')), ['build', 'checks', 'review', 'done']);
+  assert.deepEqual(mainPath({ name: 'x', start: '', states: [] }), []);
+});
+
+test('layout: columns from the start, escalation below, dashed edges to it', () => {
+  const l = layout(recipe('build-review'))!;
+  const at = Object.fromEntries(l.states.map((s) => [s.name, [s.col, s.row]]));
+  assert.deepEqual(at, {
+    build: [0, 0], checks: [1, 0], review: [2, 0], fix: [2, 1], done: [3, 0], you: [0, 2], cancelled: [1, 2],
+  });
+  assert.deepEqual([l.cols, l.rows], [4, 3]);
+  assert.deepEqual(
+    l.edges.filter((e) => e.escalate).map((e) => e.from).sort(),
+    ['build', 'checks', 'fix', 'review'],
+  );
+  assert.ok(l.edges.some((e) => e.from === 'you' && e.to === 'build' && e.label === 'go'));
+
+  // heartbeat's escalate state is on its main path, and beat already leads there.
+  const h = layout(recipe('heartbeat'))!;
+  assert.deepEqual(h.states.map((s) => [s.name, s.col, s.row]), [['beat', 0, 0], ['done', 2, 0], ['you', 1, 0]]);
+  assert.equal(h.edges.filter((e) => e.escalate).length, 0);
+
+  // An escalate state that fans out to several new states gives each its own cell.
+  const fan = layout({
+    name: 'fan',
+    start: 'build',
+    escalate: 'you',
+    states: [
+      { name: 'build', kind: 'agent', on: { done: 'done' } },
+      { name: 'done', kind: 'final', final: 'succeeded' },
+      { name: 'you', kind: 'human', on: { drop: 'cancelled', handoff: 'manual', go: 'build' } },
+      { name: 'cancelled', kind: 'final', final: 'cancelled' },
+      { name: 'manual', kind: 'final', final: 'cancelled' },
+    ],
+  })!;
+  const cells = fan.states.map((s) => `${s.col},${s.row}`);
+  assert.equal(new Set(cells).size, cells.length, `overlap: ${cells}`);
+  assert.equal(fan.rows, 3);
+});
+
+test('a project needs a name that can be an effort label; its lead is a session id or its Home link', async () => {
+  assert.deepEqual(projectInput('  Payments v2 ', ' Move ACH to the new ledger '), { name: 'Payments v2', brief: 'Move ACH to the new ledger' });
+  for (const [name, brief] of [['', ''], ['a/b', ''], ['x'.repeat(65), ''], ['ok', 'x'.repeat(1001)]]) {
+    assert.equal(typeof projectInput(name, brief), 'string', name);
+  }
+  assert.deepEqual(leadInput(' sess_01abc '), { session: 'sess_01abc' });
+  assert.deepEqual(leadInput('https://internalapps.column.com/home/jpow/sessions/cron-4c99'), { session: 'cron-4c99' });
+  assert.deepEqual(leadInput(''), { session: null });
+  assert.equal(typeof leadInput('https://evil.io/home/jpow/sessions/x'), 'string');
+
+  const repo = memRepo();
+  assert.equal(await repo.addProject('ann', 'pay', ''), true);
+  assert.equal(await repo.addProject('ann', 'pay', 'again'), false, 'names are unique per owner');
+  assert.equal(await repo.addProject('bob', 'pay', ''), true);
+  assert.equal(await repo.setLead('bob', 1, 'x'), false, 'only the owner sets a lead');
+  assert.equal(await repo.setLead('ann', 1, 'cron-1'), true);
+  assert.equal((await repo.projects('ann'))[0].lead_session_id, 'cron-1');
+});
+
+test('session links must point at Home', () => {
+  assert.equal(homeSession('cron-4c99'), 'https://internalapps.column.com/home/jpow/sessions/cron-4c99');
+  assert.equal(homeSession('a b'), undefined);
+  assert.equal(homeSession('..'), undefined);
+  assert.equal(homeSession(null), undefined);
+  assert.equal(homeUrl('https://internalapps.column.com/home/jpow/sessions/cron-4c99'), 'https://internalapps.column.com/home/jpow/sessions/cron-4c99');
+  for (const bad of ['javascript:alert(1)', 'https://internalapps.column.com.evil.io/home/jpow/sessions/x', 'https://internalapps.column.com/home/jpow/sessions/x/../../y', 'https://internalapps.column.com/home/jpow/sessions/..\\..\\x', 'https://internalapps.column.com/home/jpow/sessions/..', 'https://internalapps.column.com/home/jpow/sessions/%E0', null, undefined]) {
+    assert.equal(homeUrl(bad), undefined, String(bad));
+  }
+});
+
+test('durations read briefly', () => {
+  assert.deepEqual([span(4_000), span(185_000), span(80 * 60_000), span(26 * 3600_000), span(72 * 3600_000)], ['4s', '3m', '1h 20m', '26h', '3d']);
 });
 
 test('the conductor reads pending requests and marks them applied, its own only', async () => {

@@ -1,7 +1,7 @@
 # factory-exp
 
-The Factory's internal app. People start runs here, follow them, and answer
-the runs that wait on them. Each person's conductor (a JPow schedule, see
+The Factory's internal app. People start tasks (runs) here, follow them, and
+answer the ones that wait on them. Each person's conductor (a JPow schedule, see
 `docs/conductor.md` at the repo root) reads their requests from here, applies
 them, and keeps every run's event log here.
 
@@ -19,15 +19,24 @@ for its owner. Its data is the `factory_exp` schema
 
 ## What it does
 
+The UI says project, task, workflow, step and agent; the code and API say
+effort, run, recipe, state and session.
+
 Pages:
 
-- **Runs** (`/`): one line per run (recipe, task, state, status, PR), a form
-  to start a run, and your latest requests with what became of them.
-- **Inbox** (`/inbox`): the runs waiting on you, with a button per outcome,
-  a note for the next turn, and Stop.
+- **Command** (`/`): a health dot by the title (green, or red when the last
+  tick failed or none came for two intervals; click it for the last tick,
+  the next one, and whether the watcher is alive), Needs you (tasks waiting
+  on you, answered inline; tasks that failed or ran out of turns; requests
+  that couldn't apply), and a map with one lane per project, each with its
+  brief and lead, and each task drawn as a line along its workflow's steps.
+  A task opens in a side panel with its history, its agent and Stop. Keys:
+  `j`/`k` move, Enter opens, `o` opens the task's agent in Home, `n` starts
+  a task. The conductor stays out of the UI copy: the only agents the UI
+  offers are project leads and each task's agent.
 
-The pages only record requests. Nothing happens to a run until your conductor
-ticks.
+The pages only record requests. Nothing happens to a task until your
+conductor picks it up. Nothing in the app sends messages to sessions.
 
 API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 
@@ -35,29 +44,32 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 |---|---|
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
-| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, as your conductor last posted them |
+| `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them |
+| `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
 | `GET /api/events?run=` | A run's event log |
 | `POST /api/events` | Appends one event; 409 when the run already has that seq |
 | `GET /api/runs` | One line per run, folded from the events |
-| `GET /api/inbox` | The runs waiting on you, with their outcomes |
 
-The handlers are plain functions in `lib/api.ts`. `conductor/dev.go` emulates
-this API in a file for the conductor's dev mode, so keep the two in step.
+The handlers are plain functions in `lib/api.ts`; `lib/view.ts` and
+`lib/graph.ts` shape them for the pages. `conductor/dev.go` emulates this API
+in a file for the conductor's dev mode, so keep the two in step.
+`test/recipes.json` is what the conductor posts for the template's recipes;
+a Go test keeps it current.
 
 Data lives in the `factory_exp` schema of internal_apps_db (`lib/app-schema.ts`,
 migrations in `drizzle/`):
 
 - `events`: each run's event log, unique on `(owner, run_id, seq)`. That key
-  is what stops two conductors from driving one run.
+  is what stops two conductors (or a tick and a watcher) from driving one run.
 - `requests`: starts, answers and stops, with when each was applied and the
   error when it couldn't be.
+- `recipes`: the recipe graphs your conductor last posted, one row per owner.
+- `heartbeats`: the last tick and the last watcher pass, for health.
+- `projects`: name, brief and lead session. A run's `effort` is its
+  project's name.
 
 Every row's `owner` is the `X-Column-User` of whoever wrote it, and every
 read is scoped to the caller, so each person sees only their own runs.
-
-Recipes aren't stored: they live in each person's repo, and the conductor
-posts them each tick. The app keeps them in memory, so after a restart the
-start form is empty until the next tick.
 
 ## Run locally
 
@@ -81,9 +93,9 @@ Schema changes: edit `lib/app-schema.ts`, then `npm run db:generate` and
 
 ```json
 {
-  "description": "Start Factory runs from your recipes, follow their state and pull requests, and answer the runs waiting on you.",
-  "details": "**What you can do**\n- Start a run from one of your recipes, with a task\n- See every run with its recipe, state and pull request\n- Answer a run that is waiting on you, with a note for its next turn\n- Stop a run\n- Check whether your conductor applied each request, and why not",
-  "aliases": ["factory", "factory runs", "agent runs", "conductor inbox"],
+  "description": "Run your Factory from one view: projects, the tasks that need you, a map of every task along its workflow, and each workflow's steps.",
+  "details": "**What you can do**\n- Start a task from one of your workflows, in a project\n- See each project's tasks as lines along their workflow's steps\n- Answer a task waiting on you, with a note for its next turn, or stop it\n- Open a task's history and its agent's session in Home\n- See at a glance whether the factory is healthy\n- See each workflow's steps and where you step in most",
+  "aliases": ["factory", "factory tasks", "factory runs", "command view"],
   "category": "Core Eng"
 }
 ```

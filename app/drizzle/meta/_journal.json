@@ -15,6 +15,13 @@
       "when": 1797012707022,
       "tag": "0001_events_owner_key",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1797014694779,
+      "tag": "0002_recipes_heartbeats_projects",
+      "breakpoints": true
     }
   ]
 }
