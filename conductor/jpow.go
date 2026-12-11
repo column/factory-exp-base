@@ -332,7 +332,7 @@ func (j *JPow) read(ctx context.Context, t jpowTurn, s *scan) (provider.Result, 
 				case strings.HasPrefix(text, markerPrefix):
 					// another factory turn's hand-off
 				default:
-					s.people = append(s.people, "message: "+firstLine(text, 200))
+					s.people = append(s.people, "message: "+clip(text, 200))
 				}
 			}
 			switch {
@@ -402,7 +402,7 @@ func nonce() string {
 	return hex.EncodeToString(b)
 }
 
-func firstLine(s string, n int) string {
+func clip(s string, n int) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	if len(s) > n {
 		s = s[:n] + "..."
