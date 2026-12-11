@@ -22,11 +22,13 @@ export function Keys() {
       const next = links[Math.min(links.length - 1, Math.max(0, i + (e.key === 'j' ? 1 : -1)))];
       next.focus({ preventScroll: true });
       next.scrollIntoView({ block: 'nearest' });
-      router.replace(next.getAttribute('href')!, { scroll: false });
+      // Through the link itself: its href attribute already carries the
+      // app's base path, which the router would add again.
+      next.click();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     const id = setInterval(() => {
