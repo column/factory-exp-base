@@ -85,6 +85,56 @@
           }
         }
       ]
+    },
+    {
+      "name": "mandate",
+      "description": "The daily mandate, which the conductor starts on its own once a day when factory.yaml's mandate setting names a time: read the last day's interventions and propose at most one change to this repo, as a draft PR with the evidence, or none. Not for tasks.",
+      "start": "brief",
+      "escalate": "you",
+      "states": [
+        {
+          "name": "brief",
+          "kind": "script",
+          "on": {
+            "ok": "propose"
+          }
+        },
+        {
+          "name": "cancelled",
+          "kind": "final",
+          "final": "cancelled"
+        },
+        {
+          "name": "done",
+          "kind": "final",
+          "final": "succeeded"
+        },
+        {
+          "name": "gate",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "fail": "propose",
+            "ok": "done"
+          }
+        },
+        {
+          "name": "propose",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "done": "gate"
+          }
+        },
+        {
+          "name": "you",
+          "kind": "human",
+          "on": {
+            "drop": "cancelled",
+            "retry": "propose"
+          }
+        }
+      ]
     }
   ]
 }

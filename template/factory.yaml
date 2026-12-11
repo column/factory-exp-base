@@ -9,3 +9,4 @@ app_deploy: conductor # who deploys the app: conductor (each tick, when app/ cha
 tick: 10m # the conductor schedule's interval; set it on the schedule too
 revert_window: 168h # the mandate reverts a change that did not lower interventions within this
 closed_pr_weight: 3 # a closed PR counts as this many interventions
+mandate: off # when the conductor starts the daily mandate run: HH:MM and a zone, such as 07:00 America/Los_Angeles, or off

@@ -12,7 +12,13 @@ import (
 // Shell runs a state's run: command in the run's worktree. Exit 0 is ok, 1 is
 // fail, and 2 or more is error. On exit 0 a last line of "outcome: <word>"
 // names another outcome.
-type Shell struct{ Local }
+type Shell struct {
+	Local
+	// Env is added to every turn's environment, such as what the runner
+	// tells its recipes' scripts about itself. It comes last, so an agent's
+	// outcome field never replaces one of its variables.
+	Env []string
+}
 
 func (s Shell) Start(_ context.Context, in Handoff) (Handle, error) {
 	wt, err := s.Worktree(in.Workspace)
@@ -26,9 +32,11 @@ func (s Shell) Start(_ context.Context, in Handoff) (Handle, error) {
 	ws := in.Workspace
 	env := []string{"LOOP_RUN=" + in.Run, "LOOP_REPO=" + ws.Repo, "LOOP_BRANCH=" + ws.Branch,
 		"LOOP_BASE=" + ws.Base, "LOOP_HEAD=" + ws.Head}
+	env = append(env, s.Env...)
 	if in.Previous != nil {
 		env = append(env, fieldEnv(in.Previous.Fields)...)
 	}
+	env = append(env, s.Env...)
 	pid, err := spawn(dir, wt, env, os.DevNull, "output.log", true, "/bin/sh", "-c", in.Command)
 	if err != nil {
 		return Handle{}, err

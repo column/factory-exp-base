@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -50,6 +51,11 @@ type devState struct {
 	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
 	Agents     []Agent                    `json:"agents,omitempty"`
 	Asks       []Ask                      `json:"asks,omitempty"`
+	// What dev mode can't see from events: hand fixes and closed PRs, and
+	// when PRs merged. Tests and people add them with AddIntervention and
+	// AddMerged.
+	Interventions []Intervention `json:"interventions,omitempty"`
+	Merged        []time.Time    `json:"merged,omitempty"`
 }
 
 var (
@@ -168,6 +174,12 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/runs":
 		out = map[string]any{"runs": deriveRuns(st.Events)}
+	case route == "GET /api/interventions":
+		since, err := time.Parse(time.RFC3339, u.Query().Get("since"))
+		if err != nil {
+			return nil, &StatusError{Status: 400, Body: "since must be an RFC3339 time"}
+		}
+		out = deriveInterventions(st, since, time.Now())
 	default:
 		return nil, &StatusError{Status: 404, Body: "no route " + route}
 	}
@@ -221,6 +233,31 @@ func (d *DevApp) AddAgent(a Agent, message string) (Agent, Request, error) {
 	}
 	r, err := d.AddRequest("create_agent", "", map[string]any{"agent_id": a.ID, "message": message})
 	return a, r, err
+}
+
+// AddIntervention records an intervention dev mode can't derive from
+// events, such as a hand fix or a closed PR.
+func (d *DevApp) AddIntervention(iv Intervention) error {
+	return d.update(func(st *devState) { st.Interventions = append(st.Interventions, iv) })
+}
+
+// AddMerged records that a PR merged at a time.
+func (d *DevApp) AddMerged(at time.Time) error {
+	return d.update(func(st *devState) { st.Merged = append(st.Merged, at) })
+}
+
+func (d *DevApp) update(f func(*devState)) error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := d.load()
+	if err != nil {
+		return err
+	}
+	f(&st)
+	return d.save(st)
 }
 
 // NewRunID makes a run id: the time, then random hex. app/lib/api.ts makes
@@ -313,4 +350,88 @@ func deriveRuns(events []devEvent) []Run {
 		}
 	}
 	return runs
+}
+
+// stalledAfter is how long a run may go without an event before it counts as
+// stalled.
+const stalledAfter = 24 * time.Hour
+
+// deriveInterventions stands in for GET /api/interventions: answers that
+// weren't a lead's, stops and messages a person sent a turn's session,
+// failed runs and runs stalled for a day, read from events, plus what was
+// added with AddIntervention. Dev mode has no GitHub, so a succeeded run
+// whose PR sat open for days never shows here.
+func deriveInterventions(st devState, since, now time.Time) Interventions {
+	ivs := []Intervention{}
+	add := func(iv Intervention) {
+		if !iv.At.Before(since) {
+			ivs = append(ivs, iv)
+		}
+	}
+	type last struct {
+		at      time.Time
+		ended   bool
+		project string
+		pr      string
+	}
+	runs := map[string]*last{}
+	var order []string
+	for _, row := range st.Events {
+		var ev runner.Event
+		if json.Unmarshal(row.Data, &ev) != nil {
+			continue
+		}
+		r := runs[row.RunID]
+		if r == nil {
+			r = &last{}
+			runs[row.RunID] = r
+			order = append(order, row.RunID)
+		}
+		r.at = ev.Time
+		iv := Intervention{RunID: row.RunID, Project: r.project, At: ev.Time, PR: r.pr}
+		switch ev.Type {
+		case runner.RunStarted:
+			r.project = ev.Effort
+		case runner.TurnFinished:
+			if ev.Result != nil && ev.Result.Fields["pr"] != "" {
+				r.pr = ev.Result.Fields["pr"]
+			}
+			if ev.Result != nil && len(ev.Result.Interventions) > 0 {
+				iv.Kind, iv.Detail = "interrupt", strings.Join(ev.Result.Interventions, "; ")
+				add(iv)
+			}
+		case runner.Answered:
+			if ev.By == "" {
+				iv.Kind, iv.Detail = "answer", strings.TrimSpace(ev.Outcome+": "+ev.Note)
+				add(iv)
+			}
+		case runner.RunEnded:
+			r.ended = true
+			switch {
+			case ev.End == "cancelled" && strings.HasPrefix(ev.Reason, "stopped"):
+				iv.Kind, iv.Detail = "interrupt", ev.Reason
+				add(iv)
+			case ev.End == "failed" || ev.End == "exhausted":
+				iv.Kind, iv.Detail = "failed", ev.Reason
+				add(iv)
+			}
+		}
+	}
+	for _, id := range order {
+		r := runs[id]
+		if !r.ended && now.Sub(r.at) >= stalledAfter {
+			add(Intervention{Kind: "stalled", RunID: id, Project: r.project, At: r.at.Add(stalledAfter), PR: r.pr,
+				Detail: "no progress for " + stalledAfter.String()})
+		}
+	}
+	for _, iv := range st.Interventions {
+		add(iv)
+	}
+	merged := 0
+	for _, at := range st.Merged {
+		if !at.Before(since) {
+			merged++
+		}
+	}
+	return Interventions{Since: since, Interventions: ivs, MergedPRs: merged}
 }
