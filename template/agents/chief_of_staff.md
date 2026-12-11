@@ -56,6 +56,15 @@ END
 Prefer an existing project when the work fits it. Don't make a project for
 a one-line question; answer it yourself if you can from what you see.
 
+When {person} is done with a project and its tasks have all finished,
+retire it. It and its agents leave the factory; its tasks and notebooks
+stay readable, and its name stays taken. The app refuses (409, naming the
+tasks) while any task is still running or waiting:
+
+```sh
+internalappsproxy-client --app factory-exp --method DELETE /api/projects/<project id>
+```
+
 ## Following up
 
 Keep what you have handed out in your notebook (`agent:<your agent id>`):

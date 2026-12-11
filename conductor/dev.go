@@ -50,6 +50,7 @@ type devState struct {
 	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
 	Agents     []Agent                    `json:"agents,omitempty"`
 	Asks       []Ask                      `json:"asks,omitempty"`
+	Retired    []string                   `json:"retired,omitempty"` // the names of retired projects
 }
 
 var (
@@ -148,7 +149,15 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		}
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/agents":
-		out = map[string]any{"agents": append([]Agent{}, st.Agents...)}
+		// A retired project's agents are gone from the list, so none of
+		// them gets a session or a question.
+		agents := []Agent{}
+		for _, a := range st.Agents {
+			if a.Project == nil || !slices.Contains(st.Retired, a.Project.Name) {
+				agents = append(agents, a)
+			}
+		}
+		out = map[string]any{"agents": agents}
 	case method == "POST" && agentSessionPath.MatchString(u.Path):
 		id, _ := strconv.ParseInt(agentSessionPath.FindStringSubmatch(u.Path)[1], 10, 64)
 		var in struct {
@@ -221,6 +230,24 @@ func (d *DevApp) AddAgent(a Agent, message string) (Agent, Request, error) {
 	}
 	r, err := d.AddRequest("create_agent", "", map[string]any{"agent_id": a.ID, "message": message})
 	return a, r, err
+}
+
+// RetireProject retires a project by name, as DELETE /api/projects/:id
+// would once its tasks have finished.
+func (d *DevApp) RetireProject(name string) error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := d.load()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(st.Retired, name) {
+		st.Retired = append(st.Retired, name)
+	}
+	return d.save(st)
 }
 
 // NewRunID makes a run id: the time, then random hex. app/lib/api.ts makes

@@ -50,6 +50,13 @@
       "when": 1797019996582,
       "tag": "0006_notebook",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1797027785829,
+      "tag": "0007_projects_retired",
+      "breakpoints": true
     }
   ]
 }

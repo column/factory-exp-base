@@ -12,7 +12,7 @@ import { Panels } from '@/components/panels';
 import { Tasks } from '@/components/tasks';
 import { NoDatabase, NoUser } from '@/components/unavailable';
 import { Button } from '@/components/ui/button';
-import { agentName, deriveRuns, LEAD, type RequestRow } from '@/lib/api';
+import { agentName, deriveRuns, LEAD, unretired, type RequestRow } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
@@ -34,7 +34,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
   const now = new Date();
   let data;
   try {
-    const [events, recipes, roles, agents, asks, pending, recent, beats, projects] = await Promise.all([
+    const [events, recipes, roles, agents, asks, pending, recent, beats, every] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.roles(owner),
@@ -43,9 +43,9 @@ export default async function Command({ searchParams }: { searchParams: Promise<
       dbRepo.pendingRequests(owner),
       dbRepo.recentRequests(owner, 100),
       dbRepo.heartbeats(owner),
-      dbRepo.projects(owner),
+      dbRepo.projects(owner, true),
     ]);
-    data = { runs: deriveRuns(events), recipes, roles, agents, asks, pending, recent, beats, projects };
+    data = { ...unretired(every, deriveRuns(events)), recipes, roles, agents, asks, pending, recent, beats };
   } catch (err) {
     logger.warn({ err }, 'failed to load the command view');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;

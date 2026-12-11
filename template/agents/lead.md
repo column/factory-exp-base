@@ -34,6 +34,8 @@ internalappsproxy-client --app factory-exp --data @- /api/requests <<'END'
 END
 ```
 
+A retired project takes no new tasks (409).
+
 Write the task in full: the agents that run it see only the task, not this
 conversation. Then tell {person} what you started and why, in their words.
 

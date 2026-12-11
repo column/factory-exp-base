@@ -54,7 +54,8 @@ Two pages, in a slim sidebar.
   name; a click opens one in a side panel (`?agent=`) with its chat and
   its notebook, and a double-click renames it. New agent starts one from a
   role in your repo's `agents/`; New project creates the project with its
-  lead.
+  lead. A retired project leaves the rail, with its agents; its tasks
+  don't come back as Unfiled.
 - **The project's lead** (its newest agent with the `lead` role) fills the
   rest: its Home session in a frame, to talk to in place (`LeadSlot`),
   with its name under it, renamed in place.
@@ -64,6 +65,9 @@ Two pages, in a slim sidebar.
   to the lead.
 - **Notebook**, in the project's header: a side panel (`?proj=`) with
   the project's brief, repo and lead, and its notebook to browse and edit.
+  Retire there, after a confirm, retires the project (`DELETE
+  /api/projects/:id`) and goes back to `/command`; while a task of it is
+  running or waiting, it says which instead.
 - **Tasks**, folded away below the lead: each task opens in a side panel
   with its history, its agent, and Stop.
 - **A health dot** in the corner: green, or red when the last tick failed
@@ -86,12 +90,13 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `GET /api/requests?pending=1` | Requests not yet applied, oldest first |
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
-| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way |
+| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, project?, by?: "lead"}`, which returns the task's `run_id` and works in the project's repo. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way, or a start names a retired project |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
 | `GET /api/tree` | Your factory as the Chief of staff page draws it: your chief of staff, each project with its lead, its tasks, and each task's agent and step, with a dot (`you`, `failed`, `lead`, `working`) where something is |
 | `GET /api/projects` | Your projects, each with its lead's id, name and session |
-| `POST /api/projects` | A project and its lead, together: `{name, brief, repo?, message?}`; `message` is the lead's first message. The reply names the lead's agent id; 409 when the name is taken |
+| `POST /api/projects` | A project and its lead, together: `{name, brief, repo?, message?}`; `message` is the lead's first message. The reply names the lead's agent id; 409 when the name is taken, by a retired project too |
+| `DELETE /api/projects/:id` | Retires a project: it and its agents, lead included, leave the projects, agents and tree, and its agents still starting get no session. Its runs, events and notebooks stay. 409 with the task ids (`runs`) while any of its tasks is running, waiting or about to start; 404 for no such project; retiring it again is a 200 |
 | `GET /api/agents` | Your agents, each with its name, and its project's name, brief and repo |
 | `PATCH /api/agents/:id` | Names an agent: `{"name": "..."}`, one line of at most 64 characters; `null` or empty goes back to the name from its role and project. Agents name themselves this way |
 | `POST /api/agents/:id/session` | Records the session the conductor created for an agent; 409 when it already has another |
@@ -124,8 +129,11 @@ migrations in `drizzle/`):
   one row per owner.
 - `heartbeats`: the last tick and the last watcher pass, for health.
 - `projects`: name, brief and repo. A run's `effort` is its project's name,
-  and a task started in it works in its repo. `lead_session_id` is from
-  before agents and unused.
+  and a task started in it works in its repo. `retired_at` is set when it
+  is retired: the row stays, rather than being deleted, because runs name
+  it by name and notebooks by `project:<id>` and its agents' `agent:<id>`,
+  and so it can be undone. `lead_session_id` is from before agents and
+  unused; `archived_at` hides a row everywhere and nothing sets it.
 - `agents`: role, name, project and JPow session of each agent you
   started here. A project's lead is its newest agent with the `lead` role.
   An agent with no name goes by one from its role and project, such as

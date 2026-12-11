@@ -8,7 +8,7 @@ import { Keys } from '@/components/keys';
 import { Panels } from '@/components/panels';
 import { ParamLink } from '@/components/param-link';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, CHIEF, deriveRuns, homeSession } from '@/lib/api';
+import { agentName, CHIEF, deriveRuns, homeSession, unretired } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { TREE_WIDTH } from '@/lib/panes';
@@ -38,7 +38,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
     const roles = await dbRepo.roles(owner);
     // One chief per person, made the first time they come here.
     if (roles.includes(CHIEF)) await dbRepo.ensureAgent(owner, CHIEF, CHIEF_HELLO);
-    const [events, recipes, agents, asks, pending, recent, beats, projects] = await Promise.all([
+    const [events, recipes, agents, asks, pending, recent, beats, every] = await Promise.all([
       dbRepo.events(owner),
       dbRepo.recipes(owner),
       dbRepo.agents(owner),
@@ -46,9 +46,9 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
       dbRepo.pendingRequests(owner),
       dbRepo.recentRequests(owner, 100),
       dbRepo.heartbeats(owner),
-      dbRepo.projects(owner),
+      dbRepo.projects(owner, true),
     ]);
-    data = { runs: deriveRuns(events), recipes, agents, asks, pending, recent, beats, projects };
+    data = { ...unretired(every, deriveRuns(events)), recipes, agents, asks, pending, recent, beats };
   } catch (err) {
     logger.warn({ err }, 'failed to load the chief of staff page');
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;

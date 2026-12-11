@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
-import { tree } from './view';
+import { active, tree } from './view';
 
 export type Kind = 'start' | 'answer' | 'stop' | 'create_agent';
 
@@ -56,8 +56,10 @@ export type Heartbeat = {
 
 // Project is what a person's tasks belong to: a run's effort is its
 // project's name, and its tasks work in its repo (owner/name) unless they
-// name another. Its lead is its newest agent with the lead role.
-export type Project = { id: number; name: string; brief: string; repo: string | null; created_at: Date };
+// name another. Its lead is its newest agent with the lead role. A retired
+// one (retired_at set) is gone from the pages and lists, it and its agents,
+// but its runs and notebooks stay readable.
+export type Project = { id: number; name: string; brief: string; repo: string | null; created_at: Date; retired_at: Date | null };
 
 // Agent is a long-lived JPow session the person started from the app, with
 // a role from their repo's agents/ and maybe a project. session_id is null
@@ -148,8 +150,9 @@ export interface Repo {
   // heartbeats returns the latest heartbeat from each source.
   heartbeats(owner: string): Promise<Heartbeat[]>;
   beat(owner: string, hb: Heartbeat): Promise<void>;
-  // projects returns the owner's projects that are not archived, oldest first.
-  projects(owner: string): Promise<Project[]>;
+  // projects returns the owner's projects that are not archived, oldest
+  // first: retired ones only when retired is set.
+  projects(owner: string, retired?: boolean): Promise<Project[]>;
   // addProject returns the new project's id, or false when the owner
   // already has a project by that name. With a lead, it records the
   // project's lead agent and its create_agent request in the same
@@ -161,8 +164,12 @@ export interface Repo {
     repo: string | null,
     lead?: { role: string; message: string },
   ): Promise<number | false>;
-  // agents returns the owner's agents that are not archived, oldest first.
-  agents(owner: string): Promise<Agent[]>;
+  // agents returns the owner's agents that are not archived, oldest first:
+  // those of a retired project only when retired is set.
+  agents(owner: string, retired?: boolean): Promise<Agent[]>;
+  // retireProject sets a project's retired_at; false when the owner has no
+  // such project or it is retired already.
+  retireProject(owner: string, id: number, at: Date): Promise<boolean>;
   // addAgent records an agent and the create_agent request that starts its
   // session, together, and returns the agent's id.
   addAgent(owner: string, role: string, projectId: number | null, message: string): Promise<number>;
@@ -468,7 +475,7 @@ export async function postAgentSession(repo: Repo, owner: string, id: string, bo
   const p = agentSessionBody.safeParse(body);
   if (!p.success) return bad(p.error);
   if (await repo.setAgentSession(owner, n, p.data.session_id)) return ok({ ok: true });
-  const exists = (await repo.agents(owner)).some((a) => a.id === n);
+  const exists = (await repo.agents(owner, true)).some((a) => a.id === n);
   return exists ? { status: 409, body: { error: 'the agent has another session' } } : { status: 404, body: { error: 'no such agent' } };
 }
 
@@ -740,10 +747,11 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
   const s = startBody.safeParse(body);
   if (s.success) {
     const { recipe, task, project, by } = s.data;
-    const [recipes, projects] = await Promise.all([repo.recipes(owner), repo.projects(owner)]);
+    const [recipes, projects] = await Promise.all([repo.recipes(owner), repo.projects(owner, true)]);
     if (!recipes.some((r) => r.name === recipe)) return bad(`no recipe ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}`);
     const p = project ? projects.find((x) => x.name === project) : undefined;
     if (project && !p) return bad(`no project ${project}`);
+    if (p?.retired_at) return { status: 409, body: { error: `project ${p.name} is retired: it takes no new tasks` } };
     const run_id = newRunId(now);
     await repo.addRequest(owner, 'start', run_id, { recipe, task, effort: p?.name ?? '', repo: p?.repo ?? '', ...(by ? { by } : {}) });
     return { status: 202, body: { ok: true, run_id } };
@@ -796,16 +804,26 @@ export async function postLeave(repo: Repo, owner: string, body: unknown): Promi
 // their chief of staff, each project with its lead, its tasks, and each
 // task's agent and step, with a dot where something needs them.
 export async function getTree(repo: Repo, owner: string, now = new Date()): Promise<Result> {
-  const [events, projects, agents, recipes, pending, recent, asks] = await Promise.all([
+  const [events, all, agents, recipes, pending, recent, asks] = await Promise.all([
     repo.events(owner),
-    repo.projects(owner),
+    repo.projects(owner, true),
     repo.agents(owner),
     repo.recipes(owner),
     repo.pendingRequests(owner),
     repo.recentRequests(owner, 100),
     repo.asks(owner),
   ]);
-  return ok(tree(deriveRuns(events), projects, agents, recipes, pending, recent, asks, now));
+  const { projects, runs } = unretired(all, deriveRuns(events));
+  return ok(tree(runs, projects, agents, recipes, pending, recent, asks, now));
+}
+
+// unretired is what the pages and the tree show: the projects that aren't
+// retired, and the runs not filed under one that is, so a retired project's
+// runs don't come back as an effort of their own. GET /api/runs and
+// /api/events still have them.
+export function unretired(all: Project[], runs: Run[]): { projects: Project[]; runs: Run[] } {
+  const retired = new Set(all.filter((p) => p.retired_at).map((p) => p.name));
+  return { projects: all.filter((p) => !p.retired_at), runs: runs.filter((r) => !retired.has(r.effort)) };
 }
 
 // ProjectInfo is a project with its lead, as agents read it.
@@ -843,9 +861,51 @@ export async function postProject(repo: Repo, owner: string, body: unknown): Pro
   if (typeof p === 'string') return bad(p);
   if (!(await repo.roles(owner)).includes(LEAD)) return bad(`add a ${LEAD} role (agents/${LEAD}.md) to your repo first`);
   const id = await repo.addProject(owner, p.name, p.brief, p.repo, { role: LEAD, message: b.data.message?.trim() || LEAD_HELLO });
-  if (id === false) return { status: 409, body: { error: `you already have a project named ${p.name}` } };
+  if (id === false) return { status: 409, body: { error: await takenName(repo, owner, p.name) } };
   const lead = leadOf(await repo.agents(owner), id);
   return { status: 201, body: { ok: true, id, lead_agent_id: lead?.id } };
+}
+
+// takenName says why a new project can't have a name: another project has
+// it, or a retired one, which keeps its name so its runs stay filed under
+// it.
+export async function takenName(repo: Repo, owner: string, name: string): Promise<string> {
+  const p = (await repo.projects(owner, true)).find((p) => p.name === name);
+  return p?.retired_at
+    ? `${name} belongs to a retired project: pick another name`
+    : `you already have a project named ${name}`;
+}
+
+// DELETE /api/projects/:id: retires a project. It and its agents, lead
+// included, leave the lists and pages; its runs, events and notebooks stay,
+// so nothing that names it by name or id is orphaned. Refused while any of
+// its tasks isn't finished, waiting on a person included, or is about to
+// start. Retiring a retired project again changes nothing. The project's
+// agents that have no session yet never get one: their create_agent requests
+// are dropped.
+export async function deleteProject(repo: Repo, owner: string, id: string, now = new Date()): Promise<Result> {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n < 1) return bad('bad project id');
+  const p = (await repo.projects(owner, true)).find((p) => p.id === n);
+  if (!p) return { status: 404, body: { error: 'no such project' } };
+  if (p.retired_at) return ok({ ok: true, retired_at: p.retired_at });
+  const [events, pending, agents] = await Promise.all([repo.events(owner), repo.pendingRequests(owner), repo.agents(owner, true)]);
+  const open = deriveRuns(events)
+    .filter((r) => r.effort === p.name && active(r))
+    .map((r) => r.run_id);
+  for (const q of pending) {
+    const effort = (q.data as { effort?: string } | null)?.effort;
+    if (q.kind === 'start' && effort === p.name && q.run_id && !open.includes(q.run_id)) open.push(q.run_id);
+  }
+  if (open.length) {
+    return { status: 409, body: { error: `${p.name} has tasks that aren't finished: ${open.join(', ')}. Stop them or let them end first`, runs: open } };
+  }
+  const mine = new Set(agents.filter((a) => a.project_id === p.id).map((a) => a.id));
+  await repo.retireProject(owner, p.id, now);
+  for (const q of pending) {
+    if (q.kind === 'create_agent' && mine.has((q.data as { agent_id?: number } | null)?.agent_id ?? 0)) await repo.markApplied(owner, q.id, null);
+  }
+  return ok({ ok: true, retired_at: now });
 }
 
 // MAX_NOTE is the most a document's body holds, in bytes.
@@ -853,7 +913,8 @@ export const MAX_NOTE = 512 * 1024;
 
 // noteScope makes a notebook scope canonical: 'factory', 'project:<id>'
 // (or the project's name) or 'agent:<id>', for a project or agent the owner
-// has.
+// has. Callers pass retired projects and their agents too: their notebooks
+// stay readable.
 export function noteScope(raw: string, projects: Pick<Project, 'id' | 'name'>[], agents: Pick<Agent, 'id'>[]): string | { error: string } {
   raw = raw.trim();
   if (raw === 'factory') return raw;
@@ -904,7 +965,7 @@ const by = z.union([z.number().int().min(1), z.literal('person')]).optional();
 // or else the person.
 async function writer(repo: Repo, owner: string, b: number | 'person' | undefined): Promise<string | Result> {
   if (typeof b !== 'number') return 'person';
-  return (await repo.agents(owner)).some((a) => a.id === b) ? `agent:${b}` : bad(`by: you have no agent ${b}`);
+  return (await repo.agents(owner, true)).some((a) => a.id === b) ? `agent:${b}` : bad(`by: you have no agent ${b}`);
 }
 
 const changed = { status: 409, body: { error: 'the document changed since that version: read it again' } };
@@ -929,7 +990,7 @@ const noteId = (id: string) => {
 export async function getNotes(repo: Repo, owner: string, url: URL): Promise<Result> {
   const raw = url.searchParams.get('scope');
   if (!raw) return ok({ notes: await repo.notes(owner) });
-  const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+  const [projects, agents] = await Promise.all([repo.projects(owner, true), repo.agents(owner, true)]);
   const scope = noteScope(raw, projects, agents);
   if (typeof scope !== 'string') return bad(scope.error);
   return ok({ scope, notes: await repo.notes(owner, scope) });
@@ -971,7 +1032,7 @@ export async function putNote(repo: Repo, owner: string, body: unknown): Promise
   if (d.id) target = { id: d.id };
   else {
     if (!d.scope || d.name === undefined) return bad('a write names a document: its id, or its scope and name');
-    const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+    const [projects, agents] = await Promise.all([repo.projects(owner, true), repo.agents(owner, true)]);
     const scope = noteScope(d.scope, projects, agents);
     if (typeof scope !== 'string') return bad(scope.error);
     const name = noteName(d.name);

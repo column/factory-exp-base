@@ -1,12 +1,14 @@
 import { ArrowUpRight } from 'lucide-react';
 
 import { Notebook } from '@/components/notebook';
+import { RetireProject } from '@/components/retire-project';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import type { NoteInfo, Project } from '@/lib/api';
 
 // ProjectPanel is a project opened beside the page: its brief and repo, and
 // its notebook, which its agents keep and the person can edit. lead is its
-// lead's name, renamed in place.
+// lead's name, renamed in place. Retire takes the project out of the
+// factory once its tasks have finished.
 export function ProjectPanel({
   project,
   lead,
@@ -36,6 +38,9 @@ export function ProjectPanel({
               <ArrowUpRight className="size-3.5" />
             </a>
           ) : null}
+          <span className="ml-auto">
+            <RetireProject id={project.id} name={project.name} />
+          </span>
         </div>
       </SheetHeader>
       <div className="flex min-h-0 flex-1 flex-col">
