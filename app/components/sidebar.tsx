@@ -6,8 +6,7 @@ import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
 
 const navItems = [
-  { href: '/', label: 'Runs' },
-  { href: '/inbox', label: 'Inbox' },
+  { href: '/', label: 'Command' },
 ];
 
 export function Sidebar() {

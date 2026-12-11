@@ -1,6 +1,6 @@
 // The factory app's API as plain handlers over a Repo, so tests run them
 // without a database. app/api/**/route.ts wraps each one. conductor/dev.go
-// mirrors this file for the conductor's dev mode: keep the two in step.
+// mirrors the routes the conductor calls for its dev mode: keep them in step.
 //
 // Imports stay relative and free of server-only so `npm test` can compile
 // this file on its own.
@@ -10,7 +10,7 @@ import { z } from 'zod';
 export type Kind = 'start' | 'answer' | 'stop';
 
 // EventRow is one runner event as the conductor posts it: data is the whole
-// event, seq and type included.
+// event, seq, type and time included.
 export type EventRow = { run_id: string; seq: number; type: string; data: unknown };
 
 export type RequestRow = {
@@ -23,7 +23,41 @@ export type RequestRow = {
   error: string | null;
 };
 
-// Repo is the app's two tables. Every method reads or writes only the given
+export type StateKind = 'agent' | 'script' | 'human' | 'final';
+
+// StateInfo is one state of a recipe's graph, as the conductor posts it.
+// Every agent and script state may also escalate (stuck, error or a spent
+// max) to the recipe's escalate state.
+export type StateInfo = {
+  name: string;
+  kind: StateKind;
+  max?: number;
+  final?: string; // how a final state ends the run
+  on?: Record<string, string>; // outcome to the next state
+};
+
+// RecipeInfo is a recipe in the person's repo. start is empty for a recipe
+// posted by a conductor older than graphs, which the app can offer and
+// answer but not draw.
+export type RecipeInfo = { name: string; start: string; escalate?: string; states: StateInfo[] };
+
+export type Source = 'tick' | 'watch';
+
+// Heartbeat is the conductor's last report from a tick or from its watcher.
+export type Heartbeat = {
+  source: Source;
+  at: Date; // when the app got it
+  duration_ms: number;
+  interval_s: number; // the next one is due within this
+  error: string | null;
+};
+
+// Project is what a person's tasks belong to: a run's effort is its
+// project's name. The lead is a long-lived JPow session holding the
+// project's context, for now one the person started in Home.
+export type Project = { id: number; name: string; brief: string; lead_session_id: string | null; created_at: Date };
+
+// Repo is the app's tables. Every method reads or writes only the given
 // owner's rows.
 export interface Repo {
   // events returns the owner's events, or one run's, in the order written.
@@ -37,32 +71,56 @@ export interface Repo {
   addRequest(owner: string, kind: Kind, runId: string, data: unknown): Promise<void>;
   // markApplied returns false when the owner has no such request.
   markApplied(owner: string, id: number, error: string | null): Promise<boolean>;
+  // recipes returns the recipe list the conductor last posted.
+  recipes(owner: string): Promise<RecipeInfo[]>;
+  putRecipes(owner: string, recipes: RecipeInfo[]): Promise<void>;
+  // heartbeats returns the latest heartbeat from each source.
+  heartbeats(owner: string): Promise<Heartbeat[]>;
+  beat(owner: string, hb: Heartbeat): Promise<void>;
+  // projects returns the owner's projects that are not archived, oldest first.
+  projects(owner: string): Promise<Project[]>;
+  // addProject returns false when the owner already has a project by that name.
+  addProject(owner: string, name: string, brief: string): Promise<boolean>;
+  // setLead returns false when the owner has no such project.
+  setLead(owner: string, id: number, session: string | null): Promise<boolean>;
 }
 
-// RecipeInfo is what the conductor posts about each recipe in the person's
-// repo: its states, and the outcomes each human state takes.
-export type RecipeInfo = { name: string; states: string[]; outcomes: Record<string, string[]> };
+// Turn is one turn of a run as its events tell it so far.
+export type Turn = {
+  turn: number;
+  state: string;
+  role?: string; // the agent's role; none for a script
+  provider: string;
+  command?: string; // a script's command
+  session?: string;
+  url?: string; // where a person opens the session
+  started_at: string;
+  finished_at?: string;
+  status: string; // starting, running, or how it ended
+  outcome?: string;
+  note?: string;
+  detail?: string;
+  tail?: string; // a script's last lines of output
+};
 
-// Recipes holds each owner's recipe list.
-//
-// ponytail: kept in memory, per process, as the last tick posted it. After a
-// restart the board has no recipes until the next tick, and more than one pod
-// would each hold a different copy. Keep them in a table when that matters.
-export type Recipes = Map<string, RecipeInfo[]>;
-
-// Run is one line on the board, folded from a run's events.
+// Run is one run, folded from its events.
 export type Run = {
   run_id: string;
   recipe: string;
   task: string;
+  effort: string;
   status: string; // running, waiting, or how it ended
   state: string;
   reason?: string;
   pr?: string;
   wait_seq?: number; // the waiting event's seq, when waiting
+  started_at: string;
+  updated_at: string;
+  turns: number;
+  trail: string[]; // every state entered, in order
+  turn?: Turn; // the turn running now
+  point?: Turn; // the last agent turn: who is on the run
 };
-
-export type InboxRun = Run & { outcomes: string[]; pending?: Kind };
 
 export type Result = { status: number; body: unknown };
 
@@ -75,14 +133,40 @@ const eventBody = z.object({
   data: z.record(z.string(), z.unknown()),
 });
 
-const recipesBody = z.object({
-  recipes: z.array(
+const name = z.string().min(1).max(64);
+
+const recipeBody = z.object({
+  name,
+  start: z.string().max(64),
+  escalate: z.string().max(64).optional(),
+  states: z.array(
     z.object({
-      name: z.string().min(1),
-      states: z.array(z.string()),
-      outcomes: z.record(z.string(), z.array(z.string())),
+      name,
+      kind: z.enum(['agent', 'script', 'human', 'final']),
+      max: z.number().int().min(0).optional(),
+      final: z.string().max(32).optional(),
+      on: z.record(z.string().max(64), z.string().max(64)).optional(),
     }),
   ),
+});
+
+// legacyRecipe is what conductors posted before graphs: state names and
+// each human state's outcomes.
+//
+// ponytail: drop once every conductor builds an engine that posts graphs.
+const legacyRecipe = z.object({
+  name,
+  states: z.array(z.string()),
+  outcomes: z.record(z.string(), z.array(z.string())),
+});
+
+const recipesBody = z.object({ recipes: z.array(z.union([recipeBody, legacyRecipe])) });
+
+const heartbeatBody = z.object({
+  source: z.enum(['tick', 'watch']),
+  duration_ms: z.number().int().min(0),
+  interval_s: z.number().int().min(0),
+  error: z.string().optional(),
 });
 
 const appliedBody = z.object({ error: z.string().optional() });
@@ -114,17 +198,64 @@ export async function postApplied(repo: Repo, owner: string, id: string, body: u
   return found ? ok({ ok: true }) : { status: 404, body: { error: 'no such request' } };
 }
 
-// PUT /api/recipes: the conductor posts the person's recipes each tick.
-export function putRecipes(recipes: Recipes, owner: string, body: unknown): Result {
+// PUT /api/recipes: the conductor posts the person's recipes. The app keeps
+// the last list; the recipes themselves live in the person's repo.
+export async function putRecipes(repo: Repo, owner: string, body: unknown): Promise<Result> {
   const p = recipesBody.safeParse(body);
   if (!p.success) return bad(p.error);
-  recipes.set(owner, p.data.recipes);
+  await repo.putRecipes(
+    owner,
+    p.data.recipes.map((r): RecipeInfo => {
+      if ('start' in r) return r;
+      const states = r.states
+        .filter((s) => r.outcomes[s])
+        .map((s): StateInfo => ({ name: s, kind: 'human', on: Object.fromEntries(r.outcomes[s].map((o) => [o, ''])) }));
+      return { name: r.name, start: '', states };
+    }),
+  );
   return ok({ ok: true });
 }
 
 // GET /api/recipes
-export function getRecipes(recipes: Recipes, owner: string): Result {
-  return ok({ recipes: recipes.get(owner) ?? [] });
+export async function getRecipes(repo: Repo, owner: string): Promise<Result> {
+  return ok({ recipes: await repo.recipes(owner) });
+}
+
+// PUT /api/heartbeat: a tick, or the watcher, says the conductor is alive.
+export async function putHeartbeat(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
+  const p = heartbeatBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const { source, duration_ms, interval_s, error } = p.data;
+  await repo.beat(owner, {
+    source,
+    at: now,
+    duration_ms,
+    interval_s,
+    error: error ? error.slice(0, 1024) : null,
+  });
+  return ok({ ok: true });
+}
+
+const projectName = /^[\w][\w .&+-]{0,63}$/;
+
+// projectInput checks a new project's name and brief, as the New project
+// form sends them. The name becomes each task's effort label.
+export function projectInput(name: string, brief: string): { name: string; brief: string } | string {
+  name = name.trim();
+  brief = brief.trim();
+  if (!projectName.test(name)) return 'a project name is 1 to 64 letters, digits, spaces or . & + - _';
+  if (brief.length > 1000) return 'a brief is at most 1000 characters';
+  return { name, brief };
+}
+
+// leadInput takes a lead as the person pastes it: a session id, or its link
+// in Home. Empty clears the lead.
+export function leadInput(text: string): { session: string | null } | string {
+  text = text.trim();
+  const m = /^https:\/\/internalapps\.column\.com\/home\/jpow\/sessions\/([^/?#\s]+)\/?$/.exec(text);
+  const id = m ? decodeURIComponent(m[1]) : text;
+  if (!id) return { session: null };
+  return sessionIdPattern.test(id) ? { session: id } : 'paste a JPow session id, or its link in Home';
 }
 
 // GET /api/events?run=: one run's events, in seq order.
@@ -147,76 +278,205 @@ export async function postEvent(repo: Repo, owner: string, body: unknown): Promi
 
 // GET /api/runs
 //
-// ponytail: folds every event the person has on each call. Keep a runs table
-// up to date on each append when this gets slow.
+// ponytail: folds every event the person has on each call, and the watcher
+// calls it every few seconds. Keep a runs table up to date on each append
+// when this gets slow.
 export async function getRuns(repo: Repo, owner: string): Promise<Result> {
   return ok({ runs: deriveRuns(await repo.events(owner)) });
 }
 
-// GET /api/inbox: the runs waiting on the person, with the outcomes their
-// state takes and any request already made for them.
-export async function getInbox(repo: Repo, recipes: Recipes, owner: string): Promise<Result> {
-  return ok({ runs: await inbox(repo, recipes, owner) });
-}
-
-export async function inbox(repo: Repo, recipes: Recipes, owner: string): Promise<InboxRun[]> {
-  const [events, pending] = await Promise.all([repo.events(owner), repo.pendingRequests(owner)]);
-  const list = recipes.get(owner) ?? [];
-  return deriveRuns(events)
-    .filter((r) => r.status === 'waiting')
-    .map((r) => ({
-      ...r,
-      outcomes: list.find((x) => x.name === r.recipe)?.outcomes[r.state] ?? [],
-      pending: pending.find((q) => q.run_id === r.run_id && q.kind !== 'start')?.kind,
-    }));
-}
-
+// EventData is the part of a runner event the app reads.
 type EventData = {
+  time?: string;
   recipe?: string;
   task?: string;
+  effort?: string;
   state?: string;
   reason?: string;
   end?: string;
-  result?: { fields?: Record<string, string> };
+  turn?: number;
+  role?: string;
+  provider?: string;
+  command?: string;
+  session?: string;
+  outcome?: string;
+  note?: string;
+  handle?: { session?: string; url?: string };
+  result?: {
+    status?: string;
+    outcome?: string;
+    note?: string;
+    detail?: string;
+    tail?: string;
+    session?: string;
+    fields?: Record<string, string>;
+  };
 };
+
+// Step is one line of a run's history.
+export type Step =
+  | { kind: 'start'; at: string; task: string; effort: string }
+  | { kind: 'enter'; at: string; state: string; reason?: string }
+  | { kind: 'turn'; at: string; turn: Turn }
+  | { kind: 'limit'; at: string; state: string; reason: string }
+  | { kind: 'wait'; at: string; state: string; reason?: string }
+  | { kind: 'answer'; at: string; state: string; outcome: string; note?: string }
+  | { kind: 'end'; at: string; end: string; reason?: string };
+
+type Folded = { run: Run; steps: Step[]; open: Map<number, Turn> };
+
+// fold applies one event to a run and its history.
+function fold(f: Folded, row: EventRow) {
+  const ev = (row.data ?? {}) as EventData;
+  const at = ev.time ?? '';
+  const r = f.run;
+  if (at) r.updated_at = at;
+  r.status = 'running';
+  delete r.wait_seq;
+  switch (row.type) {
+    case 'run_started':
+      r.recipe = ev.recipe ?? '';
+      r.task = ev.task ?? '';
+      r.effort = ev.effort ?? '';
+      r.started_at = at;
+      f.steps.push({ kind: 'start', at, task: r.task, effort: r.effort });
+      break;
+    case 'state_entered':
+      r.state = ev.state ?? '';
+      r.reason = ev.reason || undefined;
+      r.trail.push(r.state);
+      f.steps.push({ kind: 'enter', at, state: r.state, reason: r.reason });
+      break;
+    case 'turn_started': {
+      const t: Turn = {
+        turn: ev.turn ?? 0,
+        state: ev.state ?? '',
+        role: ev.role || undefined,
+        provider: ev.provider ?? '',
+        command: ev.command || undefined,
+        started_at: at,
+        status: 'starting',
+      };
+      f.open.set(t.turn, t);
+      r.turns++;
+      r.turn = t;
+      if (t.role) r.point = t;
+      f.steps.push({ kind: 'turn', at, turn: t });
+      break;
+    }
+    case 'turn_handle': {
+      const t = f.open.get(ev.turn ?? 0);
+      if (t) {
+        t.status = 'running';
+        t.session = ev.session || ev.handle?.session || undefined;
+        t.url = ev.handle?.url || undefined;
+      }
+      break;
+    }
+    case 'turn_finished': {
+      const t = f.open.get(ev.turn ?? 0);
+      const res = ev.result ?? {};
+      if (t) {
+        f.open.delete(t.turn);
+        Object.assign(t, {
+          finished_at: at,
+          status: res.status ?? 'finished',
+          outcome: res.outcome || undefined,
+          note: res.note || undefined,
+          detail: res.detail || undefined,
+          tail: res.tail || undefined,
+        });
+        t.session ??= res.session || undefined;
+      }
+      if (r.turn === t) delete r.turn;
+      if (res.fields?.pr) r.pr = res.fields.pr;
+      break;
+    }
+    case 'limit_spent':
+      f.steps.push({ kind: 'limit', at, state: ev.state ?? '', reason: ev.reason ?? '' });
+      break;
+    case 'waiting':
+      r.status = 'waiting';
+      r.wait_seq = row.seq;
+      r.reason = ev.reason || undefined;
+      f.steps.push({ kind: 'wait', at, state: ev.state ?? r.state, reason: r.reason });
+      break;
+    case 'answer':
+      f.steps.push({ kind: 'answer', at, state: ev.state ?? r.state, outcome: ev.outcome ?? '', note: ev.note || undefined });
+      break;
+    case 'run_ended':
+      r.status = ev.end ?? 'ended';
+      r.reason = ev.reason || undefined;
+      delete r.turn;
+      f.steps.push({ kind: 'end', at, end: r.status, reason: r.reason });
+      break;
+  }
+}
+
+function newRun(id: string): Folded {
+  const run: Run = {
+    run_id: id,
+    recipe: '',
+    task: '',
+    effort: '',
+    status: '',
+    state: '',
+    started_at: '',
+    updated_at: '',
+    turns: 0,
+    trail: [],
+  };
+  return { run, steps: [], open: new Map() };
+}
 
 // deriveRuns folds events, in the order they were written, into one line per
 // run.
 export function deriveRuns(events: EventRow[]): Run[] {
-  const runs = new Map<string, Run>();
+  const runs = new Map<string, Folded>();
+  for (const row of events) {
+    let f = runs.get(row.run_id);
+    if (!f) runs.set(row.run_id, (f = newRun(row.run_id)));
+    fold(f, row);
+  }
+  return [...runs.values()].map((f) => f.run);
+}
+
+// history folds one run's events into the run and its steps.
+export function history(events: EventRow[]): { run: Run; steps: Step[] } | undefined {
+  if (events.length === 0) return undefined;
+  const f = newRun(events[0].run_id);
+  for (const row of events) fold(f, row);
+  return { run: f.run, steps: f.steps };
+}
+
+// StepIn is a time the person stepped into a run: an answer, or a stop. It
+// counts against the state the run was in.
+export type StepIn = { run_id: string; recipe: string; state: string; kind: 'answer' | 'stop' };
+
+// stepIns finds every answer and stop in the events. A stop ends a run
+// cancelled with a reason; a recipe's own final cancelled state ends it
+// with none.
+export function stepIns(events: EventRow[]): StepIn[] {
+  const at = new Map<string, { recipe: string; state: string }>();
+  const out: StepIn[] = [];
   for (const row of events) {
     const ev = (row.data ?? {}) as EventData;
-    let r = runs.get(row.run_id);
-    if (!r) {
-      r = { run_id: row.run_id, recipe: '', task: '', status: '', state: '' };
-      runs.set(row.run_id, r);
-    }
-    r.status = 'running';
-    delete r.wait_seq;
-    switch (row.type) {
-      case 'run_started':
-        r.recipe = ev.recipe ?? '';
-        r.task = ev.task ?? '';
-        break;
-      case 'state_entered':
-        r.state = ev.state ?? '';
-        r.reason = ev.reason || undefined;
-        break;
-      case 'waiting':
-        r.status = 'waiting';
-        r.wait_seq = row.seq;
-        r.reason = ev.reason || undefined;
-        break;
-      case 'turn_finished':
-        if (ev.result?.fields?.pr) r.pr = ev.result.fields.pr;
-        break;
-      case 'run_ended':
-        r.status = ev.end ?? 'ended';
-        r.reason = ev.reason || undefined;
-        break;
+    const r = at.get(row.run_id) ?? { recipe: '', state: '' };
+    at.set(row.run_id, r);
+    if (row.type === 'run_started') r.recipe = ev.recipe ?? '';
+    if (row.type === 'state_entered') r.state = ev.state ?? '';
+    if (row.type === 'answer') out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'answer' });
+    if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason) {
+      out.push({ run_id: row.run_id, recipe: r.recipe, state: r.state, kind: 'stop' });
     }
   }
-  return [...runs.values()];
+  return out;
+}
+
+// outcomes lists the outcomes a person can answer a state with.
+export function outcomes(recipes: RecipeInfo[], recipe: string, state: string): string[] {
+  const on = recipes.find((r) => r.name === recipe)?.states.find((s) => s.name === state)?.on;
+  return on ? Object.keys(on).sort() : [];
 }
 
 // newRunId makes a run id: the time in UTC, then random hex. conductor/dev.go
@@ -226,8 +486,30 @@ export function newRunId(now = new Date()): string {
   return `${t}-${randomBytes(3).toString('hex')}`;
 }
 
-// prUrl returns a run's PR when it is a GitHub link the board can follow.
+// prUrl returns a run's PR when it is a GitHub link the page can follow.
 // The field comes from an agent's output, so anything else is shown as text.
 export function prUrl(pr: string | undefined): string | undefined {
   return pr && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(pr) ? pr : undefined;
+}
+
+export const sessionIdPattern = /^\w[\w.:-]{0,254}$/; // no leading dot, so never . or ..
+
+// homeSession links to a JPow session in Home, the only app that can act as
+// the person on JPow, so it is where they talk to a session.
+export function homeSession(id: string | null | undefined): string | undefined {
+  return id && sessionIdPattern.test(id)
+    ? `https://internalapps.column.com/home/jpow/sessions/${encodeURIComponent(id)}`
+    : undefined;
+}
+
+// homeUrl returns a turn's session link when it goes to Home, so a link a
+// provider recorded can't point the page anywhere else.
+export function homeUrl(url: string | null | undefined): string | undefined {
+  const m = url && /^https:\/\/internalapps\.column\.com\/home\/jpow\/sessions\/([^/?#\s]+)$/.exec(url);
+  if (!m) return undefined;
+  try {
+    return homeSession(decodeURIComponent(m[1]));
+  } catch {
+    return undefined; // a bad escape
+  }
 }

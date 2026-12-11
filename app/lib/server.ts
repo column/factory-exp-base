@@ -1,13 +1,7 @@
 import 'server-only';
 
-import type { Recipes, Result } from '@/lib/api';
+import type { Result } from '@/lib/api';
 import logger from '@/lib/logger';
-
-// recipes holds each person's recipe list, as their conductor last posted it.
-// It lives on globalThis because Next can load this module once for route
-// handlers and again for pages, and both must see the same map.
-const g = globalThis as { factoryRecipes?: Recipes };
-export const recipes: Recipes = (g.factoryRecipes ??= new Map());
 
 // serve runs an API handler as the signed-in person: internalappsproxy sets
 // X-Column-User on every request, and LOCAL_USER stands in for it in dev.

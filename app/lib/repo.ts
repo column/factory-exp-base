@@ -2,8 +2,8 @@ import 'server-only';
 
 import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 
-import type { EventRow, Repo, RequestRow } from '@/lib/api';
-import { events, requests } from '@/lib/app-schema';
+import type { EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
+import { events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
 import { getAppDb } from '@/lib/db';
 
 const requestColumns = {
@@ -65,6 +65,73 @@ export const dbRepo: Repo = {
       .update(requests)
       .set({ appliedAt: new Date(), error })
       .where(and(eq(requests.id, id), eq(requests.owner, owner)));
+    return res.affectedRows > 0;
+  },
+
+  async recipes(owner) {
+    const [row] = await getAppDb().select({ data: recipes.data }).from(recipes).where(eq(recipes.owner, owner));
+    return (row?.data as RecipeInfo[] | undefined) ?? [];
+  },
+
+  async putRecipes(owner, list) {
+    await getAppDb().insert(recipes).values({ owner, data: list }).onDuplicateKeyUpdate({ set: { data: list } });
+  },
+
+  heartbeats(owner): Promise<Heartbeat[]> {
+    return getAppDb()
+      .select({
+        source: heartbeats.source,
+        at: heartbeats.at,
+        duration_ms: heartbeats.durationMs,
+        interval_s: heartbeats.intervalS,
+        error: heartbeats.error,
+      })
+      .from(heartbeats)
+      .where(eq(heartbeats.owner, owner));
+  },
+
+  async beat(owner, hb) {
+    const row = {
+      at: hb.at,
+      durationMs: hb.duration_ms,
+      intervalS: hb.interval_s,
+      error: hb.error,
+    };
+    await getAppDb()
+      .insert(heartbeats)
+      .values({ owner, source: hb.source, ...row })
+      .onDuplicateKeyUpdate({ set: row });
+  },
+
+  projects(owner): Promise<Project[]> {
+    return getAppDb()
+      .select({
+        id: projects.id,
+        name: projects.name,
+        brief: projects.brief,
+        lead_session_id: projects.leadSessionId,
+        created_at: projects.createdAt,
+      })
+      .from(projects)
+      .where(and(eq(projects.owner, owner), isNull(projects.archivedAt)))
+      .orderBy(asc(projects.id));
+  },
+
+  async addProject(owner, name, brief) {
+    try {
+      await getAppDb().insert(projects).values({ owner, name, brief });
+      return true;
+    } catch (err) {
+      if (duplicateKey(err)) return false;
+      throw err;
+    }
+  },
+
+  async setLead(owner, id, session) {
+    const [res] = await getAppDb()
+      .update(projects)
+      .set({ leadSessionId: session })
+      .where(and(eq(projects.id, id), eq(projects.owner, owner)));
     return res.affectedRows > 0;
   },
 };

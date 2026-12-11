@@ -5,6 +5,7 @@ import {
   json,
   mysqlEnum,
   mysqlTable,
+  primaryKey,
   timestamp,
   uniqueIndex,
   varchar,
@@ -48,4 +49,45 @@ export const requests = mysqlTable(
     error: varchar('error', { length: 1024 }),
   },
   (t) => [index('requests_owner_applied').on(t.owner, t.appliedAt)],
+);
+
+// recipes is the recipe list each person's conductor last posted, graphs
+// included. The recipes live in the person's repo; this is a cache of the
+// last post, so the pages have them after a restart.
+export const recipes = mysqlTable('recipes', {
+  owner: varchar('owner', { length: 255 }).primaryKey(),
+  data: json('data').notNull(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow().onUpdateNow(),
+});
+
+// heartbeats holds the latest report from each person's conductor: one row
+// for its last tick and one for its watcher.
+export const heartbeats = mysqlTable(
+  'heartbeats',
+  {
+    owner: varchar('owner', { length: 255 }).notNull(),
+    source: mysqlEnum('source', ['tick', 'watch']).notNull(),
+    at: timestamp('at').notNull(),
+    durationMs: int('duration_ms').notNull(),
+    intervalS: int('interval_s').notNull(),
+    error: varchar('error', { length: 1024 }),
+  },
+  (t) => [primaryKey({ columns: [t.owner, t.source] })],
+);
+
+// projects are what a person's tasks belong to. A run's effort label is its
+// project's name, so a name is unique per owner and never changes. The lead
+// is a long-lived JPow session that holds the project's context.
+export const projects = mysqlTable(
+  'projects',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    owner: varchar('owner', { length: 255 }).notNull(),
+    name: varchar('name', { length: 64 }).notNull(),
+    brief: varchar('brief', { length: 1000 }).notNull(),
+    leadSessionId: varchar('lead_session_id', { length: 255 }),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    archivedAt: timestamp('archived_at'),
+  },
+  (t) => [uniqueIndex('projects_owner_name').on(t.owner, t.name)],
 );
