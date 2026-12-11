@@ -10,10 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,7 +27,8 @@ const (
 
 type Runner struct {
 	ID        string
-	Dir       string // the run's store: events.jsonl, recipe/, turns/, lock
+	Dir       string // the run's directory, and its file store when Store is nil
+	Store     Store
 	Recipe    *recipe.Recipe
 	Providers map[string]provider.Provider // by name; "shell" runs run: states
 	Out       io.Writer                    // progress lines
@@ -82,9 +80,9 @@ type Summary struct {
 	Head    string
 }
 
-// Summary replays the event log without taking the lock.
-func (r *Runner) Summary() (Summary, error) {
-	events, _, err := readEvents(r.Dir)
+// Summary replays the event log without claiming the run.
+func (r *Runner) Summary(ctx context.Context) (Summary, error) {
+	events, err := r.store().Events(ctx)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -118,17 +116,19 @@ func (r *Runner) CheckBindings() error {
 	return nil
 }
 
+func (r *Runner) store() Store {
+	if r.Store != nil {
+		return r.Store
+	}
+	return FileStore{Dir: r.Dir}
+}
+
 func (r *Runner) locked(ctx context.Context, first func(*drive) error) (string, error) {
-	lock, err := lockRun(r.Dir)
+	log, events, err := r.store().Open(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer unlockRun(lock)
-	log, events, err := openLog(r.Dir)
-	if err != nil {
-		return "", err
-	}
-	defer log.f.Close()
+	defer log.Close()
 	d := &drive{Runner: r, log: log, events: events, s: newState()}
 	for _, ev := range events {
 		d.s.apply(ev)
@@ -146,13 +146,17 @@ func (r *Runner) locked(ctx context.Context, first func(*drive) error) (string, 
 
 type drive struct {
 	*Runner
-	log    *eventLog
+	log    Log
 	events []Event
 	s      *state
 }
 
 func (d *drive) emit(ev *Event) error {
-	if err := d.log.append(ev); err != nil {
+	ev.Seq, ev.Time = len(d.events)+1, time.Now().UTC()
+	if err := d.log.Append(*ev); err != nil {
+		if errors.Is(err, ErrSeqTaken) {
+			return fmt.Errorf("run is owned by another runner: %w", err)
+		}
 		return err
 	}
 	d.events = append(d.events, *ev)
@@ -250,21 +254,33 @@ func (d *drive) start(ctx context.Context, st recipe.State) error {
 	if err := d.emit(ev); err != nil {
 		return err
 	}
+	// Once logged, the turn must start and get its handle logged even if
+	// the drive's deadline passes meanwhile.
+	sctx := context.WithoutCancel(ctx)
 	p := d.Providers[ev.Provider]
 	var h provider.Handle
 	resumed := false
 	err := errors.New("not started")
 	if sess, ok := d.s.sessions[ev.Role]; ok && role.Resume && sess.provider == ev.Provider {
-		h, err = p.Resume(ctx, sess.id, in)
+		h, err = p.Resume(sctx, sess.id, in)
 		resumed = err == nil
 	}
 	if err != nil {
-		h, err = p.Start(ctx, in)
+		h, err = p.Start(sctx, in)
 	}
 	if err != nil {
 		return d.finish(provider.Result{Status: provider.Failed, Detail: "start: " + err.Error()})
 	}
-	return d.emit(&Event{Type: TurnHandle, Turn: turn, Handle: &h, Session: h.Session, Resumed: resumed})
+	if err := d.emit(&Event{Type: TurnHandle, Turn: turn, Handle: &h, Session: h.Session, Resumed: resumed}); err != nil {
+		// A turn this runner can't record must not keep running: the next
+		// runner finds it without a handle, calls it lost, and starts it
+		// again. That includes losing the seq to another runner.
+		cctx, cancel := context.WithTimeout(sctx, cancelDeadline)
+		defer cancel()
+		p.Cancel(cctx, h)
+		return err
+	}
+	return nil
 }
 
 // wait waits for the pending turn, from this runner or an earlier one.
@@ -399,15 +415,11 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 }
 
 func (d *drive) saveTurnFile(turn int, name string, v any) error {
-	dir := filepath.Join(d.Dir, "turns", strconv.Itoa(turn))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, name), append(b, '\n'), 0o644)
+	return d.log.SaveTurn(turn, name, append(b, '\n'))
 }
 
 func (d *drive) report(ev *Event) {

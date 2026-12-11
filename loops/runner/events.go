@@ -2,7 +2,9 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,6 +61,56 @@ type Event struct {
 	End string `json:"end,omitempty"`
 }
 
+// ErrSeqTaken means the run already has an event with the seq being
+// appended: another runner is writing it.
+var ErrSeqTaken = errors.New("another runner already wrote that event")
+
+// Store keeps one run's event log and turn artifacts. FileStore lets one
+// runner at a time open a run with an flock. A remote store can rely on a
+// unique (run, seq) instead: a second writer's append fails with ErrSeqTaken,
+// and since the runner logs every turn before starting it, the loser starts
+// nothing.
+type Store interface {
+	// Open claims the run for one drive and returns its events so far.
+	Open(ctx context.Context) (Log, []Event, error)
+	// Events reads the run's events without claiming it.
+	Events(ctx context.Context) ([]Event, error)
+}
+
+// Log is one drive's claim on a run.
+type Log interface {
+	// Append records ev, whose Seq is one past the last event's, and fails
+	// with ErrSeqTaken if the run already has an event with that Seq. It
+	// takes no context: a drive's deadline must not cut an append short.
+	Append(ev Event) error
+	// SaveTurn keeps one of a turn's artifacts, such as its hand-off.
+	SaveTurn(turn int, name string, data []byte) error
+	// Close releases the claim.
+	Close() error
+}
+
+// FileStore is a run's directory: events.jsonl, turns/<n>/ and the lock.
+type FileStore struct{ Dir string }
+
+func (s FileStore) Open(context.Context) (Log, []Event, error) {
+	lock, err := lockRun(s.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	l, events, err := openLog(s.Dir)
+	if err != nil {
+		unlockRun(lock)
+		return nil, nil, err
+	}
+	l.lock = lock
+	return l, events, nil
+}
+
+func (s FileStore) Events(context.Context) ([]Event, error) {
+	events, _, err := readEvents(s.Dir)
+	return events, err
+}
+
 // readEvents parses events.jsonl. A torn last line, left by a crash in the
 // middle of a write, is ignored; good is the length of the intact prefix.
 func readEvents(dir string) (events []Event, good int64, err error) {
@@ -85,13 +137,15 @@ func readEvents(dir string) (events []Event, good int64, err error) {
 	return events, good, nil
 }
 
-// eventLog appends to a run's events.jsonl. Only the lock holder writes.
-type eventLog struct {
-	f   *os.File
-	seq int
+// fileLog appends to a run's events.jsonl while holding its lock.
+type fileLog struct {
+	dir  string
+	f    *os.File
+	lock *os.File
+	seq  int
 }
 
-func openLog(dir string) (*eventLog, []Event, error) {
+func openLog(dir string) (*fileLog, []Event, error) {
 	events, good, err := readEvents(dir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, err
@@ -109,13 +163,13 @@ func openLog(dir string) (*eventLog, []Event, error) {
 		f.Close()
 		return nil, nil, err
 	}
-	return &eventLog{f: f, seq: len(events)}, events, nil
+	return &fileLog{dir: dir, f: f, seq: len(events)}, events, nil
 }
 
-func (l *eventLog) append(ev *Event) error {
-	l.seq++
-	ev.Seq = l.seq
-	ev.Time = time.Now().UTC()
+func (l *fileLog) Append(ev Event) error {
+	if ev.Seq != l.seq+1 {
+		return fmt.Errorf("event %d after %d: %w", ev.Seq, l.seq, ErrSeqTaken)
+	}
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return err
@@ -123,7 +177,24 @@ func (l *eventLog) append(ev *Event) error {
 	if _, err := l.f.Write(append(b, '\n')); err != nil {
 		return err
 	}
+	l.seq = ev.Seq
 	return l.f.Sync()
+}
+
+func (l *fileLog) SaveTurn(turn int, name string, data []byte) error {
+	dir := filepath.Join(l.dir, "turns", strconv.Itoa(turn))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, name), data, 0o644)
+}
+
+func (l *fileLog) Close() error {
+	err := l.f.Close()
+	if l.lock != nil {
+		unlockRun(l.lock)
+	}
+	return err
 }
 
 // lockRun takes the run's lock. The kernel drops a flock when its holder

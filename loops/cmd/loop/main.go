@@ -163,7 +163,7 @@ func finish(r *runner.Runner, result string, err error, out io.Writer) error {
 }
 
 func status(r *runner.Runner, out io.Writer) error {
-	s, err := r.Summary()
+	s, err := r.Summary(context.Background())
 	if err != nil {
 		return err
 	}
