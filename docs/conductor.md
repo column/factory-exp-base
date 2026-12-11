@@ -12,8 +12,9 @@ A tick:
 1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), each with its graph (states, their kind and max, transitions, and the escalate state), so the app can offer and draw them;
 2. applies the requests people made in the app (start, answer, stop), and marks each one applied, with an error if it can never apply;
 3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
-4. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
-5. exits.
+4. tells the chief of staff what may need the person (see below);
+5. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
+6. exits.
 
 ## The watcher
 
@@ -98,6 +99,46 @@ asked. `PUT /api/asks` records each question, so it is asked once. Until
 the lead answers, Needs you shows the task "with lead"; the person can
 answer at any time, and the first answer wins: the app refuses an answer
 while another is pending or once the task moved on.
+
+## Waking the chief of staff
+
+The chief of staff runs only when the person messages it, so each tick
+(never the watcher) messages its session when something may need the person
+(`conductor/notify.go`). The chief is the newest agent with the
+`chief_of_staff` role that has a session; with none, the tick skips this
+quietly. Each item is one line, with its task, project and the PR or the
+task's page in the app, and has a key so it is sent once:
+
+| Item | Key |
+|---|---|
+| A task waits on the person with no lead to ask, or its lead left the question for them (`left_at` on its ask) | `wait:<run>:<wait_seq>` |
+| A task failed or ran out of turns (`failed`, `exhausted`) | `failed:<run>` |
+| A task succeeded with a PR: approved, for the person to merge | `ready:<run>:<pr>` |
+| A request couldn't apply (from `GET /api/requests`, so the watcher's count too) | `request:<id>` |
+| What held the tick back: a failed engine commit, a deploy or migration hold | `tick:<hash of the reason>` |
+
+The keys sent live in the app, in a JSON document in the chief's own
+notebook, `agent:<chief id>` / `conductor/notices`, not in the state
+directory, because the box a tick runs on can change. The notebook needs no
+new table or migration, which matters while the app isn't deployed with the
+engine, and the chief can read what it was told. Ticks on one box take
+turns on `state/notify.lock`, and write the document with `base_version`.
+It keeps only the keys still current, so it doesn't grow with every wait,
+and it is written only when they change; a hold that clears and comes back
+is sent again.
+
+- **No flood on the first tick.** With no document yet (a fresh deploy, or a
+  new chief), the tick records every current item as sent and sends nothing.
+- **A failed send is retried.** The keys are recorded only after the session
+  took the message. A busy chief (409) gets everything new at the next tick,
+  in one message. A crash between sending and recording sends those items
+  again.
+- **An app with no notebook** (404) is logged and skipped. Nothing here
+  turns the tick's heartbeat red: a chief that can't be told is logged in
+  the tick's output.
+
+Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
+Dev mode has no JPow sessions, so it never sends.
 
 ## Agent turns
 

@@ -126,6 +126,22 @@ func (a App) Requests(ctx context.Context) ([]Request, error) {
 	return out.Requests, err
 }
 
+// AppliedRequest is a request as the app lists its recent ones: with when
+// it was applied, and why it couldn't apply, if it couldn't.
+type AppliedRequest struct {
+	Request
+	AppliedAt *time.Time `json:"applied_at,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// RecentRequests returns the person's latest requests, applied or not,
+// newest first.
+func (a App) RecentRequests(ctx context.Context) ([]AppliedRequest, error) {
+	var out struct{ Requests []AppliedRequest }
+	err := a.call(ctx, "GET", "/api/requests", nil, &out)
+	return out.Requests, err
+}
+
 // Applied marks a request applied. A non-empty failure says why it could
 // never apply.
 func (a App) Applied(ctx context.Context, id int64, failure string) error {
@@ -158,10 +174,13 @@ func (a App) Agents(ctx context.Context) ([]Agent, error) {
 }
 
 // Ask is a question the conductor put to a project's lead: a run's wait.
+// LeftAt and Why are set when the lead left it for the person.
 type Ask struct {
-	RunID   string `json:"run_id"`
-	WaitSeq int    `json:"wait_seq"`
-	AgentID int64  `json:"agent_id"`
+	RunID   string     `json:"run_id"`
+	WaitSeq int        `json:"wait_seq"`
+	AgentID int64      `json:"agent_id"`
+	LeftAt  *time.Time `json:"left_at,omitempty"`
+	Why     string     `json:"why,omitempty"`
 }
 
 // Asks returns the questions put to leads.
@@ -174,6 +193,36 @@ func (a App) Asks(ctx context.Context) ([]Ask, error) {
 // AddAsk records that a lead was asked about a wait.
 func (a App) AddAsk(ctx context.Context, ask Ask) error {
 	return a.call(ctx, "PUT", "/api/asks", ask, nil)
+}
+
+// Note is a notebook document. Notes lists them without their bodies.
+type Note struct {
+	ID      int64  `json:"id"`
+	Scope   string `json:"scope"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Body    string `json:"body,omitempty"`
+}
+
+// Notes lists the documents in a notebook scope.
+func (a App) Notes(ctx context.Context, scope string) ([]Note, error) {
+	var out struct{ Notes []Note }
+	err := a.call(ctx, "GET", "/api/notebook?scope="+url.QueryEscape(scope), nil, &out)
+	return out.Notes, err
+}
+
+// Note reads a document with its body.
+func (a App) Note(ctx context.Context, id int64) (Note, error) {
+	var n Note
+	err := a.call(ctx, "GET", "/api/notebook/"+strconv.FormatInt(id, 10), nil, &n)
+	return n, err
+}
+
+// PutJSONNote writes a JSON document by scope and name, on top of version
+// base: 0 only makes one, and a write on top of a version the caller hasn't
+// read fails with a 409.
+func (a App) PutJSONNote(ctx context.Context, scope, name, body string, base int) error {
+	return a.call(ctx, "PUT", "/api/notebook", map[string]any{"scope": scope, "name": name, "format": "json", "body": body, "base_version": base}, nil)
 }
 
 // SetAgentSession records the session created for an agent.

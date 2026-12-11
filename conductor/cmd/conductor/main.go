@@ -110,6 +110,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		c.JPow = &conductor.JPow{API: conductor.SessionsAPI(conductor.RunCommand), Person: cfg.Person}
 		c.AppName = cfg.App
 		c.GH = conductor.RunCommand
+		c.NotifyChief = cfg.NotifyChief == "on"
 	}
 
 	switch cmd {
