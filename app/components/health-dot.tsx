@@ -11,7 +11,7 @@ export function HealthDot({ health, now }: { health: Health; now: Date }) {
   const summary = !tick ? 'No tick yet' : failed ? 'Last tick failed' : stale ? 'Stale: no tick for two intervals' : 'Healthy';
   const next = !due ? '—' : due < now ? `overdue by ${span(now.getTime() - due.getTime())}` : `in ${span(due.getTime() - now.getTime())}`;
   const rows: [string, string][] = [
-    ['Last tick', tick ? `${ago(tick.at, now)} ago, took ${span(tick.duration_ms)}` : 'none yet'],
+    ['Last tick', tick ? `${ago(tick.at, now)} ago, took ${tick.duration_ms < 1000 ? 'under 1s' : span(tick.duration_ms)}` : 'none yet'],
     ['Next tick', next],
     ['Watcher', watching ? 'alive, answers apply in seconds' : 'not running, answers apply at the next tick'],
   ];

@@ -35,7 +35,7 @@ export function RunPanel({
       <SheetHeader className="gap-2 border-b pr-12">
         <SheetTitle className="text-headline-sm">{run.task}</SheetTitle>
         <SheetDescription>
-          {run.recipe} · {run.effort || 'no project'} · <span className="font-mono">{run.run_id}</span>
+          {run.recipe} · {run.effort || 'unfiled'} · <span className="font-mono">{run.run_id}</span>
         </SheetDescription>
         <div className="flex flex-wrap items-center gap-2 text-paragraph-sm text-muted-foreground">
           <RunStatus status={run.status} />
@@ -199,11 +199,11 @@ function TurnLine({ turn: t, now, when }: { turn: Turn; now: Date; when: React.R
           ) : (
             <span>{t.session ? `session ${t.session}` : `via ${t.provider}`}</span>
           )
-        ) : (
+        ) : t.command ? (
           <>
             ran <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] break-all text-foreground">{t.command}</code>
           </>
-        )}
+        ) : null}
       </p>
       {t.outcome || (t.finished_at && t.status !== 'completed') ? (
         <div className="flex flex-wrap items-center gap-2">

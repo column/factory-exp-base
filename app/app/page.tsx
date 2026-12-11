@@ -7,7 +7,7 @@ import { RunPanel } from '@/components/run-panel';
 import { RunSheet } from '@/components/run-sheet';
 import { NoDatabase, NoUser } from '@/components/unavailable';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-import { Kbd, KbdGroup } from '@/components/ui/kbd';
+import { Kbd } from '@/components/ui/kbd';
 import { deriveRuns, history, runIdPattern } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
@@ -54,7 +54,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
       </header>
       <div className="space-y-1.5">
         <CommandBar recipes={recipes} projects={projects} />
-        <KbdGroup className="flex flex-wrap gap-3 text-paragraph-sm text-muted-foreground">
+        <div className="flex flex-wrap gap-3 text-paragraph-sm text-muted-foreground">
           <span>
             <Kbd>j</Kbd> <Kbd>k</Kbd> move
           </span>
@@ -67,7 +67,7 @@ export default async function Command({ searchParams }: { searchParams: Promise<
           <span>
             <Kbd>n</Kbd> new task
           </span>
-        </KbdGroup>
+        </div>
       </div>
       <NeedsYou needs={needsYou(runs, recipes, pending, recent, now)} now={now} />
       {map.length ? (

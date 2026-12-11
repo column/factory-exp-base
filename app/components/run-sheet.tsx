@@ -20,7 +20,7 @@ export function RunSheet({ children }: { children: React.ReactNode }) {
         router.push(p.size ? `${pathname}?${p}` : pathname, { scroll: false });
       }}
     >
-      <SheetContent className="w-full overflow-y-auto sm:max-w-xl">{children}</SheetContent>
+      <SheetContent className="top-[var(--column-nav-height,0px)] w-full overflow-y-auto sm:max-w-xl">{children}</SheetContent>
     </Sheet>
   );
 }

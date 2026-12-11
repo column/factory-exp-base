@@ -89,6 +89,11 @@ export default async function Workflows({ searchParams }: { searchParams: Promis
                     </div>
                   </header>
                   <div className="overflow-x-auto p-2">
+                    {l?.edges.some((e) => e.escalate) ? (
+                      <p className="px-2 pt-1 text-paragraph-sm text-muted-foreground">
+                        Dashed lines: a step that gets stuck, fails or uses up its turns goes to {r.escalate}.
+                      </p>
+                    ) : null}
                     {l ? (
                       <WorkflowGraph
                         name={r.name}
@@ -125,7 +130,7 @@ export default async function Workflows({ searchParams }: { searchParams: Promis
                           <span className="min-w-0">
                             <span className="block truncate text-paragraph">{r.task}</span>
                             <span className="block text-paragraph-sm text-muted-foreground">
-                              at {r.state} · {r.effort || 'no project'} · {ago(r.updated_at, now)} ago
+                              at {r.state} · {r.effort || 'unfiled'} · {ago(r.updated_at, now)} ago
                             </span>
                           </span>
                           <RunStatus status={r.status} />
