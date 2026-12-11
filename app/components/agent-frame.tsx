@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react';
 
-import { HomeFrame } from '@/components/home-frame';
+import { DensityToggle, HomeFrame } from '@/components/home-frame';
 import { homeUrl } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -11,7 +11,8 @@ import { cn } from '@/lib/utils';
 // for a bigger window, or for when the frame doesn't load. href must be a
 // Home session link (homeSession or homeUrl make one); anything else draws
 // nothing. With fill, the frame takes the height its container gives it;
-// children go beside Open in Home.
+// children go beside Open in Home, and the compact/comfortable toggle sits
+// at the far end.
 export function AgentFrame({
   href,
   title,
@@ -40,6 +41,9 @@ export function AgentFrame({
           <ArrowUpRight className="size-3.5" />
         </a>
         {children}
+        <span className="ml-auto">
+          <DensityToggle />
+        </span>
       </div>
     </div>
   );

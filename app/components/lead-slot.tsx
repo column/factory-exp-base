@@ -17,7 +17,7 @@ export function LeadSlot({ project, lead, canLead }: { project: Project; lead?: 
     const name = agentName(lead, [project]);
     return (
       <AgentFrame key={url} href={url} title={name} fill className="min-h-80 flex-1">
-        <span className="ml-auto flex min-w-0 items-center gap-1 text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1 text-muted-foreground">
           Lead: <AgentName key={name} id={lead.id} name={name} className="text-foreground" />
         </span>
       </AgentFrame>
