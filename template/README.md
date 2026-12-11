@@ -24,3 +24,6 @@ Agent roles:
 - `lead`: a project's lead. It holds the project's context, and the factory
   asks it first when a task in its project needs a person.
 - `builder`: makes changes you give it in Home, as draft PRs.
+- `chief_of_staff`: yours, one per person, on the app's first page. You
+  delegate to it; it hands work to leads, makes projects with their leads,
+  follows up, and tells you only what needs you.

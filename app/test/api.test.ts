@@ -29,6 +29,10 @@ import {
   leadOf,
   postAgentSession,
   patchAgent,
+  getProjects,
+  getTree,
+  postProject,
+  CHIEF,
   agentName,
   newRunId,
   postApplied,
@@ -51,7 +55,7 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
-import { RECENT, health, lanes, needsYou, span } from '../lib/view';
+import { RECENT, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
 
@@ -132,6 +136,10 @@ function memRepo(): Repo {
       agents.push({ owner, id: agents.length + 1, role, name: null, project_id: projectId, session_id: null, created_at: new Date() });
       await this.addRequest(owner, 'create_agent', null, { agent_id: agents.length, message });
       return agents.length;
+    },
+    async ensureAgent(owner, role, message) {
+      const found = agents.filter((a) => a.owner === owner && a.role === role).at(-1);
+      return found ? found.id : this.addAgent(owner, role, null, message);
     },
     async asks(owner) {
       return asks.filter((a) => a.owner === owner).map(strip);
@@ -741,4 +749,64 @@ test('the notebook: named documents under a scope, written by name or id, each v
   assert.equal(((await getNote(repo, 'ann', '1', url('?version=1'))).body as { body: string }).body, '# Decisions\n- use the new ledger');
   assert.equal((await getNoteHistory(repo, 'bob', '1')).status, 404);
   assert.equal((await deleteNote(repo, 'ann', '1', url())).status, 404);
+});
+
+test('the chief of staff makes a project with its lead, and there is one chief however often it is asked for', async () => {
+  const repo = memRepo();
+  assert.equal((await postProject(repo, 'ann', { name: 'Pay', brief: 'Move ACH' })).status, 400, 'no lead role yet');
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead', CHIEF] });
+  const r = await postProject(repo, 'ann', { name: 'Pay', brief: 'Move ACH', repo: 'column/pay', message: 'Ship returns' });
+  assert.deepEqual(r, { status: 201, body: { ok: true, id: 1, lead_agent_id: 1 } });
+  assert.deepEqual((await repo.pendingRequests('ann')).map((q) => q.data), [{ agent_id: 1, message: 'Ship returns' }]);
+  assert.equal((await postProject(repo, 'ann', { name: 'Pay', brief: '' })).status, 409);
+  assert.equal((await postProject(repo, 'ann', { name: '../x', brief: '' })).status, 400);
+  const { projects } = (await getProjects(repo, 'ann')).body as { projects: { name: string; lead?: { id: number; name: string } }[] };
+  assert.deepEqual(projects.map((p) => [p.name, p.lead?.id, p.lead?.name]), [['Pay', 1, 'Pay lead']]);
+  assert.deepEqual((await getProjects(repo, 'bob')).body, { projects: [] });
+
+  const chief = await repo.ensureAgent('ann', CHIEF, 'hello');
+  assert.equal(await repo.ensureAgent('ann', CHIEF, 'hello'), chief);
+  assert.equal((await repo.agents('ann')).filter((a) => a.role === CHIEF).length, 1);
+});
+
+test('the tree: chief at the root, projects with leads, tasks with their agent and step, dots that bubble up', async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead', CHIEF] });
+  await postProject(repo, 'ann', { name: 'Pay', brief: 'Move ACH' });
+  await postProject(repo, 'ann', { name: 'Quiet', brief: '' });
+  await repo.ensureAgent('ann', CHIEF, '');
+  const t0 = Date.parse('2026-12-11T10:00:00Z');
+  const at = (m: number) => new Date(t0 + m * 60_000).toISOString();
+  const add = (run: string, seq: number, type: string, data: Record<string, unknown>) =>
+    repo.addEvent('ann', { run_id: run, seq, type, data: { seq, type, time: at(seq), ...data } });
+  // A task waiting on the person, one running with a builder on it, and
+  // one that failed, all in Pay.
+  await add('r-wait', 1, 'run_started', { recipe: 'heartbeat', task: 'Say hi', effort: 'Pay' });
+  await add('r-wait', 2, 'state_entered', { state: 'you' });
+  await add('r-wait', 3, 'waiting', { state: 'you', reason: 'is it alive?' });
+  await add('r-run', 1, 'run_started', { recipe: 'build-review', task: 'Fix R10s', effort: 'Pay' });
+  await add('r-run', 2, 'state_entered', { state: 'build' });
+  await add('r-run', 3, 'turn_started', { turn: 1, state: 'build', role: 'builder', provider: 'jpow' });
+  await add('r-run', 4, 'turn_handle', { turn: 1, handle: { session: 's-1', url: 'https://internalapps.column.com/home/jpow/sessions/s-1' } });
+  await add('r-bad', 1, 'run_started', { recipe: 'heartbeat', task: 'Broke', effort: 'Pay' });
+  await add('r-bad', 2, 'run_ended', { end: 'failed', reason: 'boom' });
+  const now = new Date(t0 + 30 * 60_000);
+  const get = async () => (await getTree(repo, 'ann', now)).body as Tree;
+
+  let t = await get();
+  assert.deepEqual(t.chief && [t.chief.id, t.chief.name], [3, 'Chief of staff']);
+  assert.deepEqual(t.projects.map((p) => [p.effort, p.lead?.name, p.dot]), [['Pay', 'Pay lead', 'you'], ['Quiet', 'Quiet lead', undefined]]);
+  assert.equal(t.dot, 'you', 'a waiting task marks its project and the root');
+  const pay = t.projects[0];
+  assert.deepEqual(pay.tasks.map((x) => [x.run_id, x.dot]), [['r-run', 'working'], ['r-wait', 'you'], ['r-bad', 'failed']], 'active first, newest first');
+  const running = pay.tasks.find((x) => x.run_id === 'r-run')!;
+  assert.deepEqual(running.agent && [running.agent.role, running.agent.state, running.agent.status], ['builder', 'build', 'running']);
+  assert.equal(pay.tasks.find((x) => x.run_id === 'r-bad')!.agent, undefined, 'an ended task has no agent on it');
+
+  // Asked of the lead, the wait stops needing the person: failed is next.
+  await repo.addAsk('ann', 'r-wait', 3, 1);
+  t = await get();
+  assert.equal(t.projects[0].tasks.find((x) => x.run_id === 'r-wait')!.dot, 'lead');
+  assert.equal(t.dot, 'failed');
+  assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], dot: undefined });
 });

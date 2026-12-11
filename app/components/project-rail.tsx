@@ -7,7 +7,7 @@ import { agentName, LEAD, type Agent, type Project } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { Lane } from '@/lib/view';
 
-export const projectHref = (effort: string) => `/?project=${encodeURIComponent(effort)}`;
+export const projectHref = (effort: string) => `/command?project=${encodeURIComponent(effort)}`;
 
 // ProjectRail lists the person's projects down the left, with a dot on each
 // where something needs them, and their agents at its foot. j and k move

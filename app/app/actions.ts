@@ -8,6 +8,7 @@ import {
   getNote,
   getNoteHistory,
   LEAD,
+  LEAD_HELLO,
   nameInput,
   patchNote,
   projectInput,
@@ -21,7 +22,8 @@ import { dbRepo } from '@/lib/repo';
 import { getCurrentSession } from '@/lib/session';
 
 // Answers, stops and new agents only record requests: the person's
-// conductor applies them. Projects and agents' rows live in the app.
+// conductor applies them. Projects and agents' rows live in the app. Each
+// action refreshes every page, since both show the same factory.
 
 async function owner(): Promise<string> {
   const session = await getCurrentSession();
@@ -54,16 +56,14 @@ export async function answerRun(form: FormData) {
     note: field(form, 'note'),
     wait_seq: waitSeq,
   });
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
 }
 
 export async function stopRun(form: FormData) {
   await dbRepo.addRequest(await owner(), 'stop', runId(form), { note: field(form, 'note') });
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
 }
 
-// LEAD_HELLO is a new lead's first message when the person gives none.
-const LEAD_HELLO = 'Read your brief, then say in two lines what you will decide on your own and what you will leave for me.';
 
 // addProject makes a project and its lead together: the person talks to a
 // project through its lead.
@@ -76,7 +76,7 @@ export async function addProject(form: FormData) {
   if ((await dbRepo.addProject(who, p.name, p.brief, p.repo, lead)) === false) {
     throw new Error(`you already have a project named ${p.name}`);
   }
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
 }
 
 // newAgent starts an agent: a row now, and a request the conductor applies
@@ -87,7 +87,7 @@ export async function newAgent(form: FormData) {
   const a = agentInput(field(form, 'role', 64), roles, field(form, 'project', 32), projects, field(form, 'message'));
   if (typeof a === 'string') throw new Error(a);
   await dbRepo.addAgent(who, a.role, a.projectId, a.message || (a.role === LEAD ? LEAD_HELLO : ''));
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
 }
 
 // renameAgent names an agent, the way the agent itself does through PATCH
@@ -97,7 +97,7 @@ export async function renameAgent(id: number, name: string) {
   const n = nameInput(name);
   if (n && typeof n === 'object') throw new Error(n.error);
   if (!(await dbRepo.renameAgent(await owner(), id, n))) throw new Error('no such agent');
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
 }
 
 // The notebook from the pages: the same handlers agents call through the
@@ -129,18 +129,18 @@ export async function writeNote(
 ): Promise<{ id: number; version: number } | Failed> {
   const w = 'id' in target ? { id: target.id, base_version: target.base } : { ...target, base_version: 0 };
   const r = await putNote(dbRepo, await owner(), { ...w, format, body, by: 'person' });
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
   return failed(r) ?? (r.body as { id: number; version: number });
 }
 
 export async function renameNote(id: number, name: string, base: number): Promise<{ version: number } | Failed> {
   const r = await patchNote(dbRepo, await owner(), String(id), { name, base_version: base, by: 'person' });
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
   return failed(r) ?? (r.body as { version: number });
 }
 
 export async function removeNote(id: number, base: number): Promise<{ ok: true } | Failed> {
   const r = await deleteNote(dbRepo, await owner(), String(id), url(`?base_version=${base}`));
-  revalidatePath('/');
+  revalidatePath('/', 'layout');
   return failed(r) ?? { ok: true };
 }

@@ -7,6 +7,8 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
+import { tree } from './view';
+
 export type Kind = 'start' | 'answer' | 'stop' | 'create_agent';
 
 // EventRow is one runner event as the conductor posts it: data is the whole
@@ -72,6 +74,9 @@ export type Agent = {
 
 // LEAD is the role that makes an agent its project's lead.
 export const LEAD = 'lead';
+
+// CHIEF is the chief of staff's role: one per person, over every project.
+export const CHIEF = 'chief_of_staff';
 
 // Ask is a question the conductor put to a project's lead: a run's wait.
 // left_at and why are set when the lead left it for the person.
@@ -161,6 +166,10 @@ export interface Repo {
   // addAgent records an agent and the create_agent request that starts its
   // session, together, and returns the agent's id.
   addAgent(owner: string, role: string, projectId: number | null, message: string): Promise<number>;
+  // ensureAgent returns the id of the owner's newest agent with the role,
+  // and records one with its create_agent request when they have none,
+  // even when two callers ask at once.
+  ensureAgent(owner: string, role: string, message: string): Promise<number>;
   // setAgentSession records an agent's session once: it returns false when
   // the owner has no such agent, or it already has another session.
   setAgentSession(owner: string, id: number, session: string): Promise<boolean>;
@@ -781,6 +790,62 @@ export async function postLeave(repo: Repo, owner: string, body: unknown): Promi
   if (!p.success) return bad(p.error);
   const found = await repo.leaveAsk(owner, p.data.run_id, p.data.wait_seq, p.data.why);
   return found ? ok({ ok: true }) : { status: 404, body: { error: 'no such question' } };
+}
+
+// GET /api/tree: the person's factory as the Chief of staff page draws it:
+// their chief of staff, each project with its lead, its tasks, and each
+// task's agent and step, with a dot where something needs them.
+export async function getTree(repo: Repo, owner: string, now = new Date()): Promise<Result> {
+  const [events, projects, agents, recipes, pending, recent, asks] = await Promise.all([
+    repo.events(owner),
+    repo.projects(owner),
+    repo.agents(owner),
+    repo.recipes(owner),
+    repo.pendingRequests(owner),
+    repo.recentRequests(owner, 100),
+    repo.asks(owner),
+  ]);
+  return ok(tree(deriveRuns(events), projects, agents, recipes, pending, recent, asks, now));
+}
+
+// ProjectInfo is a project with its lead, as agents read it.
+export type ProjectInfo = Project & { lead?: { id: number; name: string; session_id: string | null } };
+
+// GET /api/projects: the person's projects, each with its lead.
+export async function getProjects(repo: Repo, owner: string): Promise<Result> {
+  const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+  const out: ProjectInfo[] = projects.map((p) => {
+    const lead = leadOf(agents, p.id);
+    return lead ? { ...p, lead: { id: lead.id, name: agentName(lead, projects), session_id: lead.session_id } } : p;
+  });
+  return ok({ projects: out });
+}
+
+const projectBody = z.object({
+  name: z.string().max(200),
+  brief: z.string().max(4000),
+  repo: z.string().max(400).optional(),
+  message: z.string().max(4000).optional(),
+});
+
+// LEAD_HELLO is a new lead's first message when nobody gives one.
+export const LEAD_HELLO = 'Read your brief, then say in two lines what you will decide on your own and what you will leave for me.';
+
+// POST /api/projects: a project and its lead, made together, as the chief
+// of staff makes them: {name, brief, repo?, message?}. message is the
+// lead's first message, after its role and brief. The reply names the
+// lead's agent id; its session_id shows in GET /api/agents once the
+// factory has started it.
+export async function postProject(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const b = projectBody.safeParse(body);
+  if (!b.success) return bad(b.error);
+  const p = projectInput(b.data.name, b.data.brief, b.data.repo);
+  if (typeof p === 'string') return bad(p);
+  if (!(await repo.roles(owner)).includes(LEAD)) return bad(`add a ${LEAD} role (agents/${LEAD}.md) to your repo first`);
+  const id = await repo.addProject(owner, p.name, p.brief, p.repo, { role: LEAD, message: b.data.message?.trim() || LEAD_HELLO });
+  if (id === false) return { status: 409, body: { error: `you already have a project named ${p.name}` } };
+  const lead = leadOf(await repo.agents(owner), id);
+  return { status: 201, body: { ok: true, id, lead_agent_id: lead?.id } };
 }
 
 // MAX_NOTE is the most a document's body holds, in bytes.
