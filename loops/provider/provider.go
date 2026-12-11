@@ -43,17 +43,18 @@ type Handoff struct {
 	Scripts  []ScriptRun `json:"scripts,omitempty"`  // scripts since this role last acted
 	Note     string      `json:"note,omitempty"`     // the person's note after an answer
 
-	// Script turns.
+	// Script turns. Previous is set for them too: the last actor's output.
 	Command string `json:"command,omitempty"`
 }
 
 // Output is what an actor reported at the end of a turn.
 type Output struct {
-	Turn    int    `json:"turn"`
-	State   string `json:"state"`
-	Role    string `json:"role"`
-	Outcome string `json:"outcome"`
-	Note    string `json:"note"`
+	Turn    int               `json:"turn"`
+	State   string            `json:"state"`
+	Role    string            `json:"role"`
+	Outcome string            `json:"outcome"`
+	Note    string            `json:"note"`
+	Fields  map[string]string `json:"fields,omitempty"` // extra string fields of the outcome, such as "pr"
 }
 
 // ScriptRun is a finished script turn as later actors see it.
@@ -81,18 +82,20 @@ const (
 	Failed    Status = "failed"    // infrastructure failure; may be retried
 	Lost      Status = "lost"      // the provider can no longer see the turn
 	TimedOut  Status = "timeout"   // set by the runner when it cancels a late turn
+	Stopped   Status = "stopped"   // set by the runner when a person stops the run
 )
 
 // Result is how a turn ended.
 type Result struct {
-	Status  Status `json:"status"`
-	Outcome string `json:"outcome,omitempty"`
-	Note    string `json:"note,omitempty"`
-	Session string `json:"session,omitempty"` // to resume this role later
-	Head    string `json:"head,omitempty"`    // branch head after the turn
-	Tail    string `json:"tail,omitempty"`    // last lines of a script's output
-	Log     string `json:"log,omitempty"`     // artifact reference to the full log
-	Detail  string `json:"detail,omitempty"`  // why a turn failed
+	Status  Status            `json:"status"`
+	Outcome string            `json:"outcome,omitempty"`
+	Note    string            `json:"note,omitempty"`
+	Fields  map[string]string `json:"fields,omitempty"`  // extra string fields of the outcome
+	Session string            `json:"session,omitempty"` // to resume this role later
+	Head    string            `json:"head,omitempty"`    // branch head after the turn
+	Tail    string            `json:"tail,omitempty"`    // last lines of a script's output
+	Log     string            `json:"log,omitempty"`     // artifact reference to the full log
+	Detail  string            `json:"detail,omitempty"`  // why a turn failed
 }
 
 // ErrNoResume is returned by Resume when a provider has no sessions.

@@ -9,7 +9,7 @@ import (
 )
 
 func TestReferenceRecipeLoads(t *testing.T) {
-	r, err := Load("../../examples/build-review/recipe.yaml")
+	r, err := Load("../examples/build-review/recipe.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

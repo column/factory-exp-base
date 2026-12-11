@@ -3,6 +3,7 @@ package provider
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -21,10 +22,31 @@ func Schema(outcomes []string) []byte {
 	return b
 }
 
-// outcomeMsg is the final message the schema asks for.
-type outcomeMsg struct {
-	Outcome string `json:"outcome"`
-	Note    string `json:"note"`
+// parseOutcome reads an agent's final message: its outcome and note, and any
+// other string fields, such as "pr", which scripts later get as $PR.
+func parseOutcome(b []byte) (outcome, note string, fields map[string]string, err error) {
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return "", "", nil, err
+	}
+	if m == nil {
+		return "", "", nil, errors.New("no outcome object")
+	}
+	for k, v := range m {
+		s, ok := v.(string)
+		switch {
+		case k == "outcome":
+			outcome = s
+		case k == "note":
+			note = s
+		case ok:
+			if fields == nil {
+				fields = map[string]string{}
+			}
+			fields[k] = s
+		}
+	}
+	return outcome, note, fields, nil
 }
 
 const maxDiff = 60 << 10

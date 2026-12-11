@@ -127,11 +127,9 @@ func codexResult(code int, events, last, stderr []byte) Result {
 		return Result{Status: Failed, Session: session, Detail: detail}
 	}
 	res := Result{Status: Completed, Session: session}
-	var msg outcomeMsg
-	if err := json.Unmarshal(last, &msg); err != nil {
+	var err error
+	if res.Outcome, res.Note, res.Fields, err = parseOutcome(last); err != nil {
 		res.Note, res.Detail = string(last), "no structured outcome"
-		return res
 	}
-	res.Outcome, res.Note = msg.Outcome, msg.Note
 	return res
 }

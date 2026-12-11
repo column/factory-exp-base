@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"agentloops/internal/provider"
-	"agentloops/internal/recipe"
+	"factory/loops/provider"
+	"factory/loops/recipe"
 )
 
 // fake is an in-process provider. Its turns outlive a runner, like a detached
@@ -127,7 +127,7 @@ func newRunner(t *testing.T, r *recipe.Recipe, f *fake) *Runner {
 
 func reference(t *testing.T) *recipe.Recipe {
 	t.Helper()
-	r, err := recipe.Load("../../examples/build-review/recipe.yaml")
+	r, err := recipe.Load("../examples/build-review/recipe.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,8 +298,9 @@ func seed(t *testing.T, r *Runner, events ...Event) {
 		t.Fatal(err)
 	}
 	defer log.f.Close()
-	for _, ev := range append([]Event{{Type: RunStarted, Workspace: &provider.Workspace{}}}, events...) {
-		if err := log.append(&ev); err != nil {
+	for i, ev := range append([]Event{{Type: RunStarted, Workspace: &provider.Workspace{}}}, events...) {
+		ev.Seq = i + 1
+		if err := log.Append(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -550,7 +551,7 @@ func TestTornLastLineIsDropped(t *testing.T) {
 	f := newFake(happy())
 	r := newRunner(t, reference(t), f)
 	log, _, _ := openLog(r.Dir)
-	log.append(&Event{Type: RunStarted, Workspace: &provider.Workspace{}})
+	log.Append(Event{Seq: 1, Type: RunStarted, Workspace: &provider.Workspace{}})
 	log.f.WriteString(`{"seq":2,"type":"state_ent`)
 	log.f.Close()
 	if got, err := r.Drive(context.Background()); err != nil || got != "succeeded" {
@@ -559,5 +560,143 @@ func TestTornLastLineIsDropped(t *testing.T) {
 	all, _, err := readEvents(r.Dir)
 	if err != nil || all[1].Type != StateEntered || all[1].Seq != 2 {
 		t.Fatalf("events = %+v, %v", all[:2], err)
+	}
+}
+
+// memStore has no lock, like a remote store: only a unique seq stops a
+// second writer. steal is a seq another writer takes first.
+type memStore struct {
+	mu     sync.Mutex
+	events []Event
+	steal  int
+}
+
+func (m *memStore) Open(context.Context) (Log, []Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m, append([]Event(nil), m.events...), nil
+}
+
+func (m *memStore) Events(context.Context) ([]Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Event(nil), m.events...), nil
+}
+
+func (m *memStore) Append(ev Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ev.Seq == m.steal {
+		m.events = append(m.events, Event{Seq: ev.Seq, Type: StateEntered, State: "build"})
+	}
+	if ev.Seq != len(m.events)+1 {
+		return ErrSeqTaken
+	}
+	m.events = append(m.events, ev)
+	return nil
+}
+
+func (m *memStore) SaveTurn(int, string, []byte) error { return nil }
+func (m *memStore) Close() error                       { return nil }
+
+func TestSecondWriterStartsNothing(t *testing.T) {
+	f := newFake(happy())
+	r := newRunner(t, reference(t), f)
+	r.Store = &memStore{steal: 3} // run_started, state_entered, then turn_started is taken
+	if _, err := r.Begin(context.Background(), "task", provider.Workspace{}); !errors.Is(err, ErrSeqTaken) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.starts) != 0 {
+		t.Fatalf("a turn started: %+v", f.starts)
+	}
+}
+
+func TestTurnWithoutAHandleIsCancelled(t *testing.T) {
+	f := newFake(happy())
+	r := newRunner(t, reference(t), f)
+	r.Store = &memStore{steal: 4} // the turn starts, then its turn_handle is taken
+	if _, err := r.Begin(context.Background(), "task", provider.Workspace{}); !errors.Is(err, ErrSeqTaken) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.starts) != 1 || f.cancels != 1 {
+		t.Fatalf("starts = %d, cancels = %d", len(f.starts), f.cancels)
+	}
+}
+
+func TestScriptsGetTheLastActorOutput(t *testing.T) {
+	plan := happy()
+	plan["build"] = []provider.Result{{Status: provider.Completed, Outcome: "done", Note: "opened", Fields: map[string]string{"pr": "https://github.com/o/r/pull/1"}}}
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	if got := begin(t, r); got != "succeeded" {
+		t.Fatalf("result = %s", got)
+	}
+	test := f.startsIn("test")[0]
+	if p := test.Previous; p == nil || p.Role != "builder" || p.Fields["pr"] != "https://github.com/o/r/pull/1" {
+		t.Fatalf("previous = %+v", test.Previous)
+	}
+	if p := f.startsIn("push")[0].Previous; p == nil || p.Role != "reviewer" {
+		t.Fatalf("push previous = %+v", p)
+	}
+}
+
+func TestStop(t *testing.T) {
+	plan := happy()
+	plan["review"] = []provider.Result{{}} // never finishes
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	ctx, kill := context.WithCancel(context.Background())
+	f.onStart = func(in provider.Handoff) {
+		if in.State == "review" {
+			kill()
+		}
+	}
+	if got, _ := r.Begin(ctx, "task", provider.Workspace{}); got != "running" {
+		t.Fatalf("result = %s", got)
+	}
+	f.onStart = nil
+	if got, err := r.Stop(context.Background(), "stopped by a person"); err != nil || got != "cancelled" {
+		t.Fatalf("stop = %s, %v", got, err)
+	}
+	if f.cancels != 1 {
+		t.Fatalf("cancels = %d", f.cancels)
+	}
+	fin := events(t, r, TurnFinished)
+	if last := fin[len(fin)-1].Result; last.Status != provider.Stopped {
+		t.Fatalf("last turn = %+v", last)
+	}
+	if e := events(t, r, RunEnded); len(e) != 1 || e[0].End != "cancelled" || e[0].Reason != "stopped by a person" {
+		t.Fatalf("run_ended = %+v", e)
+	}
+	// Stopping or driving an ended run changes nothing.
+	if got, err := r.Stop(context.Background(), "again"); err != nil || got != "cancelled" || f.cancels != 1 {
+		t.Fatalf("second stop = %s, %v, cancels %d", got, err, f.cancels)
+	}
+	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.startsIn("review")) != 1 {
+		t.Fatalf("drive after stop = %s", got)
+	}
+}
+
+func TestStopWaitingRun(t *testing.T) {
+	plan := happy()
+	plan["review"] = []provider.Result{done("changes", "no")}
+	r := newRunner(t, reference(t), newFake(plan))
+	if got := begin(t, r); got != "waiting" {
+		t.Fatalf("result = %s", got)
+	}
+	if got, err := r.Stop(context.Background(), "dropped"); err != nil || got != "cancelled" {
+		t.Fatalf("stop = %s, %v", got, err)
+	}
+}
+
+func TestDiedWhileStopping(t *testing.T) {
+	// The runner recorded the stopped turn and died before ending the run.
+	f := newFake(happy())
+	r := newRunner(t, reference(t), f)
+	seed(t, r, Event{Type: StateEntered, State: "review"},
+		Event{Type: TurnStarted, Turn: 1, State: "review", Role: "reviewer", Provider: "codex", Deadline: time.Now().Add(time.Hour)},
+		Event{Type: TurnFinished, Turn: 1, Result: &provider.Result{Status: provider.Stopped, Detail: "stopped"}})
+	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.starts) != 0 {
+		t.Fatalf("result = %s, starts %d", got, len(f.starts))
 	}
 }

@@ -19,6 +19,9 @@ import (
 type Local struct {
 	Home   string // runner home; worktrees live under Home/worktrees
 	RunDir string // the run's store; turn files go under RunDir/turns/<n>
+	// Workdir, when set, is where turns run instead of a worktree of the
+	// workspace's repository, for a runner that has no checkout of it.
+	Workdir string
 }
 
 // proc is the handle data of a local turn: a detached process whose exit
@@ -64,6 +67,9 @@ func (l Local) path(ref string) string { return filepath.Join(l.RunDir, ref) }
 
 // Worktree returns the local checkout of a workspace, adding it on first use.
 func (l Local) Worktree(ws Workspace) (string, error) {
+	if l.Workdir != "" {
+		return l.Workdir, nil
+	}
 	dir := filepath.Join(l.Home, "worktrees", strings.ReplaceAll(ws.Branch, "/", "-"))
 	if _, err := os.Stat(dir); err == nil {
 		return dir, nil
@@ -206,7 +212,7 @@ func cancelProc(ctx context.Context, p proc) error {
 	if !ours(p) {
 		return nil
 	}
-	if err := syscall.Kill(-p.PID, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+	if err := syscall.Kill(-p.PID, syscall.SIGTERM); err != nil && !gone(err) {
 		return err
 	}
 	for deadline := time.Now().Add(cancelGrace); time.Now().Before(deadline) && groupAlive(p.PID); {
@@ -216,11 +222,16 @@ func cancelProc(ctx context.Context, p proc) error {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if err := syscall.Kill(-p.PID, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+	if err := syscall.Kill(-p.PID, syscall.SIGKILL); err != nil && !gone(err) {
 		return err
 	}
 	return nil
 }
+
+// gone reports a kill that found nothing left to signal. macOS answers EPERM,
+// not ESRCH, for a group whose processes have all exited but not been
+// reaped; ours has already checked the group is this turn's.
+func gone(err error) bool { return err == syscall.ESRCH || err == syscall.EPERM }
 
 // tail returns the last n lines of b, at most 8 KiB.
 func tail(b []byte, n int) string {

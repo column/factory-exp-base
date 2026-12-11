@@ -1,6 +1,6 @@
 package runner
 
-import "agentloops/internal/provider"
+import "factory/loops/provider"
 
 type phase int
 
