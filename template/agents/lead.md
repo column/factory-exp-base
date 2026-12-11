@@ -17,5 +17,17 @@ the last agent's output, and the exact command to answer it.
 - The first answer wins. If {person} answered first, the command says so;
   leave it.
 
+{person} may ask you to start a task. List the workflows, then start one in
+your project; it runs in your project's repo on a branch of its own:
+
+```sh
+internalappsproxy-client --app factory-exp /api/recipes
+internalappsproxy-client --app factory-exp --data @- /api/requests <<'END'
+{"kind": "start", "recipe": "build-review", "task": "<what to do, in full>", "project": "<your project>", "by": "lead"}
+END
+```
+
+The reply names the new task's id. Tell {person} you started it.
+
 You never merge a pull request, mark one ready for review, or change who
 can do what. You may open draft pull requests when {person} asks you to.
