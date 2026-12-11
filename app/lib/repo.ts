@@ -2,8 +2,9 @@ import 'server-only';
 
 import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
 
-import type { Agent, Ask, EventRow, Heartbeat, Note, NoteInfo, NoteVersion, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
+import type { Agent, Ask, BriefNote, EventRow, Heartbeat, Note, NoteInfo, NoteVersion, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
 import { agents, asks, events, heartbeats, notes, noteVersions, projects, recipes, requests } from '@/lib/app-schema';
+import { BRIEF } from '@/lib/brief';
 import { getAppDb } from '@/lib/db';
 
 const requestColumns = {
@@ -222,6 +223,13 @@ export const dbRepo: Repo = {
     // mysql2 connects with FOUND_ROWS, so an unchanged name still counts.
     const [res] = await getAppDb().update(agents).set({ name }).where(and(eq(agents.id, id), eq(agents.owner, owner)));
     return res.affectedRows > 0;
+  },
+
+  briefs(owner): Promise<BriefNote[]> {
+    return getAppDb()
+      .select({ scope: notes.scope, body: notes.body, updated_by: notes.updatedBy, updated_at: notes.updatedAt })
+      .from(notes)
+      .where(and(eq(notes.owner, owner), eq(notes.name, BRIEF)));
   },
 
   notes(owner, scope): Promise<NoteInfo[]> {

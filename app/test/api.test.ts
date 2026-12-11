@@ -55,6 +55,7 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
+import { status as briefStatus, parseBrief } from '../lib/brief';
 import { RECENT, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
@@ -157,6 +158,9 @@ function memRepo(): Repo {
       const a = agents.find((a) => a.owner === owner && a.id === id);
       if (a) a.name = name;
       return !!a;
+    },
+    async briefs(owner) {
+      return notes.filter((n) => n.owner === owner && n.name === 'brief').map((n) => ({ scope: n.scope, body: n.body, updated_by: n.updated_by, updated_at: n.updated_at }));
     },
     async notes(owner, scope) {
       return notes
@@ -808,5 +812,36 @@ test('the tree: chief at the root, projects with leads, tasks with their agent a
   t = await get();
   assert.equal(t.projects[0].tasks.find((x) => x.run_id === 'r-wait')!.dot, 'lead');
   assert.equal(t.dot, 'failed');
-  assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], dot: undefined });
+  assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], status: undefined, dot: undefined });
+});
+
+test('briefs: labelled lines, and a one-line status that leads with what the person is needed for', () => {
+  const body = '# Brief\n- **Goal:** ACH returns on the new ledger\nNow: backfilling October\nDecided: keep the old table until Q1, because finance reads it\nNeeds you: nothing\nNext: open the PR';
+  assert.deepEqual(parseBrief(body).map((l) => l.label), ['Goal', 'Now', 'Decided', 'Needs you', 'Next']);
+  assert.deepEqual(briefStatus(body), { text: 'backfilling October', you: false });
+  assert.deepEqual(briefStatus(body.replace('Needs you: nothing', 'Needs you: a yes on dropping R10s')), { text: 'a yes on dropping R10s', you: true });
+  for (const none of ['none', 'Nothing.', '-', 'n/a', 'nothing right now']) {
+    assert.equal(briefStatus(`Now: x\nNeeds you: ${none}`)?.you, false, none);
+  }
+  assert.deepEqual(briefStatus('just a line'), { text: 'just a line', you: false });
+  assert.equal(briefStatus(''), undefined);
+});
+
+test('the tree shows each brief in a line, and a brief that needs the person marks its node', async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead', CHIEF] });
+  await postProject(repo, 'ann', { name: 'Pay', brief: '' });
+  await postProject(repo, 'ann', { name: 'Ops', brief: '' });
+  await repo.ensureAgent('ann', CHIEF, '');
+  await putNote(repo, 'ann', { scope: 'factory', name: 'brief', body: 'Moving: Pay backfill\nStuck: nothing' });
+  await putNote(repo, 'ann', { scope: 'project:1', name: 'brief', body: 'Now: backfill\nNeeds you: none' });
+  await putNote(repo, 'ann', { scope: 'agent:2', name: 'brief', body: 'Now: waiting\nNeeds you: the Ops repo name' });
+  await putNote(repo, 'ann', { scope: 'agent:3', name: 'brief', body: 'Now: watching two leads' });
+  const t = (await getTree(repo, 'ann')).body as Tree;
+  assert.deepEqual(t.status, { text: 'Pay backfill', you: false });
+  assert.deepEqual(t.chief?.status, { text: 'watching two leads', you: false });
+  const [ops, pay] = t.projects;
+  assert.deepEqual([pay.status?.text, pay.dot], ['backfill', undefined]);
+  assert.deepEqual([ops.status, ops.dot], [{ text: 'the Ops repo name', you: true }, 'you'], 'no project brief: its lead\'s, and it needs you');
+  assert.equal(t.dot, 'you');
 });

@@ -100,6 +100,9 @@ export type NoteInfo = {
 
 export type Note = NoteInfo & { body: string; created_at: Date };
 
+// BriefNote is a scope's brief: the note named "brief" in it.
+export type BriefNote = { scope: string; body: string; updated_by: string; updated_at: Date };
+
 // NoteVersion is one entry in a document's history: the document as it was
 // after a write, a rename or its delete.
 export type NoteVersion = {
@@ -176,6 +179,9 @@ export interface Repo {
   // renameAgent sets an agent's name, or clears it with null; false when
   // the owner has no such agent.
   renameAgent(owner: string, id: number, name: string | null): Promise<boolean>;
+  // briefs returns every scope's brief (its note named "brief"), with its
+  // body.
+  briefs(owner: string): Promise<BriefNote[]>;
   // notes lists the documents in one scope, or in every scope, by name.
   notes(owner: string, scope?: string): Promise<NoteInfo[]>;
   note(owner: string, id: number): Promise<Note | undefined>;
@@ -794,9 +800,10 @@ export async function postLeave(repo: Repo, owner: string, body: unknown): Promi
 
 // GET /api/tree: the person's factory as the Chief of staff page draws it:
 // their chief of staff, each project with its lead, its tasks, and each
-// task's agent and step, with a dot where something needs them.
+// task's agent and step, with a dot where something needs them and each
+// brief's one-line status.
 export async function getTree(repo: Repo, owner: string, now = new Date()): Promise<Result> {
-  const [events, projects, agents, recipes, pending, recent, asks] = await Promise.all([
+  const [events, projects, agents, recipes, pending, recent, asks, briefs] = await Promise.all([
     repo.events(owner),
     repo.projects(owner),
     repo.agents(owner),
@@ -804,8 +811,9 @@ export async function getTree(repo: Repo, owner: string, now = new Date()): Prom
     repo.pendingRequests(owner),
     repo.recentRequests(owner, 100),
     repo.asks(owner),
+    repo.briefs(owner),
   ]);
-  return ok(tree(deriveRuns(events), projects, agents, recipes, pending, recent, asks, now));
+  return ok(tree(deriveRuns(events), projects, agents, recipes, pending, recent, asks, now, briefs));
 }
 
 // ProjectInfo is a project with its lead, as agents read it.

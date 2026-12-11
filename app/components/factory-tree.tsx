@@ -9,13 +9,15 @@ import { PANELS } from '@/components/param-link';
 import { statusWord } from '@/components/run-status';
 import { ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
+import type { Status } from '@/lib/brief';
 import type { Dot, Tree, TreeProject, TreeTask } from '@/lib/view';
 
 // FactoryTree is the person's factory as a hierarchy to explore: them and
 // their chief of staff at the root, then each project with its lead, its
 // tasks, and each task's agent and step. Every level folds; a dot shows
 // the most urgent thing under a node, so a task waiting on the person
-// marks its project and the root. Clicking a node opens its side panel.
+// marks its project and the root. Each node reads in a line: its brief's
+// status, or why a task stopped. Clicking a node opens its side panel.
 // Arrow keys move between nodes and fold them; Enter opens one.
 export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; at: string }) {
   const pathname = usePathname();
@@ -121,6 +123,7 @@ export function FactoryTree({ tree, person, at }: { tree: Tree; person: string; 
                 </Link>
               </>
             ) : null}
+            <StatusText status={tree.status} />
           </div>
           {!rootOpen ? null : tree.projects.length ? (
             <ul role="group">
@@ -153,6 +156,7 @@ function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n
         <span className={cn('truncate font-medium', !p.project && 'text-muted-foreground')}>{p.effort || 'Unfiled'}</span>
       </>
     ),
+    status: p.status,
     extra: p.lead ? (
       <Leaf set={{ agent: String(p.lead.id) }} title="Open its lead">
         <Bot className="size-3.5 shrink-0" />
@@ -188,6 +192,7 @@ function TaskNode({ task: t, node, now }: { task: TreeTask; node: (n: NodeProps)
         {t.task}
       </span>
     ),
+    status: t.reason && (t.status === 'waiting' || t.dot === 'failed') ? { text: t.reason, you: t.dot === 'you' } : undefined,
     meta:
       t.dot === 'lead'
         ? 'with lead'
@@ -222,6 +227,7 @@ type NodeProps = {
   byDefault?: boolean;
   open?: Record<string, string>; // the side panel a click opens
   label: React.ReactNode;
+  status?: Status; // the node in a line, beside its label
   extra?: React.ReactNode;
   meta?: string;
   metaTone?: string;
@@ -237,6 +243,7 @@ function Node({
   byDefault = false,
   open,
   label,
+  status,
   extra,
   meta,
   metaTone,
@@ -287,11 +294,13 @@ function Node({
         <DotMark dot={dot} />
         {open ? (
           <Link data-node href={href(open)} scroll={false} className={rowLink(selected, 'min-w-0 flex-1')}>
-            {label}
+            <span className={`flex min-w-0 items-center gap-1.5 ${status ? 'max-w-[55%] shrink-0' : ''}`}>{label}</span>
+            <StatusText status={status} />
           </Link>
         ) : (
           <span data-node tabIndex={0} className={rowLink(false, 'min-w-0 flex-1')}>
-            {label}
+            <span className={`flex min-w-0 items-center gap-1.5 ${status ? 'max-w-[55%] shrink-0' : ''}`}>{label}</span>
+            <StatusText status={status} />
           </span>
         )}
         {extra}
@@ -332,6 +341,20 @@ function Leaf({ set, title, children }: { set: Record<string, string>; title: st
 // text-paragraph for a color and drops it.
 const rowLink = (selected: boolean, extra = '') =>
   `flex items-center gap-1.5 rounded-sm px-1 text-paragraph outline-none focus-visible:ring-1 focus-visible:ring-primary ${selected ? 'text-foreground' : ''} ${extra}`;
+
+// StatusText is a node's line: muted, or blue when it needs the person.
+// Not cn: tailwind-merge takes the kit's text-paragraph-sm for a color.
+function StatusText({ status }: { status?: Status }) {
+  if (!status) return null;
+  return (
+    <span
+      title={status.text}
+      className={`min-w-0 flex-1 truncate text-paragraph-sm ${status.you ? 'text-primary' : 'text-muted-foreground'}`}
+    >
+      {status.text}
+    </span>
+  );
+}
 
 const DOT: Record<Dot, string> = {
   you: 'size-2 bg-primary',

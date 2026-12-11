@@ -1,22 +1,27 @@
 import { ArrowUpRight } from 'lucide-react';
 
+import { BriefCard } from '@/components/brief-card';
 import { Notebook } from '@/components/notebook';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import type { NoteInfo, Project } from '@/lib/api';
+import type { BriefNote, NoteInfo, Project } from '@/lib/api';
 
-// ProjectPanel is a project opened beside the page: its brief and repo, and
-// its notebook, which its agents keep and the person can edit. lead is its
-// lead's name, renamed in place.
+// ProjectPanel is a project opened beside the page: what it's for and its
+// repo, its brief as its lead keeps it, and its notebook, which its agents
+// keep and the person can edit. lead is its lead's name, renamed in place.
 export function ProjectPanel({
   project,
   lead,
   notes,
   who,
+  brief,
+  now,
 }: {
   project: Project;
   lead?: React.ReactNode;
   notes: NoteInfo[];
   who: Record<string, string>;
+  brief?: BriefNote;
+  now: Date;
 }) {
   return (
     <>
@@ -38,6 +43,14 @@ export function ProjectPanel({
           ) : null}
         </div>
       </SheetHeader>
+      <BriefCard
+        body={brief?.body}
+        at={brief?.updated_at}
+        by={brief && who[brief.updated_by]}
+        now={now}
+        empty="No project brief yet. Its lead keeps one in the notebook."
+        className="border-b px-4 py-3"
+      />
       <div className="flex min-h-0 flex-1 flex-col">
         <p className="border-b px-4 py-2 text-paragraph-sm font-medium">Notebook</p>
         <div className="min-h-0 flex-1">
