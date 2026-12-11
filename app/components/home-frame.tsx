@@ -22,7 +22,7 @@ const TRIM = `
 // changes. The selectors are Home's: app/jpow/sessions/[session_id]/
 // session-history.tsx and session-timeline-row.tsx.
 const DENSE = `
-.jpow-history-scroll .max-w-\\[760px\\] { max-width: none !important; }
+.jpow-history-scroll [data-timeline-row] .mx-auto.max-w-\\[760px\\] { max-width: none !important; }
 .jpow-history-scroll [data-timeline-row] { padding-top: 2px !important; padding-bottom: 2px !important; }
 .jpow-history-scroll [data-timeline-message-role="user"] { padding-top: 6px !important; padding-bottom: 6px !important; }
 .jpow-history-scroll [data-timeline-message-role="user"] .rounded-2xl {
@@ -39,9 +39,9 @@ const DENSE = `
 .jpow-history-scroll .jpow-markdown table { font-size: 12.5px !important; }
 .jpow-history-scroll .jpow-markdown :is(th, td) { padding: 3px 8px !important; }
 .jpow-history-scroll .jpow-markdown pre { font-size: 12px !important; line-height: 1.45 !important; }
-.jpow-history-scroll [data-timeline-row] .py-1\\.5 { padding-top: 1px !important; padding-bottom: 1px !important; }
-.jpow-history-scroll [data-timeline-row] .leading-5 { line-height: 16px !important; }
-.jpow-history-scroll [data-timeline-row] .mt-2 { margin-top: 4px !important; }
+.jpow-history-scroll [data-timeline-row] .min-w-0.py-1\\.5 { padding-top: 1px !important; padding-bottom: 1px !important; }
+.jpow-history-scroll [data-timeline-row] .text-xs.leading-5 { line-height: 16px !important; }
+.jpow-history-scroll [data-timeline-row] .mx-auto.mt-2 { margin-top: 4px !important; }
 `;
 
 const ID = 'factory-embed';
@@ -53,8 +53,15 @@ export type Density = 'compact' | 'comfortable';
 const KEY = 'factory-chat-density';
 const listeners = new Set<() => void>();
 
+// Where storage is off, the choice lasts until the page reloads.
+let fallback: Density = 'compact';
+
 function readDensity(): Density {
-  return localStorage.getItem(KEY) === 'comfortable' ? 'comfortable' : 'compact';
+  try {
+    return localStorage.getItem(KEY) === 'comfortable' ? 'comfortable' : 'compact';
+  } catch {
+    return fallback;
+  }
 }
 
 function subscribe(onChange: () => void) {
@@ -67,7 +74,12 @@ function subscribe(onChange: () => void) {
 }
 
 export function setDensity(d: Density) {
-  localStorage.setItem(KEY, d);
+  fallback = d;
+  try {
+    localStorage.setItem(KEY, d);
+  } catch {
+    // kept in memory only
+  }
   for (const f of listeners) f();
 }
 
