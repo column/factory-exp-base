@@ -37,6 +37,7 @@ type Event struct {
 	// run_started
 	Task      string              `json:"task,omitempty"`
 	Recipe    string              `json:"recipe,omitempty"`
+	Effort    string              `json:"effort,omitempty"` // a free-text label that groups runs
 	Workspace *provider.Workspace `json:"workspace,omitempty"`
 
 	// state_entered, limit_spent, waiting
@@ -51,6 +52,7 @@ type Event struct {
 	Session  string           `json:"session,omitempty"`
 	Resumed  bool             `json:"resumed,omitempty"`
 	Deadline time.Time        `json:"deadline,omitzero"`
+	Command  string           `json:"command,omitempty"` // a script turn's command
 	Result   *provider.Result `json:"result,omitempty"`
 
 	// answer

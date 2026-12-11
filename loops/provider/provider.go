@@ -72,6 +72,7 @@ type ScriptRun struct {
 type Handle struct {
 	ID      string          `json:"id"`
 	Session string          `json:"session,omitempty"` // when known at start
+	URL     string          `json:"url,omitempty"`     // where a person can open the session, if anywhere
 	Data    json.RawMessage `json:"data,omitempty"`    // provider-specific
 }
 
