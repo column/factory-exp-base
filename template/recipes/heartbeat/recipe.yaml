@@ -1,0 +1,10 @@
+# A shell-only run that proves the conductor: one script turn says hello,
+# then the run waits in the inbox until you answer.
+name: heartbeat
+start: beat
+escalate: you
+max_turns: 10
+states:
+  beat: {run: 'echo "heartbeat from run $LOOP_RUN on $(hostname) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"', next: you}
+  you:  {actor: human, on: {done: done, again: beat}}
+  done: {final: succeeded}

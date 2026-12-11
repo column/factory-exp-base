@@ -11,6 +11,13 @@ repos `factory-<person>`.
 | Folder | Holds |
 | --- | --- |
 | `loops/` | Agent loops: the recipe language, the runner and its providers (pulled in from the standalone agent-loops repo with its history) |
+| `conductor/` | `conductor tick`: applies the app's requests, posts the recipes, and drives each open run, keeping run events in the app |
+| `app/` | The factory internal app (factory-exp): the board, the inbox, and the API the conductor keeps runs in |
+| `template/` | The starter contents of a person's repo: `factory.yaml` and `recipes/` |
+| `scripts/conductor-tick.sh` | What the conductor's JPow schedule runs each tick |
 | `docs/plan.md` | The v1 plan |
+| `docs/conductor.md` | The schedule's prompt, the step 1 checks, and running a tick locally |
+
+One Go module at the root: `go vet ./... && go test ./...`.
 
 The plan lives at https://claude.ai/artifact/J1JSr52mbpXu1e87BNCbWH; `docs/plan.md` is a snapshot.

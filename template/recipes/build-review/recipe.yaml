@@ -1,0 +1,18 @@
+# The reference recipe from the plan: a JPow builder opens a draft PR on the
+# run's branch, the PR's required checks gate it, and a JPow reviewer
+# approves or sends it back. Needs the jpow provider (milestone 2).
+name: build-review
+roles:
+  builder:  {prompt: builder.md, provider: jpow, resume: true}
+  reviewer: {prompt: reviewer.md, provider: jpow}
+start: build
+escalate: you
+max_turns: 20
+states:
+  build:     {actor: builder, next: checks}
+  checks:    {run: 'gh pr checks "$PR" --required --watch', timeout: 30m, on: {ok: review, fail: fix}, max: 5}
+  review:    {actor: reviewer, on: {approve: done, changes: fix}, max: 3}
+  fix:       {actor: builder, next: checks}
+  you:       {actor: human, on: {go: build, drop: cancelled}}
+  done:      {final: succeeded}
+  cancelled: {final: cancelled}

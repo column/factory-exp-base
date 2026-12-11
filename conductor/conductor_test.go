@@ -1,0 +1,365 @@
+package conductor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"factory/loops/provider"
+	"factory/loops/runner"
+)
+
+// fakeClient stands in for internalappsproxy-client: it parses the same
+// arguments, hands the call to a DevApp in this process, and fails the way
+// the client does, with exit status 1 and the HTTP status only in stderr.
+func fakeClient(app *DevApp, calls *[]string) Exec {
+	return func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, []byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		fs := flag.NewFlagSet(name, flag.ContinueOnError)
+		appName := fs.String("app", "", "")
+		method := fs.String("method", "GET", "")
+		data := fs.String("data", "", "")
+		if name != "internalappsproxy-client" || fs.Parse(args) != nil || fs.NArg() != 1 {
+			return nil, []byte("error: usage"), errors.New("exit status 2")
+		}
+		var body []byte
+		if *data == "@-" {
+			body = stdin
+		}
+		if calls != nil {
+			*calls = append(*calls, strings.Join(args, " ")+" <"+string(body)+">")
+		}
+		out, err := app.Do(ctx, *method, fs.Arg(0), body)
+		if se := (*StatusError)(nil); errors.As(err, &se) {
+			stderr := fmt.Sprintf("%s\nerror: app %q returned HTTP %d: %s\n", se.Body, *appName, se.Status, http.StatusText(se.Status))
+			return nil, []byte(stderr), errors.New("exit status 1")
+		}
+		return out, nil, err
+	}
+}
+
+func testApp(t *testing.T, calls *[]string) (App, *DevApp) {
+	dev := &DevApp{Path: filepath.Join(t.TempDir(), "app.json")}
+	return App{Do: Proxy("factory-exp", fakeClient(dev, calls))}, dev
+}
+
+func TestAppStore(t *testing.T) {
+	var calls []string
+	app, _ := testApp(t, &calls)
+	s := AppStore{App: app, Run: "r1", Dir: t.TempDir()}
+	log, events, err := s.Open(context.Background())
+	if err != nil || len(events) != 0 {
+		t.Fatalf("open: %v, %v", events, err)
+	}
+	ev := runner.Event{Seq: 1, Type: runner.RunStarted, Task: "t", Workspace: &provider.Workspace{Branch: "factory/r1"}}
+	if err := log.Append(ev); err != nil {
+		t.Fatal(err)
+	}
+	if want := `--app factory-exp --method POST --data @- /api/events <{"run_id":"r1","seq":1,"type":"run_started"`; !strings.HasPrefix(calls[1], want) {
+		t.Fatalf("call = %s", calls[1])
+	}
+	// A second writer that took seq 1 first.
+	if err := log.Append(ev); !errors.Is(err, runner.ErrSeqTaken) {
+		t.Fatalf("duplicate seq: %v", err)
+	}
+	got, err := s.Events(context.Background())
+	if err != nil || len(got) != 1 || got[0].Task != "t" || got[0].Workspace.Branch != "factory/r1" {
+		t.Fatalf("events = %+v, %v", got, err)
+	}
+	if err := log.SaveTurn(1, "handoff.json", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, "turns", "1", "handoff.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProxyErrors(t *testing.T) {
+	missing := func(context.Context, []byte, string, ...string) ([]byte, []byte, error) {
+		return nil, nil, errors.New(`exec: "internalappsproxy-client": executable file not found in $PATH`)
+	}
+	_, err := App{Do: Proxy("factory-exp", missing)}.Runs(context.Background())
+	if !errors.Is(err, ErrApp) || !appError(err) {
+		t.Fatalf("missing client: %v", err)
+	}
+	denied := func(context.Context, []byte, string, ...string) ([]byte, []byte, error) {
+		return nil, []byte(`error: app "factory-exp" returned HTTP 500: Internal Server Error`), errors.New("exit status 1")
+	}
+	_, err = App{Do: Proxy("factory-exp", denied)}.Runs(context.Background())
+	if se := (*StatusError)(nil); !errors.As(err, &se) || se.Status != 500 {
+		t.Fatalf("500: %v", err)
+	}
+}
+
+func newConductor(t *testing.T, repo string) (*Conductor, *DevApp, *bytes.Buffer) {
+	t.Helper()
+	app, dev := testApp(t, nil)
+	var out bytes.Buffer
+	return &Conductor{Repo: repo, State: t.TempDir(), App: app, Drive: 5 * time.Second, Out: &out}, dev, &out
+}
+
+func tick(t *testing.T, c *Conductor) {
+	t.Helper()
+	if err := c.Tick(context.Background()); err != nil {
+		t.Fatalf("tick: %v\n%s", err, c.Out)
+	}
+}
+
+func runOf(t *testing.T, c *Conductor, id string) Run {
+	t.Helper()
+	runs, err := c.App.Runs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range runs {
+		if r.ID == id {
+			return r
+		}
+	}
+	t.Fatalf("no run %s in %+v", id, runs)
+	return Run{}
+}
+
+func pending(t *testing.T, c *Conductor) []Request {
+	t.Helper()
+	reqs, err := c.App.Requests(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reqs
+}
+
+// requestError is what the app recorded for an applied request.
+func requestError(t *testing.T, dev *DevApp, id int64) string {
+	t.Helper()
+	st, err := dev.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range st.Requests {
+		if r.ID == id {
+			if r.AppliedAt == nil {
+				t.Fatalf("request %d is not applied", id)
+			}
+			return r.Error
+		}
+	}
+	t.Fatalf("no request %d", id)
+	return ""
+}
+
+func TestHeartbeat(t *testing.T) {
+	c, dev, out := newConductor(t, "../template")
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "say hello"})
+	tick(t, c)
+	run := runOf(t, c, start.RunID)
+	if run.Status != "waiting" || run.State != "you" || run.Recipe != "heartbeat" || run.Task != "say hello" {
+		t.Fatalf("after start: %+v\n%s", run, out)
+	}
+	if len(pending(t, c)) != 0 {
+		t.Fatal("the start request is still pending")
+	}
+	log, _ := os.ReadFile(filepath.Join(c.State, "runs", start.RunID, "turns", "1", "output.log"))
+	if !strings.HasPrefix(string(log), "heartbeat from run "+start.RunID) {
+		t.Fatalf("output = %q", log)
+	}
+	st, _ := dev.load()
+	var recipes bytes.Buffer
+	json.Compact(&recipes, st.Recipes)
+	if !strings.Contains(recipes.String(), `{"name":"heartbeat","states":["beat","done","you"],"outcomes":{"you":["again","done"]}}`) {
+		t.Fatalf("recipes = %s", recipes.String())
+	}
+
+	// The inbox answers the wait it shows. A different answer to the same
+	// wait, from a stale tab, fails and changes nothing.
+	ans, _ := dev.AddRequest("answer", start.RunID, map[string]any{"outcome": "done", "note": "alive", "wait_seq": run.WaitSeq})
+	again, _ := dev.AddRequest("answer", start.RunID, map[string]any{"outcome": "again", "wait_seq": run.WaitSeq})
+	tick(t, c)
+	if run := runOf(t, c, start.RunID); run.Status != "succeeded" {
+		t.Fatalf("after answer: %+v\n%s", run, out)
+	}
+	if e := requestError(t, dev, ans.ID); e != "" {
+		t.Fatalf("answer: %s", e)
+	}
+	if e := requestError(t, dev, again.ID); !strings.Contains(e, "already answered with done") || turnsStarted(t, c, start.RunID) != 1 {
+		t.Fatalf("second answer: %q\n%s", e, out)
+	}
+	tick(t, c) // nothing left to do
+}
+
+func TestRequestsThatCannotApply(t *testing.T) {
+	c, dev, _ := newConductor(t, "../template")
+	// build-review needs the jpow provider, which comes in milestone 2.
+	br, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "x"})
+	nope, _ := dev.AddRequest("start", "", map[string]string{"recipe": "nope", "task": "x"})
+	hb, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x"})
+	tick(t, c)
+	if e := requestError(t, dev, br.ID); !strings.Contains(e, `no provider "jpow"`) {
+		t.Fatalf("build-review: %q", e)
+	}
+	if e := requestError(t, dev, nope.ID); !strings.Contains(e, `no recipe "nope"`) {
+		t.Fatalf("nope: %q", e)
+	}
+	run := runOf(t, c, hb.RunID)
+	none, _ := dev.AddRequest("answer", hb.RunID, map[string]any{"outcome": "done"})
+	notWait, _ := dev.AddRequest("answer", hb.RunID, map[string]any{"outcome": "done", "wait_seq": run.WaitSeq - 1})
+	bad, _ := dev.AddRequest("answer", hb.RunID, map[string]any{"outcome": "ship", "wait_seq": run.WaitSeq})
+	tick(t, c)
+	for _, r := range []Request{none, notWait} {
+		if e := requestError(t, dev, r.ID); !strings.Contains(e, "is not a wait on a person") {
+			t.Fatalf("answer %s: %q", r.Data, e)
+		}
+	}
+	if e := requestError(t, dev, bad.ID); !strings.Contains(e, "takes one of") {
+		t.Fatalf("bad outcome: %q", e)
+	}
+	if run := runOf(t, c, hb.RunID); run.Status != "waiting" {
+		t.Fatalf("run = %+v", run)
+	}
+
+	// Stopped while an answer to its wait was pending: the answer is stale.
+	stop, _ := dev.AddRequest("stop", hb.RunID, map[string]string{})
+	stale, _ := dev.AddRequest("answer", hb.RunID, map[string]any{"outcome": "done", "wait_seq": run.WaitSeq})
+	tick(t, c)
+	if e := requestError(t, dev, stop.ID); e != "" {
+		t.Fatalf("stop: %q", e)
+	}
+	if e := requestError(t, dev, stale.ID); !strings.Contains(e, "no longer waiting") {
+		t.Fatalf("stale: %q", e)
+	}
+}
+
+// An answer applied by a tick that then failed to mark it applied is
+// recognised on the retry, even after the run has moved on to a new wait.
+func TestAnswerRetriedAfterTheRunMovedOn(t *testing.T) {
+	c, dev, _ := newConductor(t, "../template")
+	hb, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x"})
+	tick(t, c)
+	first := runOf(t, c, hb.RunID).WaitSeq
+	data := map[string]any{"outcome": "again", "note": "once more", "wait_seq": first}
+	dev.AddRequest("answer", hb.RunID, data)
+	tick(t, c)
+	if run := runOf(t, c, hb.RunID); run.Status != "waiting" || run.WaitSeq == first {
+		t.Fatalf("run = %+v", run)
+	}
+	retry, _ := dev.AddRequest("answer", hb.RunID, data)
+	tick(t, c)
+	if e := requestError(t, dev, retry.ID); e != "" || turnsStarted(t, c, hb.RunID) != 2 {
+		t.Fatalf("retry: %q, turns = %d", e, turnsStarted(t, c, hb.RunID))
+	}
+}
+
+func TestOneTickAtATime(t *testing.T) {
+	c, _, _ := newConductor(t, "../template")
+	unlock, err := c.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := c.Tick(context.Background()); err == nil || !strings.Contains(err.Error(), "another tick") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// slowRepo is a person's repo with one recipe whose script turn takes d.
+func slowRepo(t *testing.T, script string) string {
+	repo := t.TempDir()
+	dir := filepath.Join(repo, "recipes", "slow")
+	os.MkdirAll(dir, 0o755)
+	src := `name: slow
+start: work
+max_turns: 5
+states:
+  work: {run: "` + script + `", next: you}
+  you:  {actor: human, on: {done: done}}
+  done: {final: succeeded}
+`
+	if err := os.WriteFile(filepath.Join(dir, "recipe.yaml"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func turnsStarted(t *testing.T, c *Conductor, run string) int {
+	events, err := c.App.Events(context.Background(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range events {
+		if ev.Type == runner.TurnStarted {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTurnOutlivesATick(t *testing.T) {
+	c, dev, out := newConductor(t, slowRepo(t, "sleep 1"))
+	c.Drive = 200 * time.Millisecond
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "slow", "task": "x"})
+	tick(t, c)
+	if run := runOf(t, c, start.RunID); run.Status != "running" {
+		t.Fatalf("after a short tick: %+v\n%s", run, out)
+	}
+	c.Drive = 5 * time.Second
+	tick(t, c)
+	if run := runOf(t, c, start.RunID); run.Status != "waiting" {
+		t.Fatalf("after the next tick: %+v\n%s", run, out)
+	}
+	if n := turnsStarted(t, c, start.RunID); n != 1 {
+		t.Fatalf("the turn started %d times\n%s", n, out)
+	}
+}
+
+func TestStop(t *testing.T) {
+	c, dev, out := newConductor(t, slowRepo(t, "sleep 30"))
+	c.Drive = 300 * time.Millisecond
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "slow", "task": "x"})
+	tick(t, c)
+	dev.AddRequest("stop", start.RunID, map[string]string{"note": "wrong task"})
+	tick(t, c)
+	run := runOf(t, c, start.RunID)
+	if run.Status != "cancelled" || run.Reason != "stopped from the inbox: wrong task" {
+		t.Fatalf("after stop: %+v\n%s", run, out)
+	}
+	events, _ := c.App.Events(context.Background(), start.RunID)
+	if r := events[len(events)-2].Result; r == nil || r.Status != provider.Stopped {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestAppDownLeavesRequestsPending(t *testing.T) {
+	c, dev, out := newConductor(t, "../template")
+	down := true
+	do := c.App.Do
+	c.App.Do = func(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+		if down && method == "POST" && path == "/api/events" {
+			return nil, &StatusError{Status: 503, Body: "unavailable"}
+		}
+		return do(ctx, method, path, body)
+	}
+	start, _ := dev.AddRequest("start", "", map[string]string{"recipe": "heartbeat", "task": "x"})
+	if err := c.Tick(context.Background()); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("tick with the app down: %v", err)
+	}
+	if len(pending(t, c)) != 1 {
+		t.Fatal("the start request was dropped")
+	}
+	down = false
+	tick(t, c)
+	if run := runOf(t, c, start.RunID); run.Status != "waiting" {
+		t.Fatalf("after the app came back: %+v\n%s", run, out)
+	}
+}
