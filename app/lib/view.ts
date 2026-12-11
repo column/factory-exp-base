@@ -128,6 +128,10 @@ export type Dot = 'you' | 'failed' | 'lead' | 'working';
 
 const urgency: Dot[] = ['you', 'failed', 'lead', 'working'];
 
+// first is the first status that needs the person, else the first there
+// is, so a node's line says why it carries a needs-you dot.
+const first = (...all: (Status | undefined)[]): Status | undefined => all.find((x) => x?.you) ?? all.find(Boolean);
+
 const worst = (dots: (Dot | undefined)[]): Dot | undefined =>
   urgency.find((u) => dots.includes(u));
 
@@ -208,7 +212,7 @@ export function tree(
       lead,
       tasks,
       older: l.older,
-      status: status(own && brief(own)) ?? lead?.status,
+      status: first(status(own && brief(own)), lead?.status),
       dot: worst([
         ...tasks.map((t) => t.dot),
         refused.has(l.effort) ? 'you' : undefined,
@@ -221,7 +225,7 @@ export function tree(
   return {
     chief: named(chief),
     projects: out,
-    status: status(brief('factory')),
+    status: first(status(brief('factory')), named(chief)?.status),
     dot: worst([...out.map((p) => p.dot), asking('factory'), chief ? asking(`agent:${chief.id}`) : undefined]),
   };
 }

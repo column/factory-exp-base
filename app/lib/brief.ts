@@ -25,23 +25,31 @@ export type Status = { text: string; you: boolean };
 const NOTHING = /^(nothing|none|no|n\/?a|-+|—|nothing (yet|now|right now|for now)|not yet|nothing needed)\.?$/i;
 
 // parseBrief reads a brief's lines: "Label: text", or text alone. Markdown
-// list marks and emphasis around a label are dropped, and blank lines and
-// headings skipped.
+// list marks and emphasis are dropped, and blank lines and headings
+// skipped.
 export function parseBrief(body: string): BriefLine[] {
   const out: BriefLine[] = [];
   for (let line of body.split('\n')) {
-    line = line.trim().replace(/^([-*+]|\d+[.)])\s+/, '');
+    line = line
+      .trim()
+      .replace(/^([-*+]|\d+[.)])\s+/, '')
+      .replace(/\*\*|__/g, '')
+      .trim();
     if (!line || /^#{1,6}\s/.test(line)) continue;
-    const m = /^(?:\*\*|__)?([A-Za-z][A-Za-z ']{0,24}?)(?:\*\*|__)?\s*:(?:\*\*|__)?\s+(.+)$/.exec(line);
+    const m = /^([A-Za-z][A-Za-z ']{0,24}?)\s*:\s+(.+)$/.exec(line);
     out.push(m ? { label: m[1].trim(), text: m[2].trim() } : { text: line });
   }
   return out;
 }
 
-// needs is what a brief's "Needs you" line asks of the person, if anything.
+// needs is the first thing a brief's "Needs you" lines ask of the person,
+// if any; a line that says nothing, however marked up, asks nothing.
 export function needs(lines: BriefLine[]): string | undefined {
-  const n = lines.find((l) => l.label && /^needs( you| from you)?$/i.test(l.label))?.text;
-  return n && !NOTHING.test(n) ? n : undefined;
+  for (const l of lines) {
+    if (!l.label || !/^needs( you| from you)?$/i.test(l.label)) continue;
+    if (!NOTHING.test(l.text.replace(/^[`*_]+|[`*_]+$/g, '').trim())) return l.text;
+  }
+  return undefined;
 }
 
 // status is a brief in one line: what it needs from the person, else its

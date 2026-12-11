@@ -823,6 +823,10 @@ test('briefs: labelled lines, and a one-line status that leads with what the per
   for (const none of ['none', 'Nothing.', '-', 'n/a', 'nothing right now']) {
     assert.equal(briefStatus(`Now: x\nNeeds you: ${none}`)?.you, false, none);
   }
+  assert.equal(briefStatus('Now: x\nNeeds you: **nothing**')?.you, false, 'emphasis on the value');
+  assert.equal(briefStatus('Now: x\n**Needs you: nothing**')?.you, false, 'emphasis on the line');
+  assert.equal(briefStatus('Now: x\nNeeds you: `none`')?.you, false);
+  assert.deepEqual(briefStatus('Needs you: nothing\nNeeds you: a call on Ops'), { text: 'a call on Ops', you: true }, 'any of several lines');
   assert.deepEqual(briefStatus('just a line'), { text: 'just a line', you: false });
   assert.equal(briefStatus(''), undefined);
 });
@@ -839,6 +843,9 @@ test('the tree shows each brief in a line, and a brief that needs the person mar
   await putNote(repo, 'ann', { scope: 'agent:3', name: 'brief', body: 'Now: watching two leads' });
   const t = (await getTree(repo, 'ann')).body as Tree;
   assert.deepEqual(t.status, { text: 'Pay backfill', you: false });
+  await putNote(repo, 'ann', { scope: 'agent:3', name: 'brief', body: 'Now: x\nNeeds you: pick Ops or Pay first' });
+  assert.deepEqual(((await getTree(repo, 'ann')).body as Tree).status, { text: 'pick Ops or Pay first', you: true }, 'the line says why the root is marked');
+  await putNote(repo, 'ann', { scope: 'agent:3', name: 'brief', body: 'Now: watching two leads' });
   assert.deepEqual(t.chief?.status, { text: 'watching two leads', you: false });
   const [ops, pay] = t.projects;
   assert.deepEqual([pay.status?.text, pay.dot], ['backfill', undefined]);

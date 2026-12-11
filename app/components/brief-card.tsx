@@ -25,7 +25,7 @@ export function BriefCard({
   if (!lines.length) return <p className={`text-paragraph-sm text-muted-foreground ${className ?? ''}`}>{empty}</p>;
   return (
     <div className={cn('space-y-1', className)}>
-      <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-paragraph-sm">
+      <dl className="grid max-h-40 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 overflow-y-auto text-paragraph-sm">
         {lines.map((l, i) => (
           <Line key={i} line={l} you={!!needs([l])} />
         ))}

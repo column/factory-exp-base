@@ -2,6 +2,7 @@ import { ArrowUpRight } from 'lucide-react';
 
 import { BriefCard } from '@/components/brief-card';
 import { Notebook } from '@/components/notebook';
+import { PanelTabs } from '@/components/panel-tabs';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import type { BriefNote, NoteInfo, Project } from '@/lib/api';
 
@@ -51,12 +52,16 @@ export function ProjectPanel({
         empty="No project brief yet. Its lead keeps one in the notebook."
         className="border-b px-4 py-3"
       />
-      <div className="flex min-h-0 flex-1 flex-col">
-        <p className="border-b px-4 py-2 text-paragraph-sm font-medium">Notebook</p>
-        <div className="min-h-0 flex-1">
-          <Notebook key={project.id} scope={`project:${project.id}`} notes={notes} who={who} />
-        </div>
-      </div>
+      <PanelTabs
+        foldable
+        views={[
+          {
+            value: 'notebook',
+            label: notes.length ? `Notebook · ${notes.length}` : 'Notebook',
+            body: <Notebook key={project.id} scope={`project:${project.id}`} notes={notes} who={who} />,
+          },
+        ]}
+      />
     </>
   );
 }
