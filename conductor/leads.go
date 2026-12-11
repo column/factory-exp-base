@@ -174,13 +174,21 @@ func lastOutput(events []runner.Event) *provider.Output {
 	return nil
 }
 
-// leadTold is the event that tells a run's end to its project's lead. The
-// conductor appends it before it sends the message, so the app's unique
-// (run, seq) lets one pass tell an end: a tick and a watcher, or two boxes,
-// can't both claim it. Its outcome is told, or not_told when the send
-// failed and the next pass may try again. The runner and the app's runs
-// skip it: it is a note on the run, not a step.
+// leadTold is the event that records telling a run's end to its project's
+// lead. The conductor appends one with outcome telling before it sends the
+// message, so the app's unique (run, seq) lets one pass tell an end: a tick
+// and a watcher, or two boxes, can't both claim it. Once the lead took the
+// message it appends told; when the lead refused it, not_told, and a later
+// pass tries again. The runner and the app's runs skip it: it is a note on
+// the run, not a step.
 const leadTold = "lead_told"
+
+// The outcomes of lead_told events.
+const (
+	telling  = "telling"
+	toldLead = "told"
+	notTold  = "not_told"
+)
 
 // recentEnds is how far back a conductor that just started telling leads
 // looks for ends, so that its first pass doesn't send every run that ever
@@ -202,8 +210,10 @@ type ending struct {
 // on a later pass. Ends from before this box first told leads, other than
 // in the last hour, are left alone.
 //
-// ponytail: a pass that crashes between claiming an end and sending it
-// leaves that end untold, rather than risk telling it twice.
+// ponytail: a pass that crashes between claiming an end and recording how
+// the send went, or whose send fails without a clear refusal, leaves that
+// end claimed and untold, rather than risk telling it twice. Each pass
+// reads such a run's events again.
 func (c *Conductor) tellLeads(ctx context.Context, runs []Run) error {
 	if c.JPow == nil {
 		return nil
@@ -252,7 +262,14 @@ func (c *Conductor) tellLeads(ctx context.Context, runs []Run) error {
 			errs = append(errs, fmt.Errorf("run %s: read events: %w", run.ID, err))
 			continue
 		}
-		if told(events) || endedAt(events).Before(cutoff) {
+		switch tellState(events) {
+		case toldLead:
+			c.told[run.ID] = true
+			continue
+		case telling:
+			continue // another pass is telling it, or died doing so: read it again later
+		}
+		if endedAt(events).Before(cutoff) {
 			c.told[run.ID] = true
 			continue
 		}
@@ -287,16 +304,15 @@ func (c *Conductor) tell(ctx context.Context, lead *Agent, batch []ending) error
 		return nil // busy: the next pass tries again
 	}
 	var errs []error
-	mark := func(e ending, outcome, note string) error {
-		return c.App.Append(ctx, e.run.ID, runner.Event{Seq: len(e.events) + 1, Time: time.Now().UTC(), Type: leadTold,
+	mark := func(e ending, seq int, outcome, note string) error {
+		return c.App.Append(ctx, e.run.ID, runner.Event{Seq: seq, Time: time.Now().UTC(), Type: leadTold,
 			Session: lead.Session, Outcome: outcome, Note: note})
 	}
 	var claimed []ending
 	for _, e := range batch {
-		err := mark(e, "told", "")
+		err := mark(e, len(e.events)+1, telling, "")
 		switch {
 		case err == nil:
-			e.events = append(e.events, runner.Event{Seq: len(e.events) + 1, Type: leadTold, Outcome: "told"})
 			claimed = append(claimed, e)
 		case errors.Is(err, runner.ErrSeqTaken):
 			// Another pass claimed it first; the next pass reads what it did.
@@ -307,22 +323,32 @@ func (c *Conductor) tell(ctx context.Context, lead *Agent, batch []ending) error
 	if len(claimed) == 0 {
 		return errors.Join(errs...)
 	}
+	// Each claim took the seq after the run's events; the claim's outcome
+	// goes in the next.
 	err = c.JPow.API.Send(ctx, lead.Session, c.ends(claimed))
-	if err != nil {
-		// Give the claims back, so a later pass tells them. A busy lead is
-		// no error.
+	if status := sessionStatus(err); status >= 400 && status < 500 {
+		// The Sessions API refused the message, so the lead never got it:
+		// give the claims back for a later pass. A busy lead is no error.
 		for _, e := range claimed {
-			if rerr := mark(e, "not_told", clip(err.Error(), 200)); rerr != nil {
+			if rerr := mark(e, len(e.events)+2, notTold, clip(err.Error(), 200)); rerr != nil {
 				errs = append(errs, fmt.Errorf("run %s: its end stays untold: %w", e.run.ID, rerr))
 			}
 		}
-		if sessionStatus(err) != 409 {
+		if status != 409 {
 			errs = append(errs, fmt.Errorf("lead %s: tell ends: %w", lead.Session, err))
 		}
 		return errors.Join(errs...)
 	}
+	if err != nil {
+		// The lead may have the message: keep the claims, so no pass sends
+		// it again.
+		return errors.Join(append(errs, fmt.Errorf("lead %s: tell ends, maybe: %w", lead.Session, err))...)
+	}
 	for _, e := range claimed {
 		c.told[e.run.ID] = true
+		if err := mark(e, len(e.events)+2, toldLead, ""); err != nil {
+			errs = append(errs, fmt.Errorf("run %s: record that its lead was told: %w", e.run.ID, err))
+		}
 		fmt.Fprintf(c.Out, "run %s: told its lead (agent %d) it %s\n", e.run.ID, lead.ID, e.run.Status)
 	}
 	return errors.Join(errs...)
@@ -333,15 +359,15 @@ func hasEnded(r Run) bool {
 	return r.Status != "" && r.Status != "running" && r.Status != "waiting"
 }
 
-// told reports whether a run's end was told to its lead, or is being told:
-// its last lead_told claims it.
-func told(events []runner.Event) bool {
+// tellState is the outcome of a run's last lead_told: telling, told,
+// not_told, or empty when no pass has tried.
+func tellState(events []runner.Event) string {
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].Type == leadTold {
-			return events[i].Outcome == "told"
+			return events[i].Outcome
 		}
 	}
-	return false
+	return ""
 }
 
 // endedAt is when a run ended, or the zero time when it hasn't.

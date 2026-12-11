@@ -151,7 +151,7 @@ func TestLeadEndsBatched(t *testing.T) {
 	}
 	for _, id := range []string{"loose", "orphan"} {
 		events, _ := c.App.Events(context.Background(), id)
-		if told(events) || len(events) != 5 {
+		if len(events) != 5 {
 			t.Fatalf("%s: %+v", id, events[len(events)-1])
 		}
 	}
@@ -178,6 +178,9 @@ func TestLeadToldOnce(t *testing.T) {
 	passOnce(t, other)
 	if n := len(sent(f, "lead-docs")); n != 1 {
 		t.Fatalf("told %d times\n%s", n, c.Out)
+	}
+	if events, _ := c.App.Events(context.Background(), "r1"); tellState(events) != toldLead {
+		t.Fatalf("last event: %+v", events[len(events)-1])
 	}
 
 	// Two conductors that both see the end untold.
@@ -221,7 +224,7 @@ func TestBusyLeadToldLater(t *testing.T) {
 		t.Fatalf("%d messages", n)
 	}
 	events, _ := c.App.Events(context.Background(), "r1")
-	if told(events) || events[len(events)-1].Outcome != "not_told" {
+	if tellState(events) != notTold || events[len(events)-2].Outcome != telling {
 		t.Fatalf("after a 409: %+v", events[len(events)-1])
 	}
 	passOnce(t, c)
@@ -294,5 +297,45 @@ func TestBusyLeadAskedLater(t *testing.T) {
 	}
 	if api := strings.Join(sent(f, "lead-api"), "\n"); !strings.Contains(api, "factory-ended: e-api") {
 		t.Fatalf("api:\n%s\n%s", api, c.Out)
+	}
+}
+
+// A pass that sees another's claim leaves the end alone, but reads it again
+// later, and tells it if the claim was given back. A send that fails without
+// a clear refusal keeps its claim: the lead may have the message.
+func TestLeadClaims(t *testing.T) {
+	c, _, f := leadsSetup(t, "docs")
+	endRun(t, c, "r1", "docs", "succeeded", time.Now())
+	ctx := context.Background()
+	claim := func(seq int, outcome string) {
+		if err := c.App.Append(ctx, "r1", runner.Event{Seq: seq, Type: leadTold, Outcome: outcome}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim(6, telling) // another box's claim
+	passOnce(t, c)
+	if n := len(sent(f, "lead-docs")); n != 0 {
+		t.Fatalf("told under another's claim")
+	}
+	claim(7, notTold) // its lead was busy
+	passOnce(t, c)
+	if n := len(sent(f, "lead-docs")); n != 1 {
+		t.Fatalf("not told after the claim was given back\n%s", c.Out)
+	}
+
+	endRun(t, c, "r2", "docs", "failed", time.Now())
+	f.reply("lead-docs", "ok")
+	f.sessions["lead-docs"].lose = 1
+	runs, _ := c.App.Runs(ctx)
+	if err := c.tellLeads(ctx, runs); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("tellLeads: %v", err)
+	}
+	passOnce(t, c)
+	passOnce(t, c)
+	if strings.Contains(strings.Join(sent(f, "lead-docs"), ""), "r2") {
+		t.Fatalf("sent again after an unclear failure")
+	}
+	if events, _ := c.App.Events(ctx, "r2"); tellState(events) != telling {
+		t.Fatalf("last event: %+v", events[len(events)-1])
 	}
 }

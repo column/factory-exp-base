@@ -114,14 +114,16 @@ A task with no project, or whose project has no lead with a session, tells
 no one.
 
 Each end is told once, whichever of a tick, the watcher or another box gets
-to it. The record is in the app, as a `lead_told` event on the run that the
-conductor appends through `POST /api/events` before it sends: the app's
-unique (run, seq) refuses a second claim with a 409. When the send fails,
-the conductor appends another `lead_told` with outcome `not_told`, and a
-later pass tries again; a lead whose session is running a turn isn't
-claimed for until it is idle. A crash between the claim and the send leaves
-that end untold rather than risk telling it twice. The app's runs and
-histories skip `lead_told`: it is a note on the run, not a step.
+to it. The record is in the app, as `lead_told` events on the run, appended
+through `POST /api/events`. Before it sends, the conductor claims the end
+with outcome `telling`: the app's unique (run, seq) refuses a second claim
+with a 409. Then it records `told`, or, when the Sessions API refused the
+message (a busy lead's 409), `not_told`, and a later pass tries again. A
+lead whose session is running a turn isn't claimed for until it is idle. A
+crash between the claim and the send, or a send that fails without a clear
+refusal, leaves the end claimed and untold rather than risk telling it
+twice. The app's runs and histories skip `lead_told`: it is a note on the
+run, not a step.
 
 So that the first pass doesn't tell leads about every task that ever ended,
 only ends after the box first told leads (`<state>/tell-leads-since`), or in
