@@ -39,7 +39,7 @@ export type StateInfo = {
 // RecipeInfo is a recipe in the person's repo. start is empty for a recipe
 // posted by a conductor older than graphs, which the app can offer and
 // answer but not draw.
-export type RecipeInfo = { name: string; start: string; escalate?: string; states: StateInfo[] };
+export type RecipeInfo = { name: string; description?: string; start: string; escalate?: string; states: StateInfo[] };
 
 export type Source = 'tick' | 'watch';
 
@@ -179,6 +179,7 @@ const name = z.string().min(1).max(64);
 
 const recipeBody = z.object({
   name,
+  description: z.string().max(2000).optional(),
   start: z.string().max(64),
   escalate: z.string().max(64).optional(),
   states: z.array(

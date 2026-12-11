@@ -183,7 +183,7 @@ func TestHeartbeat(t *testing.T) {
 	st, _ := dev.load()
 	var recipes bytes.Buffer
 	json.Compact(&recipes, st.Recipes)
-	want := `{"name":"heartbeat","start":"beat","escalate":"you","states":[` +
+	want := `{"name":"heartbeat","description":"Prove the factory is alive: a script says hello, then the task waits for an answer. For checking the conductor, not for real work.","start":"beat","escalate":"you","states":[` +
 		`{"name":"beat","kind":"script","on":{"ok":"you"}},` +
 		`{"name":"done","kind":"final","final":"succeeded"},` +
 		`{"name":"you","kind":"human","on":{"again":"beat","done":"done"}}]}`

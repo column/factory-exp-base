@@ -58,8 +58,17 @@ writes the agent's row and a `create_agent` request; the conductor applies
 it by creating a JPow session as the person, recording its id
 (`POST /api/agents/:id/session`), and sending the role's prompt, the
 project's name, brief and repo, and the first message. Each step checks
-whether an earlier pass did it. A project's lead is its newest agent with
-the `lead` role.
+whether an earlier pass did it. A role's prompt may use `{person}` and
+`{workflows}`, which becomes the list of recipes in the person's repo, each
+with its `description`. A project's lead is its newest agent with the
+`lead` role; New project always creates one.
+
+Leads, not people, pick workflows: they start tasks with
+`POST /api/requests {kind: start}`, follow them with `GET /api/runs`, and
+write new recipes in the person's repo when none fits. `conductor check
+-repo DIR` loads every recipe and role the way a tick would, lists them, and
+fails when one doesn't load, so a lead can check a recipe before merging
+it.
 
 ## Questions go to the lead first
 

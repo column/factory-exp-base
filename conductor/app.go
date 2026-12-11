@@ -50,10 +50,11 @@ type Request struct {
 
 // RecipeInfo is a recipe as the app draws it and offers it.
 type RecipeInfo struct {
-	Name     string      `json:"name"`
-	Start    string      `json:"start"`
-	Escalate string      `json:"escalate,omitempty"`
-	States   []StateInfo `json:"states"`
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Start       string      `json:"start"`
+	Escalate    string      `json:"escalate,omitempty"`
+	States      []StateInfo `json:"states"`
 }
 
 // StateInfo is one state of a recipe's graph.

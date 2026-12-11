@@ -51,18 +51,18 @@ export async function stopRun(form: FormData) {
 // LEAD_HELLO is a new lead's first message when the person gives none.
 const LEAD_HELLO = 'Read your brief, then say in two lines what you will decide on your own and what you will leave for me.';
 
-// addProject makes a project, and its lead when the form asks for one.
+// addProject makes a project and its lead together: the person talks to a
+// project through its lead.
 export async function addProject(form: FormData) {
   const who = await owner();
   const p = projectInput(String(form.get('name') ?? ''), String(form.get('brief') ?? ''), String(form.get('repo') ?? ''));
   if (typeof p === 'string') throw new Error(p);
-  const lead = form.get('lead') === 'on';
-  if (lead && !(await dbRepo.roles(who)).includes(LEAD)) throw new Error(`no role ${LEAD} in your repo's agents/`);
+  if (!(await dbRepo.roles(who)).includes(LEAD)) throw new Error(`add a ${LEAD} role (agents/${LEAD}.md) to your repo first`);
   const id = await dbRepo.addProject(who, p.name, p.brief, p.repo);
   if (id === false) throw new Error(`you already have a project named ${p.name}`);
   // A lead that fails to start leaves the project without one, and its
-  // lane offers Create lead.
-  if (lead) await dbRepo.addAgent(who, LEAD, id, field(form, 'message') || LEAD_HELLO);
+  // page offers Create lead.
+  await dbRepo.addAgent(who, LEAD, id, field(form, 'message') || LEAD_HELLO);
   revalidatePath('/');
 }
 

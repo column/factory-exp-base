@@ -1,6 +1,9 @@
 # A shell-only run that proves the conductor: one script turn says hello,
 # then the run waits in the inbox until you answer.
 name: heartbeat
+description: >-
+  Prove the factory is alive: a script says hello, then the task waits for an
+  answer. For checking the conductor, not for real work.
 start: beat
 escalate: you
 max_turns: 10
