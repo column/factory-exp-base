@@ -710,6 +710,16 @@ test('a lead\'s answer is not a step-in, and the history says who answered', () 
   assert.equal(a?.kind === 'answer' && a.by, 'lead');
 });
 
+test('telling the lead a task ended neither reopens it nor adds a step', () => {
+  const ended = [...(heartbeat as EventRow[])];
+  const last = ended.at(-1)!;
+  const told = { run_id: run, seq: last.seq + 1, type: 'lead_told', data: { time: '2099-01-01T00:00:00Z', outcome: 'told', session: 's' } };
+  const before = history(ended)!;
+  const after = history([...ended, told])!;
+  assert.deepEqual(after, before);
+  assert.deepEqual(deriveRuns([...ended, told]), deriveRuns(ended));
+});
+
 test('a lead starts a task in its project through the API', async () => {
   const repo = memRepo();
   await repo.putRecipes('ann', fixture, []);

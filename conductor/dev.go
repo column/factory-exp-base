@@ -426,8 +426,8 @@ func deriveRuns(events []devEvent) []Run {
 			Kind string `json:"kind"`
 			PR   string `json:"pr"`
 		}
-		if json.Unmarshal(row.Data, &ev) != nil {
-			continue
+		if row.Type == leadTold || json.Unmarshal(row.Data, &ev) != nil {
+			continue // a note on the run, not a step of it
 		}
 		i, ok := at[row.RunID]
 		if !ok {
@@ -448,6 +448,9 @@ func deriveRuns(events []devEvent) []Run {
 			continue // doesn't move the run
 		}
 		r.Status, r.WaitSeq = "running", 0
+		if !ev.Time.IsZero() {
+			r.Updated = ev.Time.UTC().Format(time.RFC3339Nano)
+		}
 		switch ev.Type {
 		case runner.RunStarted:
 			r.Recipe, r.Task, r.Name, r.Effort = ev.Recipe, ev.Task, ev.Name, ev.Effort
@@ -524,7 +527,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 			if json.Unmarshal(row.Data, &ev) != nil {
 				continue
 			}
-			if !prCheckEvent(ev.Type) && !ev.Time.IsZero() {
+			if !prCheckEvent(ev.Type) && row.Type != leadTold && !ev.Time.IsZero() {
 				updated = ev.Time
 			}
 			switch ev.Type {

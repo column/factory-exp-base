@@ -601,6 +601,9 @@ export const PR_MERGED = 'pr_merged';
 
 // fold applies one event to a run and its history.
 function fold(f: Folded, row: EventRow) {
+  // The conductor's note that it told the run's end to the project's lead:
+  // not a step of the run, and it must not reopen it.
+  if (row.type === 'lead_told') return;
   const ev = (row.data ?? {}) as EventData;
   const at = ev.time ?? '';
   const r = f.run;

@@ -34,6 +34,8 @@ type fakeSessions struct {
 type fakeSession struct {
 	status string
 	events []SessionEvent
+	refuse int // sends to refuse with a 409 though idle, as when a turn starts first
+	lose   int // sends that fail with a 502, delivered or not
 }
 
 func newFakeSessions() *fakeSessions { return &fakeSessions{sessions: map[string]*fakeSession{}} }
@@ -97,7 +99,15 @@ func (f *fakeSessions) Do(_ context.Context, method, path string, body []byte) (
 		var m struct{ Message string }
 		json.Unmarshal(body, &m)
 		f.mu.Lock()
-		busy := s.status != "idle"
+		if s.lose > 0 {
+			s.lose--
+			f.mu.Unlock()
+			return nil, &StatusError{Status: 502, Body: "error: internal-apps proxy returned HTTP 502: Bad Gateway"}
+		}
+		busy := s.status != "idle" || s.refuse > 0
+		if s.refuse > 0 {
+			s.refuse--
+		}
 		f.mu.Unlock()
 		if busy {
 			return nil, &StatusError{Status: 409, Body: "error: internal-apps proxy returned HTTP 409: Conflict"}

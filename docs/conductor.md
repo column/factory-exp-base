@@ -206,6 +206,38 @@ engine, which the mandate's PRs never reach. The gate reads the PRs with
 the conductor's `gh` (`jpow-column[bot]`), which needs read access to the
 person's repo.
 
+## Leads hear when tasks end
+
+When a task in a project ends (succeeded, failed, cancelled, or exhausted:
+out of turns), the conductor tells the project's lead, so leads end their
+turns instead of polling `/api/runs`. Each pass sends each lead one message
+for all its tasks that ended since the last: for each, the task's id (and
+name, when it has one), how it ended and why, its PR, the last agent's note
+cut to a few lines, and the command for the whole history:
+
+```sh
+internalappsproxy-client --app factory-exp '/api/events?run=<task id>'
+```
+
+A task with no project, or whose project has no lead with a session, tells
+no one.
+
+Each end is told once, whichever of a tick, the watcher or another box gets
+to it. The record is in the app, as `lead_told` events on the run, appended
+through `POST /api/events`. Before it sends, the conductor claims the end
+with outcome `telling`: the app's unique (run, seq) refuses a second claim
+with a 409. Then it records `told`, or, when the Sessions API refused the
+message (a busy lead's 409), `not_told`, and a later pass tries again. A
+lead whose session is running a turn isn't claimed for until it is idle. A
+crash between the claim and the send, or a send that fails without a clear
+refusal, leaves the end claimed and untold rather than risk telling it
+twice. The app's runs and histories skip `lead_told`: it is a note on the
+run, not a step.
+
+So that the first pass doesn't tell leads about every task that ever ended,
+only ends after the box first told leads (`<state>/tell-leads-since`), or in
+the last hour, are told.
+
 ## Agent turns
 
 A role with `provider: jpow` takes its turns in JPow sessions owned by the
