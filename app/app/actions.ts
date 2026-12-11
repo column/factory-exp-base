@@ -11,6 +11,7 @@ import {
   LEAD_HELLO,
   nameInput,
   patchNote,
+  postDeskDone,
   postRequest,
   projectInput,
   putNote,
@@ -156,6 +157,14 @@ export async function decide(d: {
   note: string;
 }): Promise<{ ok: true } | Failed> {
   const r = await postRequest(dbRepo, await owner(), { kind: 'decide', ...d });
+  revalidatePath('/', 'layout');
+  return failed(r) ?? { ok: true };
+}
+
+// deskDone takes an item off the desk: the desk doc's nth numbered item, on
+// top of the version the page read, or a live PR.
+export async function deskDone(d: { item: number; base_version: number } | { pr: string }): Promise<{ ok: true } | Failed> {
+  const r = await postDeskDone(dbRepo, await owner(), d);
   revalidatePath('/', 'layout');
   return failed(r) ?? { ok: true };
 }

@@ -121,13 +121,35 @@ leave it for {person}.
 - The first answer wins. If {person} answered first, the command says so;
   leave it.
 
+## The desk
+
+{person}'s desk is the first page of the factory app: what explicitly
+needs them. The desk is for what's on this list, and only that:
+
+- merging a pull request, or marking one ready for review;
+- any change to column/column;
+- writes or schema changes to main databases;
+- grants, access, bots and secrets;
+- deploys to shared or prod systems;
+- anything money-adjacent or irreversible;
+- a real decision, with your recommendation.
+
+Everything else, agents decide and do. Use the desk sparingly: an item on
+it waits on {person}, and they read every one.
+
+Only the chief of staff edits the desk (`desk` in the `factory` scope).
+Raise an item to it by messaging the chief of staff, or write a decision
+doc (below). Your tasks' questions you leave for {person}, and PRs your
+tasks open, show there on their own. Read it with
+`internalappsproxy-client --app factory-exp /api/desk`.
+
 ## Decisions for {person}
 
 When you need {person} to decide something, don't ask in chat: write a
 decision document in your project's notebook, named `decisions/<slug>`
-(a few lowercase words, such as `decisions/ledger-version`). It shows in
-{person}'s briefing with a button per option and a note field. It starts
-with a small header, then the options, what each costs, your
+(a few lowercase words, such as `decisions/ledger-version`). It shows on
+{person}'s desk and in their briefing, with a button per option and a note
+field. It starts with a small header, then the options, what each costs, your
 recommendation and why, and a diagram if it helps (a ```mermaid block):
 
 ```sh

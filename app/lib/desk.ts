@@ -1,0 +1,182 @@
+// The desk's pure parts: the chief of staff's desk doc, its numbered items
+// and Done, and the desk's items, doc and live, with their count. Imports
+// stay relative and type-only so `npm test` compiles this file on its own.
+import type { OpenDecision, Run } from './api';
+import type { Waiting } from './view';
+
+// DESK is what explicitly needs the person, as the chief of staff keeps it:
+// the notebook doc factory/desk, a "## On the desk" numbered list and a
+// "## What goes on the desk" rule.
+export const DESK = { scope: 'factory', name: 'desk' };
+
+// DESK_DONE is the PRs the person marked done on the desk, a JSON doc in the
+// factory notebook ({"prs": [url, ...]}). The app can't tell when a PR is
+// merged or closed, so a PR stays on the desk until then.
+export const DESK_DONE = { scope: 'factory', name: 'desk-done' };
+
+// DeskEntry is one numbered item under On the desk: its text, the lines it
+// spans in the doc, and the PR it names, if any.
+export type DeskEntry = { text: string; start: number; end: number; pr?: string };
+
+// DeskBlock is a part of the desk doc as the page draws it: markdown, the
+// list of numbered items with their Done buttons, or the rule section,
+// folded, without its heading.
+export type DeskBlock = { kind: 'markdown'; text: string } | { kind: 'items' } | { kind: 'rule'; text: string };
+
+// DeskDoc is the desk doc read: its numbered items, and its blocks in order.
+export type DeskDoc = { items: DeskEntry[]; blocks: DeskBlock[] };
+
+const PR = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?![\w/])/;
+
+// prIn finds the first GitHub PR link in a line of markdown.
+export const prIn = (text: string) => PR.exec(text)?.[0];
+
+const lines = (text: string) => text.replace(/\r\n?/g, '\n').split('\n');
+
+// headings finds each heading outside fences: its line, level and title.
+function headings(ls: string[]): { at: number; level: number; title: string }[] {
+  const out = [];
+  let fenced = false;
+  for (let i = 0; i < ls.length; i++) {
+    if (/^\s*(```|~~~)/.test(ls[i])) fenced = !fenced;
+    const h = !fenced && /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(ls[i]);
+    if (h) out.push({ at: i, level: h[1].length, title: h[2] });
+  }
+  return out;
+}
+
+// section is where the first heading matching title starts and ends: up
+// to the next heading as big or bigger.
+function section(ls: string[], title: RegExp): { start: number; end: number } | undefined {
+  const hs = headings(ls);
+  const i = hs.findIndex((h) => title.test(h.title));
+  if (i < 0) return undefined;
+  const next = hs.slice(i + 1).find((h) => h.level <= hs[i].level);
+  return { start: hs[i].at, end: next ? next.at : ls.length };
+}
+
+const ON_DESK = /^on the desk\b/i;
+const RULE = /^what goes on the desk\b/i;
+const ITEM = /^(\d+)([.)])\s+(.*)$/;
+
+// parseDesk reads the desk doc. An item is a numbered line at the margin
+// under On the desk, with the indented lines after it.
+export function parseDesk(text: string): DeskDoc {
+  const ls = lines(text);
+  const items: DeskEntry[] = [];
+  const on = section(ls, ON_DESK);
+  if (on) {
+    let fenced = false;
+    for (let i = on.start + 1; i < on.end; i++) {
+      if (/^\s*(```|~~~)/.test(ls[i])) fenced = !fenced;
+      const m = !fenced && ITEM.exec(ls[i]);
+      if (!m) continue;
+      let end = i + 1;
+      for (let j = i + 1; j < on.end; j++) {
+        if (/^\s+\S/.test(ls[j])) end = j + 1;
+        else if (ls[j].trim()) break;
+      }
+      const body = [m[3], ...ls.slice(i + 1, end).map((l) => l.trim()).filter(Boolean)].join('\n');
+      const pr = prIn(body);
+      items.push({ text: body, start: i, end, ...(pr ? { pr } : {}) });
+      i = end - 1;
+    }
+  }
+  const rule = section(ls, RULE);
+  const skip = new Set(items.flatMap((it) => Array.from({ length: it.end - it.start }, (_, k) => it.start + k)));
+  const blocks: DeskBlock[] = [];
+  let md: string[] = [];
+  const flush = () => {
+    if (md.join('').trim()) blocks.push({ kind: 'markdown', text: md.join('\n') });
+    md = [];
+  };
+  for (let i = 0; i < ls.length; i++) {
+    if (rule && i === rule.start) {
+      flush();
+      blocks.push({ kind: 'rule', text: ls.slice(rule.start + 1, rule.end).join('\n') });
+      i = rule.end - 1;
+      continue;
+    }
+    if (!skip.has(i)) md.push(ls[i]);
+    if (on && i === on.start) {
+      flush();
+      blocks.push({ kind: 'items' });
+    }
+  }
+  flush();
+  return { items, blocks };
+}
+
+// removeDeskItem takes the nth item (from 0) off the desk doc and numbers
+// the rest again. It returns undefined when there is no such item.
+export function removeDeskItem(text: string, n: number): string | undefined {
+  const items = parseDesk(text).items;
+  const gone = items[n];
+  if (!gone) return undefined;
+  const ls = lines(text);
+  let k = 0;
+  for (const it of items) {
+    if (it === gone) continue;
+    ls[it.start] = ls[it.start].replace(/^\d+/, String(++k));
+  }
+  ls.splice(gone.start, gone.end - gone.start);
+  return ls.join('\n');
+}
+
+// DeskItem is one thing on the desk: a numbered item in the doc, a task
+// waiting on the person, a PR ready to merge, or an open decision.
+export type DeskItem =
+  | { kind: 'doc'; index: number; text: string; pr?: string }
+  | { kind: 'task'; run_id: string; task: string; effort: string; state: string; reason?: string; why?: string; href: string }
+  | { kind: 'pr'; url: string; run_id: string; task: string; effort: string }
+  | ({ kind: 'decision' } & OpenDecision);
+
+// deskItems puts the desk together: the doc's items, then tasks waiting on
+// the person with no lead on them, or that a lead left for them, then PRs
+// of runs that succeeded and aren't done, merged or closed, then open
+// decisions. A PR the doc names shows once, as the doc's item.
+export function deskItems(d: {
+  doc?: string;
+  done?: string[];
+  waiting: Waiting[];
+  runs: Run[];
+  decisions: OpenDecision[];
+}): DeskItem[] {
+  const entries = d.doc ? parseDesk(d.doc).items : [];
+  const items: DeskItem[] = entries.map((e, index) => ({ kind: 'doc', index, text: e.text, ...(e.pr ? { pr: e.pr } : {}) }));
+  for (const w of d.waiting) {
+    if (w.pending || w.lead === 'asked') continue;
+    items.push({
+      kind: 'task',
+      run_id: w.run_id,
+      task: w.task,
+      effort: w.effort,
+      state: w.state,
+      ...(w.reason ? { reason: w.reason } : {}),
+      ...(w.why ? { why: w.why } : {}),
+      href: `/?run=${encodeURIComponent(w.run_id)}`,
+    });
+  }
+  const seen = new Set([...(d.done ?? []), ...entries.flatMap((e) => (e.pr ? [e.pr] : []))]);
+  for (const r of [...d.runs].sort((a, b) => a.updated_at.localeCompare(b.updated_at))) {
+    const url = r.pr && prIn(r.pr) === r.pr.trim() ? r.pr.trim() : undefined;
+    if (r.status !== 'succeeded' || r.pr_state || !url || seen.has(url)) continue;
+    seen.add(url);
+    items.push({ kind: 'pr', url, run_id: r.run_id, task: r.task, effort: r.effort });
+  }
+  for (const x of d.decisions) items.push({ kind: 'decision', ...x });
+  return items;
+}
+
+// deskCount is the nav's badge: everything on the desk, doc and live.
+export const deskCount = (items: DeskItem[]) => items.length;
+
+// donePrs reads DESK_DONE's list; anything else reads as none.
+export function donePrs(body: string | undefined): string[] {
+  try {
+    const prs = (JSON.parse(body ?? '') as { prs?: unknown }).prs;
+    return Array.isArray(prs) ? prs.filter((p): p is string => typeof p === 'string') : [];
+  } catch {
+    return [];
+  }
+}
