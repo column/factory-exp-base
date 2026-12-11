@@ -577,6 +577,13 @@ type Folded = { run: Run; steps: Step[]; open: Map<number, Turn> };
 export const INTERVENTION = 'intervention';
 export const PR_MERGED = 'pr_merged';
 
+// LEAD_STALLED is the conductor's note that it told the project's lead a
+// turn of the run is stalled: not a step of the run, and it must not move
+// it. LEAD_STOP starts the reason of a stop the lead asked for, which isn't
+// the person stepping in.
+export const LEAD_STALLED = 'lead_stalled';
+export const LEAD_STOP = "stopped by the project's lead";
+
 // fold applies one event to a run and its history.
 function fold(f: Folded, row: EventRow) {
   const ev = (row.data ?? {}) as EventData;
@@ -589,6 +596,7 @@ function fold(f: Folded, row: EventRow) {
     if (mine && ev.kind === 'closed_pr') r.pr_state = 'closed';
     return;
   }
+  if (row.type === LEAD_STALLED) return;
   if (at) r.updated_at = at;
   r.status = 'running';
   delete r.wait_seq;
@@ -740,7 +748,7 @@ export function stepIns(events: EventRow[]): StepIn[] {
     for (const _ of row.type === 'turn_finished' ? (ev.result?.interventions ?? []) : []) {
       out.push({ run_id: row.run_id, recipe: r.recipe, state: ev.state ?? r.state, kind: 'session' });
     }
-    if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason) {
+    if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason && !ev.reason.startsWith(LEAD_STOP)) {
       out.push({ run_id: row.run_id, recipe: r.recipe, state: r.state, kind: 'stop' });
     }
   }
@@ -810,7 +818,7 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
         const more = people.length > 1 ? ` (+${people.length - 1} more)` : '';
         add('interrupt', at, `in turn ${ev.turn ?? ''} (${ev.state ?? state}): ${people[0]}${more}`);
       }
-      if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason) add('interrupt', at, ev.reason);
+      if (row.type === 'run_ended' && ev.end === 'cancelled' && ev.reason && !ev.reason.startsWith(LEAD_STOP)) add('interrupt', at, ev.reason);
       if (row.type === 'run_ended' && (ev.end === 'failed' || ev.end === 'exhausted')) {
         add('failed', at, `${ev.end}${ev.reason ? `: ${ev.reason}` : ''}`);
       }
@@ -870,12 +878,31 @@ const startBody = z.object({
   by: z.literal(LEAD).optional(),
 });
 
+const stopBody = z.object({
+  kind: z.literal('stop'),
+  run_id: z.string().regex(runIdPattern),
+  note: z.string().max(4000).optional(),
+  by: z.literal(LEAD).optional(),
+});
+
 // POST /api/requests: a request from outside the pages, such as a project's
 // lead's. A start runs a recipe on a task, filed under a project and in its
-// repo, and returns the new task's id. An answer must answer the wait the
-// run is in now, with an outcome the step takes; the first answer wins, so
-// one is refused while another is pending or once the run moved on.
+// repo, and returns the new task's id. A stop ends a task that hasn't ended.
+// An answer must answer the wait the run is in now, with an outcome the step
+// takes; the first answer wins, so one is refused while another is pending
+// or once the run moved on.
 export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
+  const stop = stopBody.safeParse(body);
+  if (stop.success) {
+    const { run_id, note, by } = stop.data;
+    const [events, pending] = await Promise.all([repo.events(owner, run_id), repo.pendingRequests(owner)]);
+    const run = history(events)?.run;
+    if (!run) return { status: 404, body: { error: 'no such task' } };
+    if (run.status !== 'running' && run.status !== 'waiting') return { status: 409, body: { error: `the task already ended: ${run.status}` } };
+    if (pending.some((q) => q.run_id === run_id && q.kind === 'stop')) return { status: 409, body: { error: 'the task already has a stop on its way' } };
+    await repo.addRequest(owner, 'stop', run_id, { note: note ?? '', ...(by ? { by } : {}) });
+    return { status: 202, body: { ok: true } };
+  }
   const s = startBody.safeParse(body);
   if (s.success) {
     const { recipe, task, project, by } = s.data;

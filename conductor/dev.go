@@ -304,8 +304,8 @@ func deriveRuns(events []devEvent) []Run {
 			Kind string `json:"kind"`
 			PR   string `json:"pr"`
 		}
-		if json.Unmarshal(row.Data, &ev) != nil {
-			continue
+		if row.Type == leadStalled || json.Unmarshal(row.Data, &ev) != nil {
+			continue // a note on the run, not a step of it
 		}
 		i, ok := at[row.RunID]
 		if !ok {
@@ -326,6 +326,9 @@ func deriveRuns(events []devEvent) []Run {
 			continue // doesn't move the run
 		}
 		r.Status, r.WaitSeq = "running", 0
+		if !ev.Time.IsZero() {
+			r.Updated = ev.Time.UTC().Format(time.RFC3339Nano)
+		}
 		switch ev.Type {
 		case runner.RunStarted:
 			r.Recipe, r.Task, r.Effort = ev.Recipe, ev.Task, ev.Effort
@@ -333,12 +336,25 @@ func deriveRuns(events []devEvent) []Run {
 			r.State, r.Reason = ev.State, ev.Reason
 		case runner.Waiting:
 			r.Status, r.WaitSeq, r.Reason = "waiting", ev.Seq, ev.Reason
+		case runner.TurnStarted:
+			r.Turn = &RunTurn{Turn: ev.Turn, State: ev.State, Role: ev.Role, Provider: ev.Provider, Command: ev.Command,
+				Started: ev.Time.UTC().Format(time.RFC3339Nano), Status: "starting"}
+		case runner.TurnHandle:
+			if t := r.Turn; t != nil && t.Turn == ev.Turn {
+				t.Status, t.Session = "running", ev.Session
+				if ev.Handle != nil {
+					t.Session, t.URL = cmp.Or(t.Session, ev.Handle.Session), ev.Handle.URL
+				}
+			}
 		case runner.TurnFinished:
+			if r.Turn != nil && r.Turn.Turn == ev.Turn {
+				r.Turn = nil
+			}
 			if ev.Result != nil && ev.Result.Fields["pr"] != "" && ev.Result.Fields["pr"] != r.PR {
 				r.PR, r.PRState = ev.Result.Fields["pr"], "" // a new PR, checked afresh
 			}
 		case runner.RunEnded:
-			r.Status, r.Reason = ev.End, ev.Reason
+			r.Status, r.Reason, r.Turn = ev.End, ev.Reason, nil
 		}
 	}
 	return runs
@@ -401,7 +417,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 			if json.Unmarshal(row.Data, &ev) != nil {
 				continue
 			}
-			if !prCheckEvent(ev.Type) && !ev.Time.IsZero() {
+			if !prCheckEvent(ev.Type) && ev.Type != leadStalled && !ev.Time.IsZero() {
 				updated = ev.Time
 			}
 			switch ev.Type {
@@ -429,7 +445,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 			case runner.RunEnded:
 				ended = true
 				switch {
-				case ev.End == "cancelled" && ev.Reason != "":
+				case ev.End == "cancelled" && ev.Reason != "" && !strings.HasPrefix(ev.Reason, leadStop):
 					add("interrupt", ev.Time, ev.Reason, run.PR)
 				case ev.End == "failed" || ev.End == "exhausted":
 					add("failed", ev.Time, strings.TrimSuffix(ev.End+": "+ev.Reason, ": "), run.PR)
