@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Kbd } from '@/components/ui/kbd';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -12,18 +12,21 @@ export type Mode = { value: string; label: string; body: React.ReactNode };
 // a field or the chat's frame, and the last mode is kept per panel (key) in
 // this browser; initial, from the page's ?tab=, wins over it. A mode mounts
 // the first time it's shown and stays mounted, so the chat's frame keeps
-// its place while another mode is up.
+// its place while another mode is up. Remount it (key it) for another
+// panel or ?tab=.
 export function PanelModes({ modes, storageKey, initial }: { modes: Mode[]; storageKey: string; initial?: string }) {
   const valid = (v?: string | null) => (v && modes.some((m) => m.value === v) ? v : undefined);
   const [mode, setMode] = useState(valid(initial) ?? modes[0].value);
   const [seen, setSeen] = useState(() => new Set([mode]));
   const key = `factory-mode:${storageKey}`;
+  const keyRef = useRef(key);
+  keyRef.current = key;
 
   const pick = (v: string) => {
     setMode(v);
     setSeen((s) => (s.has(v) ? s : new Set(s).add(v)));
     try {
-      localStorage.setItem(key, v);
+      localStorage.setItem(keyRef.current, v);
     } catch {
       // kept for this panel only
     }

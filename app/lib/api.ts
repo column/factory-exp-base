@@ -183,6 +183,11 @@ export interface Repo {
   // renameAgent sets an agent's name, or clears it with null; false when
   // the owner has no such agent.
   renameAgent(owner: string, id: number, name: string | null): Promise<boolean>;
+  // eventsOf returns the given runs' events of the given types, in order.
+  eventsOf(owner: string, runIds: string[], types: string[]): Promise<EventRow[]>;
+  // leadStarts returns the start requests a lead made in a project (marked
+  // by: lead, under the project's name), oldest first.
+  leadStarts(owner: string, project: string): Promise<RequestRow[]>;
   // writesBy returns the latest writes, renames and deletes to notes by
   // one writer ('agent:<id>'), newest first.
   writesBy(owner: string, by: string, limit: number): Promise<NoteWrite_[]>;

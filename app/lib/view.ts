@@ -244,7 +244,7 @@ export type ActivityItem =
 // requests marked by a lead in its project, made while it was the
 // project's newest lead; its questions are the asks put to it, with the
 // answer it gave (the first answer by a lead after the wait) or why it
-// left the question. events holds the asked runs' events.
+// left the question. events holds the asked runs' waits and answers.
 export function activity(
   agent: Agent,
   agents: Agent[],
@@ -259,16 +259,23 @@ export function activity(
   const runOf = (id: string) => runs.find((r) => r.run_id === id);
   const project = projects.find((p) => p.id === agent.project_id);
   if (project && agent.role === LEAD) {
-    const leads = agents.filter((a) => a.role === LEAD && a.project_id === project.id);
+    const leads = agents
+      .filter((a) => a.role === LEAD && a.project_id === project.id)
+      .sort((a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id - b.id);
     for (const q of requests) {
       const d = (q.data ?? {}) as { by?: string; effort?: string };
       if (q.kind !== 'start' || d.by !== LEAD || d.effort !== project.name || !q.run_id) continue;
-      const then = leads.filter((a) => a.created_at <= q.created_at).at(-1) ?? leads[0];
+      // The project's newest lead when the start was made; none yet, no one.
+      const then = leads.filter((a) => a.created_at <= q.created_at).at(-1);
       if (then?.id === agent.id) out.push({ kind: 'started', at: q.created_at, run_id: q.run_id, run: runOf(q.run_id) });
     }
   }
   for (const a of asks.filter((a) => a.agent_id === agent.id)) {
-    const ans = events.find((e) => e.run_id === a.run_id && e.type === 'answer' && e.seq > a.wait_seq && (e.data as { by?: string })?.by);
+    // Its answer is a lead's answer to this wait: after it, before the
+    // run's next wait.
+    const later = events.filter((e) => e.run_id === a.run_id && e.seq > a.wait_seq);
+    const next = later.find((e) => e.type === 'waiting')?.seq ?? Infinity;
+    const ans = later.find((e) => e.type === 'answer' && e.seq < next && (e.data as { by?: string })?.by === LEAD);
     const d = (ans?.data ?? {}) as { outcome?: string; note?: string };
     out.push({
       kind: 'asked',

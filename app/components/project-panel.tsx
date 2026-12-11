@@ -11,7 +11,8 @@ import { homeSession, type Agent, type BriefNote, type NoteInfo, type Project, t
 // ProjectPanel is a project opened beside the page: what it's for, its lead
 // and repo, and one mode at a time, Brief first: its brief as its lead keeps
 // it, the lead's chat, its tasks, and its notebook. leadName is the lead's
-// name, renamed in place; the panel opens on the project's last mode.
+// name, renamed in place; tab opens a mode by name, else the panel opens
+// on the project's last mode.
 export function ProjectPanel({
   project,
   lead,
@@ -22,6 +23,7 @@ export function ProjectPanel({
   runs,
   older,
   now,
+  tab,
 }: {
   project: Project;
   lead?: Agent;
@@ -32,6 +34,7 @@ export function ProjectPanel({
   runs: Run[];
   older: number;
   now: Date;
+  tab?: string;
 }) {
   const url = homeSession(lead?.session_id);
   return (
@@ -56,6 +59,7 @@ export function ProjectPanel({
       </SheetHeader>
       <PanelModes
         storageKey={`project:${project.id}`}
+        initial={tab}
         modes={[
           {
             value: 'brief',

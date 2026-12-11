@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import type { Agent, Ask, BriefNote, EventRow, NoteWrite_, Heartbeat, Note, NoteInfo, NoteVersion, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
 import { agents, asks, events, heartbeats, notes, noteVersions, projects, recipes, requests } from '@/lib/app-schema';
@@ -223,6 +223,30 @@ export const dbRepo: Repo = {
     // mysql2 connects with FOUND_ROWS, so an unchanged name still counts.
     const [res] = await getAppDb().update(agents).set({ name }).where(and(eq(agents.id, id), eq(agents.owner, owner)));
     return res.affectedRows > 0;
+  },
+
+  async eventsOf(owner, runIds, types): Promise<EventRow[]> {
+    if (!runIds.length || !types.length) return [];
+    return getAppDb()
+      .select(eventColumns)
+      .from(events)
+      .where(and(eq(events.owner, owner), inArray(events.runId, runIds), inArray(events.type, types)))
+      .orderBy(asc(events.id));
+  },
+
+  leadStarts(owner, project): Promise<RequestRow[]> {
+    return getAppDb()
+      .select(requestColumns)
+      .from(requests)
+      .where(
+        and(
+          eq(requests.owner, owner),
+          eq(requests.kind, 'start'),
+          sql`json_unquote(json_extract(${requests.data}, '$.by')) = 'lead'`,
+          sql`json_unquote(json_extract(${requests.data}, '$.effort')) = ${project}`,
+        ),
+      )
+      .orderBy(asc(requests.id));
   },
 
   writesBy(owner, by, limit): Promise<NoteWrite_[]> {

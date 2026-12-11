@@ -159,6 +159,14 @@ function memRepo(): Repo {
       if (a) a.name = name;
       return !!a;
     },
+    async eventsOf(owner, runIds, types) {
+      return events.filter((e) => e.owner === owner && runIds.includes(e.run_id) && types.includes(e.type)).map(strip);
+    },
+    async leadStarts(owner, project) {
+      return requests
+        .filter((q) => q.owner === owner && q.kind === 'start' && (q.data as { by?: string }).by === 'lead' && (q.data as { effort?: string }).effort === project)
+        .map(strip);
+    },
     async writesBy(owner, by, limit) {
       return versions
         .filter((v) => v.owner === owner && v.by === by)
@@ -872,10 +880,12 @@ test("an agent's activity: tasks it started, questions it answered or left, and 
   await add(1, 'run_started', { recipe: 'heartbeat', task: 'Say hi', effort: 'Pay' });
   await add(2, 'waiting', { state: 'you' });
   await add(3, 'answer', { state: 'you', outcome: 'done', note: 'looks alive', by: 'lead' });
+  await add(4, 'waiting', { state: 'you' });
+  await add(5, 'answer', { state: 'you', outcome: 'later', by: 'lead' }); // another wait's
   await repo.addAsk('ann', run_id, 2, lead.id);
   await putNote(repo, 'ann', { scope: 'project:1', name: 'brief', body: 'Now: x', by: lead.id });
   const events = await repo.events('ann');
-  const items = activity(lead, await repo.agents('ann'), await repo.projects('ann'), deriveRuns(events), await repo.recentRequests('ann', 500), await repo.asks('ann'), events, await repo.writesBy('ann', `agent:${lead.id}`, 50));
+  const items = activity(lead, await repo.agents('ann'), await repo.projects('ann'), deriveRuns(events), await repo.leadStarts('ann', 'Pay'), await repo.asks('ann'), await repo.eventsOf('ann', [run_id], ['waiting', 'answer']), await repo.writesBy('ann', `agent:${lead.id}`, 50));
   assert.deepEqual(items.map((i) => i.kind).sort(), ['asked', 'started', 'wrote']);
   const asked = items.find((i) => i.kind === 'asked');
   assert.deepEqual(asked?.kind === 'asked' && asked.answered, { outcome: 'done', note: 'looks alive' });

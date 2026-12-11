@@ -5,7 +5,7 @@ import { ProjectPanel } from '@/components/project-panel';
 import { RunPanel } from '@/components/run-panel';
 import { SideSheet } from '@/components/side-sheet';
 import { TurnPanel } from '@/components/turn-panel';
-import { agentName, history, leadOf, runIdPattern, type Agent, type Project, type RecipeInfo, type RequestRow, type Run } from '@/lib/api';
+import { agentName, history, LEAD, leadOf, runIdPattern, type Agent, type Project, type RecipeInfo, type RequestRow, type Run } from '@/lib/api';
 import { dbRepo } from '@/lib/repo';
 import { activity, lanes } from '@/lib/view';
 
@@ -68,25 +68,26 @@ export async function Panels({
   }
   const agent = agents.find((a) => String(a.id) === open.agent);
   if (agent) {
-    const [requests, asks, writes] = await Promise.all([
-      dbRepo.recentRequests(owner, 500),
+    const project = projects.find((p) => p.id === agent.project_id);
+    const [starts, asks, writes] = await Promise.all([
+      project && agent.role === LEAD ? dbRepo.leadStarts(owner, project.name) : Promise.resolve([]),
       dbRepo.asks(owner),
       dbRepo.writesBy(owner, `agent:${agent.id}`, 100),
     ]);
-    // The events of the tasks it was asked about, for its answers.
-    const asked = [...new Set(asks.filter((a) => a.agent_id === agent.id).map((a) => a.run_id))].slice(-50);
-    const events = (await Promise.all(asked.map((r) => dbRepo.events(owner, r)))).flat();
+    // The waits and answers of the tasks it was asked about, for its answers.
+    const asked = [...new Set(asks.filter((a) => a.agent_id === agent.id).map((a) => a.run_id))];
+    const events = await dbRepo.eventsOf(owner, asked, ['waiting', 'answer']);
     return (
       <SideSheet param="agent" wide overChat={overChat}>
         <AgentPanel
-          key={agent.id}
+          key={`${agent.id}:${open.tab ?? ''}`}
           agent={agent}
           projects={projects}
           notes={await dbRepo.notes(owner, `agent:${agent.id}`)}
           who={who}
           tab={open.tab}
           brief={await briefOf(`agent:${agent.id}`)}
-          activity={activity(agent, agents, projects, runs, requests, asks, events, writes)}
+          activity={activity(agent, agents, projects, runs, starts, asks, events, writes)}
           now={now}
         />
       </SideSheet>
@@ -99,7 +100,9 @@ export async function Panels({
     return (
       <SideSheet param="proj" wide overChat={overChat}>
         <ProjectPanel
+          key={`${project.id}:${open.tab ?? ''}`}
           project={project}
+          tab={open.tab}
           lead={lead}
           leadName={lead ? <AgentName id={lead.id} name={agentName(lead, projects)} /> : undefined}
           notes={await dbRepo.notes(owner, `project:${project.id}`)}
