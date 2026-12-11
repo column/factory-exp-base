@@ -24,6 +24,9 @@ const ITEM =
 export function Nav() {
   const pathname = usePathname();
   const router = useRouter();
+  // A window opened straight onto a page has nothing to go back to; Back
+  // goes to the Chief of staff page then.
+  const back = () => (window.history.length > 1 ? router.back() : router.push('/'));
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(shareUrl(window.location.href));
@@ -43,7 +46,7 @@ export function Nav() {
             <button
               type="button"
               aria-label="Back"
-              onClick={() => router.back()}
+              onClick={back}
               className={cn(ITEM, 'hidden [@media(display-mode:standalone)]:grid')}
             >
               <ArrowLeft className="size-4" />
