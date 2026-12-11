@@ -107,7 +107,8 @@ Merging to main is the only step. Each tick:
   schedule runs this script from) and `bin/conductor` move to it, and the
   watcher restarts into the new binary. Otherwise the last good engine,
   binary and watcher keep running, `state/engine-failed` holds the commit
-  and the end of the output, and the next tick tries again.
+  and the end of the output. That commit isn't checked again: the next one
+  on main is, so an idle box builds and tests nothing.
 - **Deploys the factory app from the engine's `app/`** when its git tree
   differs from what the app runs, if `engine_ref` is `main` and the person
   owns the app. It uploads `git archive HEAD:app` through

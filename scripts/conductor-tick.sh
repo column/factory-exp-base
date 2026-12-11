@@ -19,6 +19,7 @@ main() {
 	person=${1:?usage: conductor-tick.sh OWNER/REPO}
 	home=${FACTORY_HOME:-$PWD/factory}
 	mkdir -p "$home/bin" "$home/state"
+	busy
 	# The watcher reads person/ in its passes, so check it out under the lock
 	# a pass holds: a pass never sees a recipe half-written.
 	locked sync_repo "$person" "$home/person" HEAD
@@ -34,12 +35,18 @@ main() {
 # second checkout, so a bad commit reaches neither engine/, which this script
 # runs from, nor bin/. A failure keeps the last good engine and binary (and
 # the watcher on it), and leaves the commit, the one still running and the
-# end of the output in state/engine-failed for the tick to report. The next
-# tick tries again, in case it was a flake.
+# end of the output in state/engine-failed for the tick to report. A commit
+# that failed isn't checked again: only a new commit on main is, so an idle
+# box builds and tests nothing. (To retry a flake, remove engine-failed.)
 update_engine() {
 	sync_repo "$1" "$home/candidate" "$2"
 	commit=$(git -C "$home/candidate" rev-parse HEAD)
 	if [ -x "$bin" ] && [ "$commit" = "$(git -C "$home/engine" rev-parse HEAD 2>/dev/null)" ]; then
+		return
+	fi
+	failed=$(sed -n 1p "$home/state/engine-failed" 2>/dev/null || true)
+	if [ -x "$bin" ] && [ -n "$failed" ] && [ "${commit#"$failed"}" != "$commit" ]; then
+		echo "engine: $failed failed its checks; staying on the last good build until main moves" >&2
 		return
 	fi
 	# Chained with &&: set -e doesn't apply inside a condition. -o: a plain
@@ -77,13 +84,35 @@ update_engine() {
 watcher() {
 	pid=$(cat "$home/state/watch.pid" 2>/dev/null || true)
 	if [ -n "$pid" ] && ps -p "$pid" -o args= 2>/dev/null | grep -q 'conductor watch'; then
-		echo "watcher: running as pid $pid"
+		echo "watcher: running as pid $pid$(cpu "$pid")"
 		return
 	fi
 	set -- nohup "$bin" watch -repo "$home/person" -state "$home/state"
 	if command -v setsid >/dev/null; then set -- setsid "$@"; fi
 	"$@" </dev/null >>"$home/state/watch.log" 2>&1 &
 	echo "watcher: started, logging to $home/state/watch.log"
+}
+
+# cpu says how much CPU a process and the children it has reaped (the
+# watcher's calls to the app) have used, and for how long it has run.
+cpu() {
+	[ -r "/proc/$1/stat" ] || return 0
+	ticks=$(sed 's/.*) //' "/proc/$1/stat" | awk '{ print $12 + $13 + $14 + $15 }')
+	hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+	echo ", $((${ticks:-0} / hz))s of CPU in $(ps -o etime= -p "$1" | tr -d ' ')"
+}
+
+# busy lists this box's busiest processes when its load is above its CPU
+# count. The load can be the whole machine's, shared with other sessions;
+# the list is what this session can see. Names only: arguments can hold
+# secrets.
+busy() {
+	[ -r /proc/loadavg ] || return 0
+	read -r load _ </proc/loadavg
+	cpus=$(nproc 2>/dev/null || echo 1)
+	[ "${load%.*}" -ge "$cpus" ] || return 0
+	echo "box: load $load on $cpus CPUs; the busiest processes here:"
+	ps -eo pid=,pcpu=,time=,etime=,comm= --sort=-pcpu | head -n 5
 }
 
 # locked runs a command holding state/tick.lock, the flock every conductor
