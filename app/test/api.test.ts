@@ -11,6 +11,7 @@ import {
   type Run,
   getEvents,
   getRecipes,
+  getSchema,
   getRequests,
   getRuns,
   history,
@@ -74,6 +75,9 @@ function memRepo(): Repo {
     },
     async putRecipes(owner, list) {
       recipes.set(owner, list);
+    },
+    async migrated() {
+      return 1797014694779;
     },
     async heartbeats(owner) {
       return [...beats].filter(([k]) => k.startsWith(owner + ' ')).map(([, b]) => b);
@@ -469,4 +473,10 @@ test('only GitHub PR links become links', () => {
   assert.equal(prUrl('javascript:alert(1)'), undefined);
   assert.equal(prUrl('https://github.com.evil.io/a/b/pull/1'), undefined);
   assert.equal(prUrl('12'), undefined);
+});
+
+test('the schema endpoint says which migration the database has, for holding back an app that needs a newer one', async () => {
+  const res = await getSchema(memRepo());
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { latest: 1797014694779 });
 });

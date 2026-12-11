@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, desc, eq, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
 
 import type { EventRow, Heartbeat, Project, RecipeInfo, Repo, RequestRow } from '@/lib/api';
 import { events, heartbeats, projects, recipes, requests } from '@/lib/app-schema';
@@ -20,6 +20,14 @@ const eventColumns = { run_id: events.runId, seq: events.seq, type: events.type,
 
 // dbRepo is the Repo over internal_apps_db.
 export const dbRepo: Repo = {
+  async migrated() {
+    const [rows] = (await getAppDb().execute(sql`select max(created_at) as latest from __drizzle_migrations`)) as unknown as [
+      { latest: string | number | null }[],
+    ];
+    const latest = rows[0]?.latest;
+    return latest == null ? null : Number(latest);
+  },
+
   events(owner, runId): Promise<EventRow[]> {
     const q = getAppDb().select(eventColumns).from(events);
     return runId

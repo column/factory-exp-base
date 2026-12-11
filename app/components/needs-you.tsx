@@ -5,15 +5,23 @@ import { homeUrl, type RequestRow } from '@/lib/api';
 import { ago, type NeedsYou as Needs } from '@/lib/view';
 
 // NeedsYou lists what waits on the person, at the top of the command view
-// and only when there is something: tasks to answer, tasks that failed or
-// ran out of turns, and requests the conductor could not apply.
-export function NeedsYou({ needs, now }: { needs: Needs; now: Date }) {
+// and only when there is something: what holds the factory back (a failed
+// tick, an engine commit that failed its checks, an app version that didn't
+// build or waits on a migration), tasks to answer, tasks that failed or ran
+// out of turns, and requests the conductor could not apply.
+export function NeedsYou({ needs, now, failed, since }: { needs: Needs; now: Date; failed?: string; since?: Date }) {
   const { waiting, ended, refused } = needs;
-  if (waiting.length + ended.length + refused.length === 0) return null;
+  if (!failed && waiting.length + ended.length + refused.length === 0) return null;
   return (
     <section className="space-y-2">
       <h2 className="text-headline-sm">Needs you</h2>
       <div className="divide-y rounded-lg border">
+        {failed ? (
+          <div className="space-y-1 p-3">
+            <Title task="The factory needs a look" detail="its last tick reported this" when={since ? ago(since, now) : '–'} bad />
+            <pre className="max-h-48 overflow-auto rounded bg-muted p-2 font-mono text-[12px] whitespace-pre-wrap text-destructive">{failed}</pre>
+          </div>
+        ) : null}
         {waiting.map((r) => (
           <RunRow key={r.run_id} run={r.run_id} point={homeUrl(r.point?.url)} className="space-y-2 rounded-none p-3">
             <Title task={r.task} detail={`${r.recipe} · waiting at ${r.state}${r.effort ? ` · ${r.effort}` : ''}`} when={ago(r.updated_at, now)} />

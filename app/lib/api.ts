@@ -60,6 +60,8 @@ export type Project = { id: number; name: string; brief: string; lead_session_id
 // Repo is the app's tables. Every method reads or writes only the given
 // owner's rows.
 export interface Repo {
+  // migrated is the journal time of the newest migration the database has.
+  migrated(): Promise<number | null>;
   // events returns the owner's events, or one run's, in the order written.
   events(owner: string, runId?: string): Promise<EventRow[]>;
   // addEvent returns false when the run already has an event with that seq.
@@ -214,6 +216,13 @@ export async function putRecipes(repo: Repo, owner: string, body: unknown): Prom
     }),
   );
   return ok({ ok: true });
+}
+
+// GET /api/schema: the newest migration the database has, so the tick
+// holds back an app that needs one the person hasn't run yet. Apps can't
+// change their own schema.
+export async function getSchema(repo: Repo): Promise<Result> {
+  return ok({ latest: await repo.migrated() });
 }
 
 // GET /api/recipes

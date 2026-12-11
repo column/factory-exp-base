@@ -96,6 +96,8 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/recipes":
 		out = map[string]any{"recipes": st.Recipes}
+	case route == "GET /api/schema":
+		out = map[string]any{"latest": nil} // a file has no migrations
 	case route == "PUT /api/heartbeat":
 		var in struct{ Source string }
 		if err := json.Unmarshal(body, &in); err != nil || (in.Source != "tick" && in.Source != "watch") {

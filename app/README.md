@@ -50,6 +50,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max and transitions, as your conductor last posted them |
 | `PUT /api/heartbeat` | One tick or watcher pass: `{source, duration_ms, interval_s, error}` |
+| `GET /api/schema` | The newest migration the database has, so the tick holds back an app that needs a newer one |
 | `GET /api/events?run=` | A run's event log |
 | `POST /api/events` | Appends one event; 409 when the run already has that seq |
 | `GET /api/runs` | One line per run, folded from the events |
@@ -93,16 +94,10 @@ npm run dev
 Schema changes: edit `lib/app-schema.ts`, then `npm run db:generate` and
 `npm run db:migrate` as `me`, which needs owner rights on `factory_exp`.
 
-## Catalog entry (draft)
+## Catalog entry
 
-```json
-{
-  "description": "Run your Factory from one view: projects, the tasks that need you, a map of every task along its workflow, and each workflow's steps.",
-  "details": "**What you can do**\n- Start a task from one of your workflows, in a project\n- See each project's tasks as lines along their workflow's steps\n- Answer a task waiting on you, with a note for its next turn, or stop it\n- Open a task's history and its agent's session in Home\n- See at a glance whether the factory is healthy\n- See each workflow's steps and where you step in most",
-  "aliases": ["factory", "factory tasks", "factory runs", "command view"],
-  "category": "Core Eng"
-}
-```
+`catalog.json` is the app's catalog entry. Each version the conductor
+uploads sends it, so edit it there when what the app does changes.
 
 ## Dependencies
 

@@ -1,0 +1,11 @@
+{
+  "description": "Run your Factory from one view: projects, the tasks that need you, a map of every task along its workflow, and each workflow's steps.",
+  "details": "**What you can do**\n- Start a task from one of your workflows, in a project\n- See each project's tasks as lines along their workflow's steps\n- Answer a task waiting on you, with a note for its next turn, or stop it\n- Open a task's history and its agent's session in Home\n- See at a glance whether the factory is healthy\n- See each workflow's steps and where you step in most",
+  "aliases": [
+    "factory",
+    "factory tasks",
+    "factory runs",
+    "command view"
+  ],
+  "category": "Core Eng"
+}
