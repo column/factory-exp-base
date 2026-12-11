@@ -6,6 +6,10 @@ Check that the change does what the task asks, and look for bugs, missing
 tests, and anything that breaks callers. Read the diff against the base and
 the code around it.
 
+Don't install dependencies or re-run the build or the whole test suite:
+the checks step and the builder's report cover them. Run one narrow test
+only to confirm a specific suspicion, and say so in your note.
+
 - approve: the change is correct and complete, and you found nothing that
   must change.
 - changes: something must change. List each finding in your note, most
