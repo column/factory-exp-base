@@ -565,3 +565,18 @@ test('a lead\'s answer is not a step-in, and the history says who answered', () 
   const a = history(events)!.steps.find((s) => s.kind === 'answer');
   assert.equal(a?.kind === 'answer' && a.by, 'lead');
 });
+
+test('a lead starts a task in its project through the API', async () => {
+  const repo = memRepo();
+  await repo.putRecipes('ann', fixture, []);
+  await repo.addProject('ann', 'docs', '', 'column/factory-exp-cyu');
+  const start = { kind: 'start', recipe: 'heartbeat', task: ' say hello ', project: 'docs', by: 'lead' };
+  assert.equal((await postRequest(repo, 'ann', { ...start, recipe: 'nope' })).status, 400);
+  assert.equal((await postRequest(repo, 'ann', { ...start, project: 'nope' })).status, 400);
+  assert.equal((await postRequest(repo, 'ann', { ...start, task: ' ' })).status, 400);
+  const r = await postRequest(repo, 'ann', start);
+  assert.equal(r.status, 202);
+  const { run_id } = r.body as { run_id: string };
+  const [q] = await repo.pendingRequests('ann');
+  assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
+});

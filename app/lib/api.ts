@@ -598,11 +598,31 @@ const answerBody = z.object({
   by: z.literal(LEAD).optional(),
 });
 
-// POST /api/requests: an answer from outside the pages, such as a project's
-// lead answering the question the conductor put to it. It must answer the
-// wait the run is in now, with an outcome the step takes; the first answer
-// wins, so one is refused while another is pending or once the run moved on.
-export async function postRequest(repo: Repo, owner: string, body: unknown): Promise<Result> {
+const startBody = z.object({
+  kind: z.literal('start'),
+  recipe: z.string().min(1).max(64),
+  task: z.string().trim().min(1).max(4000),
+  project: z.string().max(64).optional(),
+  by: z.literal(LEAD).optional(),
+});
+
+// POST /api/requests: a request from outside the pages, such as a project's
+// lead's. A start runs a recipe on a task, filed under a project and in its
+// repo, and returns the new task's id. An answer must answer the wait the
+// run is in now, with an outcome the step takes; the first answer wins, so
+// one is refused while another is pending or once the run moved on.
+export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
+  const s = startBody.safeParse(body);
+  if (s.success) {
+    const { recipe, task, project, by } = s.data;
+    const [recipes, projects] = await Promise.all([repo.recipes(owner), repo.projects(owner)]);
+    if (!recipes.some((r) => r.name === recipe)) return bad(`no recipe ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}`);
+    const p = project ? projects.find((x) => x.name === project) : undefined;
+    if (project && !p) return bad(`no project ${project}`);
+    const run_id = newRunId(now);
+    await repo.addRequest(owner, 'start', run_id, { recipe, task, effort: p?.name ?? '', repo: p?.repo ?? '', ...(by ? { by } : {}) });
+    return { status: 202, body: { ok: true, run_id } };
+  }
   const p = answerBody.safeParse(body);
   if (!p.success) return bad(p.error);
   const { run_id, wait_seq, outcome, note, by } = p.data;
