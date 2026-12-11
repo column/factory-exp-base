@@ -38,6 +38,10 @@ type Config struct {
 	// migration, or "off", where something else does and the tick neither
 	// uploads nor checks migrations.
 	AppDeploy string `yaml:"app_deploy"`
+	// SlackDM is "on" to register the chief of staff's session for the
+	// person's JPow DM, so it can message them in Slack, or "off" (the
+	// default).
+	SlackDM string `yaml:"slack_dm"`
 }
 
 // LoadConfig reads factory.yaml from a person's repo checkout.
@@ -61,6 +65,13 @@ func LoadConfig(repo string) (Config, error) {
 	case "conductor", "off":
 	default:
 		return c, fmt.Errorf("factory.yaml: app_deploy is %q; want conductor or off", c.AppDeploy)
+	}
+	switch c.SlackDM {
+	case "":
+		c.SlackDM = "off"
+	case "on", "off":
+	default:
+		return c, fmt.Errorf("factory.yaml: slack_dm is %q; want on or off", c.SlackDM)
 	}
 	return c, nil
 }
@@ -88,6 +99,9 @@ type Conductor struct {
 	Exec    Exec
 	// GH runs gh for the PR check each tick; nil skips the check.
 	GH Exec
+	// SlackDM registers the chief of staff's session for the person's
+	// JPow DM (slackdm.go).
+	SlackDM bool
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
@@ -201,10 +215,11 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 		return errors.Join(append(errs, fmt.Errorf("read requests: %w", err))...)
 	}
 	held := map[string]bool{} // runs whose request must be retried before they move
+	created := false          // an agent may have a new session
 	for _, req := range reqs {
 		var err error
 		if req.Kind == "create_agent" {
-			err = c.createAgent(ctx, req)
+			err, created = c.createAgent(ctx, req), true
 		} else {
 			err = c.apply(ctx, req, recipes)
 		}
@@ -240,6 +255,13 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	}
 	if err := c.askLeads(ctx, runs); err != nil {
 		errs = append(errs, err)
+	}
+	// Each tick, and as soon as an agent is created, so the chief can DM
+	// the person from its first turn.
+	if post || created {
+		if err := c.registerChief(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

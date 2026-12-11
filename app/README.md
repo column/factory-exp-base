@@ -185,6 +185,15 @@ npm run dev
 Schema changes: edit `lib/app-schema.ts`, then `npm run db:generate` and
 `npm run db:migrate` as `me`, which needs owner rights on `factory_exp`.
 
+## Settings
+
+- `FACTORY_SLACK_DM_URL`: the person's JPow DM in Slack, such as
+  `https://slack.com/app_redirect?app=<JPow app id>&team=<team id>`. When
+  it is set, the Chief of staff page's header has an "Open in Slack" link
+  there, where a message starting with `cos` reaches the chief of staff (who
+  can DM the person once factory.yaml has `slack_dm: on`; see
+  `docs/conductor.md`). Unset, or not an https URL, the link is hidden.
+
 ## Catalog entry
 
 `catalog.json` is the app's catalog entry. Each version the conductor

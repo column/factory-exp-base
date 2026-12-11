@@ -1192,6 +1192,20 @@ export function homeSession(id: string | null | undefined): string | undefined {
     : undefined;
 }
 
+// slackDmUrl is the "Open in Slack" link to the person's JPow DM, where a
+// message starting with `cos` reaches their chief of staff. It comes from
+// FACTORY_SLACK_DM_URL, and is undefined, hiding the link, when that is
+// unset or not an https URL.
+export function slackDmUrl(value: string | null | undefined): string | undefined {
+  const v = value?.trim();
+  if (!v) return undefined;
+  try {
+    return new URL(v).protocol === 'https:' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // homeUrl returns a turn's session link when it goes to Home, so a link a
 // provider recorded can't point the page anywhere else.
 export function homeUrl(url: string | null | undefined): string | undefined {

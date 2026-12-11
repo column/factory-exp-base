@@ -20,6 +20,7 @@ import {
   getRuns,
   history,
   homeSession,
+  slackDmUrl,
   homeUrl,
   agentInput,
   deriveRuns,
@@ -1012,4 +1013,15 @@ test('the PR check\'s events don\'t move a run: a waiting run stays waiting, an 
   const next = 'https://github.com/column/factory-exp-cyu/pull/8';
   await post(repo, 'ann', [ev(9, 'turn_finished', { turn: 2, result: { status: 'completed', fields: { pr: next } } }), ev(10, 'pr_merged', { pr })]);
   assert.deepEqual(pick(await runs(), 'pr', 'pr_state'), [{ pr: next }]);
+});
+
+test('the Open in Slack link shows only for an https FACTORY_SLACK_DM_URL', () => {
+  const url = 'https://slack.com/app_redirect?app=A123&team=T456';
+  assert.equal(slackDmUrl(url), url);
+  assert.equal(slackDmUrl(` ${url}\n`), url);
+  assert.equal(slackDmUrl(undefined), undefined);
+  assert.equal(slackDmUrl(''), undefined);
+  assert.equal(slackDmUrl('javascript:alert(1)'), undefined);
+  assert.equal(slackDmUrl('http://slack.com/app_redirect'), undefined);
+  assert.equal(slackDmUrl('not a url'), undefined);
 });

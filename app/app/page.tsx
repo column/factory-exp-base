@@ -1,4 +1,4 @@
-import { NotebookPen } from 'lucide-react';
+import { MessageSquare, NotebookPen } from 'lucide-react';
 
 import { AgentFrame } from '@/components/agent-frame';
 import { AgentName } from '@/components/agent-name';
@@ -9,7 +9,7 @@ import { Keys } from '@/components/keys';
 import { Panels } from '@/components/panels';
 import { ParamLink } from '@/components/param-link';
 import { NoDatabase, NoUser } from '@/components/unavailable';
-import { agentName, CHIEF, deriveRuns, homeSession } from '@/lib/api';
+import { agentName, CHIEF, deriveRuns, homeSession, slackDmUrl } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { TREE_WIDTH } from '@/lib/panes';
@@ -66,6 +66,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
   const url = homeSession(chief?.session_id);
   const name = chief ? agentName(chief, projects) : 'Chief of staff';
   const pulse = health(beats, now);
+  const slack = slackDmUrl(process.env.FACTORY_SLACK_DM_URL);
 
   return (
     <div className={`flex ${screen}`}>
@@ -77,6 +78,18 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
               {chief ? <AgentName key={name} id={chief.id} name={name} /> : name}
             </h1>
             {chief && chief.name ? <span className="shrink-0 text-paragraph-sm text-muted-foreground">Chief of staff</span> : null}
+            {slack ? (
+              <a
+                href={slack}
+                target="_blank"
+                rel="noreferrer"
+                title="DM JPow; start with `cos` to reach your chief of staff."
+                className="inline-flex shrink-0 items-center gap-1 self-center text-paragraph-sm text-muted-foreground hover:text-foreground"
+              >
+                <MessageSquare className="size-3.5" />
+                Open in Slack
+              </a>
+            ) : null}
           </div>
           {chief ? (
             <ParamLink

@@ -70,6 +70,30 @@ write new recipes in the person's repo when none fits. `conductor check
 fails when one doesn't load, so a lead can check a recipe before merging
 it.
 
+## The chief of staff in Slack
+
+With `slack_dm: on` in factory.yaml (the default is `off`), the conductor
+registers the chief of staff's session for the person's JPow DM
+(`conductor/slackdm.go`), so the chief can message them in Slack with
+`slack-api.py dm-owner`, and their replies in its threads reach it:
+
+```sh
+internalappsproxy-client --method PUT --data @- remoteagentapi /api/sessions/<chief session id>/slack-dm <<'EOF'
+{"username": "Factory · Chief of staff", "icon_emoji": ":factory:", "header": "From your factory: https://internalapps.column.com/factory-exp/"}
+EOF
+```
+
+Only the session's own requestor may register it, and each person has one
+registration, so only the chief's session is registered, never a lead's or
+a worker's. Each tick checks it, as does the pass that creates an agent;
+`state/slack-dm` remembers the session registered, so it is registered
+once, and again when the person's newest chief has a new session. A 404 or
+405 means the Sessions API doesn't have the route yet: the tick logs it and
+tries again next time, without failing. Turning `slack_dm` off removes the
+registration on the next tick. A top-level DM to JPow starting with `cos`
+reaches the chief in a new thread; the app's header links that DM when
+`FACTORY_SLACK_DM_URL` is set (`app/README.md`).
+
 ## Questions go to the lead first
 
 When a task waits on a person and its project has a lead, the conductor
