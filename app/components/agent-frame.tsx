@@ -1,5 +1,6 @@
 import { ArrowUpRight } from 'lucide-react';
 
+import { HomeFrame } from '@/components/home-frame';
 import { homeUrl } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -27,10 +28,9 @@ export function AgentFrame({
   if (!url) return null;
   return (
     <div className={cn('flex flex-col gap-1.5', className)}>
-      <iframe
+      <HomeFrame
         src={url}
         title={title}
-        loading="lazy"
         className={cn('w-full rounded-md border bg-background', fill ? 'min-h-0 flex-1' : 'h-[28rem]')}
       />
       <div className="flex items-center gap-4 text-paragraph-sm">
