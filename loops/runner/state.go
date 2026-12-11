@@ -26,6 +26,7 @@ type entry struct {
 	Role    string
 	Kind    string
 	Resumed bool
+	Infra   bool   // the turn never started, for infrastructure reasons
 	By      string // who answered, for an answer given on the person's behalf
 	Result  provider.Result
 }
@@ -68,6 +69,10 @@ func (s *state) apply(ev Event) {
 		if t := s.pending; t != nil && t.Turn == ev.Turn {
 			t.Handle, t.Session, t.Resumed = ev.Handle, ev.Session, ev.Resumed
 		}
+	case TurnRetry:
+		if t := s.pending; t != nil && t.Turn == ev.Turn {
+			t.Attempt, t.Error, t.RetryAt = ev.Attempt, ev.Error, ev.RetryAt
+		}
 	case TurnFinished:
 		t := s.pending
 		s.pending, s.phase = nil, phDone
@@ -75,7 +80,7 @@ func (s *state) apply(ev Event) {
 		if t.Role != "" {
 			kind = kindActor
 		}
-		s.history = append(s.history, entry{Turn: t.Turn, State: t.State, Role: t.Role, Kind: kind, Resumed: t.Resumed, Result: *ev.Result})
+		s.history = append(s.history, entry{Turn: t.Turn, State: t.State, Role: t.Role, Kind: kind, Resumed: t.Resumed, Infra: ev.Infra, Result: *ev.Result})
 		if r := ev.Result; t.Role != "" {
 			if r.Session != "" && r.Status == provider.Completed {
 				s.sessions[t.Role] = session{t.Provider, r.Session}

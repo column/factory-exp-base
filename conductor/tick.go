@@ -89,6 +89,9 @@ type Conductor struct {
 	Exec    Exec
 	// GH runs gh for the PR check each tick; nil skips the check.
 	GH Exec
+	// StartBackoff is the wait before each retry of an agent turn whose
+	// start failed on a transient error (retry.go); nil is startBackoff.
+	StartBackoff []time.Duration
 
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
@@ -559,9 +562,13 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 	if c.JPow != nil {
 		providers["jpow"] = c.JPow
 	}
+	backoff := c.StartBackoff
+	if backoff == nil {
+		backoff = startBackoff
+	}
 	return &runner.Runner{
 		ID: run, Dir: dir, Store: AppStore{App: c.App, Run: run, Dir: dir}, Recipe: rec, Out: c.Out,
-		Providers: providers,
+		Providers: providers, RetryStart: retryStart(backoff),
 	}, nil
 }
 

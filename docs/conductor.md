@@ -94,7 +94,17 @@ theirs, but marked `by: lead`: the runner records who answered, the next
 agent's hand-off says the note is the lead's, and the answer doesn't count
 as the person stepping in. When the lead is busy (its session refuses the
 message), the next pass asks again; a lead whose session has closed isn't
-asked. `PUT /api/asks` records each question, so it is asked once. Until
+asked: the next pass asks the project's next newest lead, if it has one.
+A lead's session that is gone (a 404) counts as closed. `PUT /api/asks`
+records each question, so it is asked once.
+
+When the task escalated because its turn could not start (an infra
+failure, see [Failed starts are retried](#failed-starts-are-retried)), the
+question says so: it is not a question about the work, the lead can answer
+`go` to try the step again, and an `Infra failure` section gives the error
+and each attempt with its time and error. The question goes to the person
+only when the lead leaves it for them, or when the task has no project or
+its project has no lead. Until
 the lead answers, Needs you shows the task "with lead"; the person can
 answer at any time, and the first answer wins: the app refuses an answer
 while another is pending or once the task moved on.
@@ -130,8 +140,9 @@ runner logs `turn_started`, hands the provider call to a goroutine, and the
 drive returns `starting`; the rest of the pass (other runs' turns and
 hand-offs, requests, questions to leads) goes on at once. When the call
 returns, the goroutine records the turn the same way an inline start does:
-`turn_handle`, or a failed turn (`start: ...`) that the runner retries. Script
-turns still start inline: their start is a fork.
+`turn_handle`, a retry of the start (see
+[Failed starts are retried](#failed-starts-are-retried)), or a failed turn.
+Script turns still start inline: their start is a fork.
 
 Until then the goroutine holds the run's `runs/<run>/drive.lock`, and every
 pass on the box, the watcher's or a tick's, skips the run and leaves its
@@ -145,6 +156,35 @@ ends or restarts into a new binary, so a start never outlives its process
 with its turn unrecorded. If the process is killed anyway, the kernel drops
 the lock, and the next pass finds the turn without a handle, calls it lost
 and runs it again as a new turn, as it always has.
+
+### Failed starts are retried
+
+A start fails when creating the session or sending it the hand-off fails.
+`conductor/retry.go` sorts the error (`Transient`):
+
+- **Transient**: HTTP 5xx, 408 and 429 from the Sessions API or the proxy, a
+  timeout (including the 5-minute deadline on creating a session or sending
+  its first message), and connections reset or refused. The proxy client
+  reports what it met only as text, so its wording counts too (`bad
+  gateway`, `connection reset`, ...).
+- **Permanent**: any other 4xx, and anything else, such as bad config.
+
+A transient failure is tried again as the same turn, up to four attempts,
+after about 15s, 45s and 2m (each with up to a fifth of jitter). Each retry
+is an event on the run, `turn_retry`, with the attempt, its error and
+`retry_at`, so `GET /api/events` shows it. The wait never blocks a pass:
+the start that failed records `turn_retry` and ends, and the first pass
+after `retry_at` makes the next attempt, in the background like any start.
+Since the schedule lives in the run's events, a restarted watcher or a tick
+picks it up where it was. The run's `drive.lock` keeps one live start per
+turn on the box, whether the tick's pass or the watcher's gets there first.
+
+When the attempts run out, or on a permanent error, the turn finishes as
+failed with `infra: true`, its detail the error and what was tried
+(`gave up after 4 attempts`, or `not retried`), and the run escalates at once
+as it does today, with the reason `<step>: infra failure: ...`. It is not
+also put through the retries of a failed turn. The question then goes to
+the project's lead (see [Questions go to the lead first](#questions-go-to-the-lead-first)).
 
 The hand-off's first line, `factory-turn: <task>/<turn>/<nonce>`, marks it as
 the factory's. Any other message in the session since the factory's last turn

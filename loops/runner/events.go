@@ -21,6 +21,7 @@ const (
 	StateEntered = "state_entered"
 	TurnStarted  = "turn_started" // logged before the provider starts anything
 	TurnHandle   = "turn_handle"  // the provider's handle for the started turn
+	TurnRetry    = "turn_retry"   // the turn's start failed and is tried again at retry_at
 	TurnFinished = "turn_finished"
 	LimitSpent   = "limit_spent"
 	Waiting      = "waiting"
@@ -54,6 +55,14 @@ type Event struct {
 	Deadline time.Time        `json:"deadline,omitzero"`
 	Command  string           `json:"command,omitempty"` // a script turn's command
 	Result   *provider.Result `json:"result,omitempty"`
+	// turn_finished: the turn never started, for infrastructure reasons, so
+	// the run escalates at once.
+	Infra bool `json:"infra,omitempty"`
+
+	// turn_retry: the failed attempt and its error, and when to try again
+	Attempt int       `json:"attempt,omitempty"`
+	Error   string    `json:"error,omitempty"`
+	RetryAt time.Time `json:"retry_at,omitzero"`
 
 	// answer
 	Outcome string `json:"outcome,omitempty"`

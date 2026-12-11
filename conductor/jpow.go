@@ -212,9 +212,19 @@ func (j *JPow) Start(ctx context.Context, in provider.Handoff) (provider.Handle,
 	defer cancel()
 	id, err := j.API.Create(sctx)
 	if err != nil {
-		return provider.Handle{}, fmt.Errorf("create a session: %w", err)
+		return provider.Handle{}, fmt.Errorf("create a session: %w", timedOut(sctx, err))
 	}
-	return j.send(sctx, id, "", in)
+	h, err := j.send(sctx, id, "", in)
+	return h, timedOut(sctx, err)
+}
+
+// timedOut adds the deadline to an error a call met once ctx ran out, which
+// the proxy client reports only as being killed, so Transient sees it.
+func timedOut(ctx context.Context, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w (%w)", err, ctx.Err())
+	}
+	return err
 }
 
 // Resume sends the hand-off to the role's earlier session. It fails when
