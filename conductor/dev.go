@@ -1,0 +1,215 @@
+package conductor
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"factory/loops/runner"
+)
+
+// DevApp stands in for the factory app in dev mode and in tests: the same
+// API, kept in one JSON file, for one person. It mirrors app/lib/api.ts.
+//
+// ponytail: whole-file read and write per call, and no lock across
+// processes, so a `conductor request` racing a tick can lose a write. Fine
+// for one person on a laptop; the real app is the multi-writer store.
+type DevApp struct {
+	Path string
+	mu   sync.Mutex
+}
+
+type devRequest struct {
+	Request
+	AppliedAt *time.Time `json:"applied_at,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+type devEvent struct {
+	eventRow
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type devState struct {
+	NextID   int64           `json:"next_id"`
+	Requests []devRequest    `json:"requests"`
+	Events   []devEvent      `json:"events"`
+	Recipes  json.RawMessage `json:"recipes,omitempty"`
+}
+
+var appliedPath = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
+
+// Do serves one API call.
+func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st, err := d.load()
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return nil, &StatusError{Status: 400, Body: err.Error()}
+	}
+	var out any
+	switch route := method + " " + u.Path; {
+	case route == "GET /api/requests":
+		pending := []Request{}
+		for _, r := range st.Requests {
+			if r.AppliedAt == nil {
+				pending = append(pending, r.Request)
+			}
+		}
+		out = map[string]any{"requests": pending}
+	case method == "POST" && appliedPath.MatchString(u.Path):
+		id, _ := strconv.ParseInt(appliedPath.FindStringSubmatch(u.Path)[1], 10, 64)
+		var in struct{ Error string }
+		json.Unmarshal(body, &in)
+		i := slices.IndexFunc(st.Requests, func(r devRequest) bool { return r.ID == id })
+		if i < 0 {
+			return nil, &StatusError{Status: 404, Body: "no such request"}
+		}
+		now := time.Now().UTC()
+		st.Requests[i].AppliedAt, st.Requests[i].Error = &now, in.Error
+		out = map[string]bool{"ok": true}
+	case route == "PUT /api/recipes":
+		var in struct{ Recipes json.RawMessage }
+		if err := json.Unmarshal(body, &in); err != nil || in.Recipes == nil {
+			return nil, &StatusError{Status: 400, Body: "recipes must be a list"}
+		}
+		st.Recipes = in.Recipes
+		out = map[string]bool{"ok": true}
+	case route == "GET /api/recipes":
+		out = map[string]any{"recipes": st.Recipes}
+	case route == "GET /api/events":
+		run := u.Query().Get("run")
+		rows := []eventRow{}
+		for _, e := range st.Events {
+			if e.RunID == run {
+				rows = append(rows, e.eventRow)
+			}
+		}
+		out = map[string]any{"events": rows}
+	case route == "POST /api/events":
+		var in eventRow
+		if err := json.Unmarshal(body, &in); err != nil || in.RunID == "" || in.Seq < 1 || in.Type == "" {
+			return nil, &StatusError{Status: 400, Body: "run_id, seq, type and data are required"}
+		}
+		if slices.IndexFunc(st.Events, func(e devEvent) bool { return e.RunID == in.RunID && e.Seq == in.Seq }) >= 0 {
+			return nil, &StatusError{Status: 409, Body: `{"error":"seq_taken"}`}
+		}
+		st.Events = append(st.Events, devEvent{in, time.Now().UTC()})
+		out = map[string]bool{"ok": true}
+	case route == "GET /api/runs":
+		out = map[string]any{"runs": deriveRuns(st.Events)}
+	default:
+		return nil, &StatusError{Status: 404, Body: "no route " + route}
+	}
+	if err := d.save(st); err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+// AddRequest records a request as the board or the inbox would. A start
+// gets a new run id.
+func (d *DevApp) AddRequest(kind, runID string, data any) (Request, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st, err := d.load()
+	if err != nil {
+		return Request{}, err
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return Request{}, err
+	}
+	if kind == "start" {
+		runID = NewRunID()
+	}
+	st.NextID++
+	r := Request{ID: st.NextID, RunID: runID, Kind: kind, Data: raw, CreatedAt: time.Now().UTC()}
+	st.Requests = append(st.Requests, devRequest{Request: r})
+	return r, d.save(st)
+}
+
+// NewRunID makes a run id: the time, then random hex. app/lib/api.ts makes
+// them the same way.
+func NewRunID() string {
+	b := make([]byte, 3)
+	rand.Read(b)
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
+}
+
+func (d *DevApp) load() (devState, error) {
+	var st devState
+	b, err := os.ReadFile(d.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	return st, json.Unmarshal(b, &st)
+}
+
+func (d *DevApp) save(st devState) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(d.Path), 0o755); err != nil {
+		return err
+	}
+	tmp := d.Path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, d.Path)
+}
+
+// deriveRuns folds events, in the order they were stored, into one line per
+// run, as GET /api/runs does.
+func deriveRuns(events []devEvent) []Run {
+	runs := []Run{}
+	at := map[string]int{}
+	for _, row := range events {
+		var ev runner.Event
+		if json.Unmarshal(row.Data, &ev) != nil {
+			continue
+		}
+		i, ok := at[row.RunID]
+		if !ok {
+			i = len(runs)
+			at[row.RunID] = i
+			runs = append(runs, Run{ID: row.RunID})
+		}
+		r := &runs[i]
+		r.Status, r.WaitSeq = "running", 0
+		switch ev.Type {
+		case runner.RunStarted:
+			r.Recipe, r.Task = ev.Recipe, ev.Task
+		case runner.StateEntered:
+			r.State, r.Reason = ev.State, ev.Reason
+		case runner.Waiting:
+			r.Status, r.WaitSeq, r.Reason = "waiting", ev.Seq, ev.Reason
+		case runner.TurnFinished:
+			if ev.Result != nil && ev.Result.Fields["pr"] != "" {
+				r.PR = ev.Result.Fields["pr"]
+			}
+		case runner.RunEnded:
+			r.Status, r.Reason = ev.End, ev.Reason
+		}
+	}
+	return runs
+}

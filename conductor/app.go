@@ -1,0 +1,193 @@
+// Package conductor advances a person's factory runs. Each tick applies the
+// requests people made in the factory app, posts the person's recipes to the
+// app, and drives every open run for a few seconds, keeping every run's event
+// log in the app.
+package conductor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"factory/loops/runner"
+)
+
+// Do sends one request to the factory app and returns the response body. A
+// response the app refused is a *StatusError.
+type Do func(ctx context.Context, method, path string, body []byte) ([]byte, error)
+
+// ErrApp marks a failure to reach the factory app or to read its answer. A
+// request that fails with it, or with a *StatusError, stays pending.
+var ErrApp = errors.New("factory app")
+
+// StatusError is a response outside 2xx.
+type StatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("factory app: HTTP %d: %s", e.Status, e.Body) }
+
+// App is the factory app's API as the conductor uses it.
+type App struct{ Do Do }
+
+// Request is a start, answer or stop that a person asked for in the app.
+type Request struct {
+	ID        int64           `json:"id"`
+	RunID     string          `json:"run_id"`
+	Kind      string          `json:"kind"` // start, answer or stop
+	Data      json.RawMessage `json:"data"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+// RecipeInfo is what the board and the inbox need to know about a recipe.
+type RecipeInfo struct {
+	Name     string              `json:"name"`
+	States   []string            `json:"states"`
+	Outcomes map[string][]string `json:"outcomes"` // by human state
+}
+
+// Run is a run as the app derives it from its events.
+type Run struct {
+	ID      string `json:"run_id"`
+	Recipe  string `json:"recipe"`
+	Task    string `json:"task"`
+	Status  string `json:"status"` // running, waiting, or how it ended
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
+	PR      string `json:"pr,omitempty"`
+	WaitSeq int    `json:"wait_seq,omitempty"` // the waiting event's seq, when waiting
+}
+
+// eventRow is an event as the app stores it: data is the whole runner.Event.
+type eventRow struct {
+	RunID string          `json:"run_id"`
+	Seq   int             `json:"seq"`
+	Type  string          `json:"type"`
+	Data  json.RawMessage `json:"data"`
+}
+
+func (a App) call(ctx context.Context, method, path string, in, out any) error {
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return err
+		}
+	}
+	resp, err := a.Do(ctx, method, path, body)
+	if se := (*StatusError)(nil); err != nil && !errors.As(err, &se) {
+		return fmt.Errorf("%w: %s %s: %w", ErrApp, method, path, err)
+	}
+	if err != nil || out == nil {
+		return err
+	}
+	if err := json.Unmarshal(resp, out); err != nil {
+		return fmt.Errorf("%w: %s %s: %w", ErrApp, method, path, err)
+	}
+	return nil
+}
+
+// Requests returns the person's requests not yet applied, oldest first.
+func (a App) Requests(ctx context.Context) ([]Request, error) {
+	var out struct{ Requests []Request }
+	err := a.call(ctx, "GET", "/api/requests?pending=1", nil, &out)
+	return out.Requests, err
+}
+
+// Applied marks a request applied. A non-empty failure says why it could
+// never apply.
+func (a App) Applied(ctx context.Context, id int64, failure string) error {
+	return a.call(ctx, "POST", "/api/requests/"+strconv.FormatInt(id, 10)+"/applied", map[string]string{"error": failure}, nil)
+}
+
+// PutRecipes replaces the person's recipe list in the app.
+func (a App) PutRecipes(ctx context.Context, recipes []RecipeInfo) error {
+	return a.call(ctx, "PUT", "/api/recipes", map[string]any{"recipes": recipes}, nil)
+}
+
+// Runs returns the person's runs.
+func (a App) Runs(ctx context.Context) ([]Run, error) {
+	var out struct{ Runs []Run }
+	err := a.call(ctx, "GET", "/api/runs", nil, &out)
+	return out.Runs, err
+}
+
+// Events returns a run's events in seq order.
+func (a App) Events(ctx context.Context, run string) ([]runner.Event, error) {
+	var out struct{ Events []eventRow }
+	if err := a.call(ctx, "GET", "/api/events?run="+url.QueryEscape(run), nil, &out); err != nil {
+		return nil, err
+	}
+	events := make([]runner.Event, len(out.Events))
+	for i, row := range out.Events {
+		if err := json.Unmarshal(row.Data, &events[i]); err != nil {
+			return nil, fmt.Errorf("run %s event %d: %w", run, row.Seq, err)
+		}
+	}
+	return events, nil
+}
+
+// Append adds one event. The app keeps (run, seq) unique, so a seq another
+// writer already took fails with runner.ErrSeqTaken.
+func (a App) Append(ctx context.Context, run string, ev runner.Event) error {
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	err = a.call(ctx, "POST", "/api/events", eventRow{RunID: run, Seq: ev.Seq, Type: ev.Type, Data: data}, nil)
+	if se := (*StatusError)(nil); errors.As(err, &se) && se.Status == 409 {
+		return fmt.Errorf("run %s event %d: %w", run, ev.Seq, runner.ErrSeqTaken)
+	}
+	return err
+}
+
+// appendTimeout bounds one append. Appends do not take the drive's context:
+// a turn logged as started must also get its handle logged.
+const appendTimeout = 30 * time.Second
+
+// AppStore is one run's runner.Store: its events in the app, and its turn
+// artifacts in the run's local directory, next to the turn files the
+// providers write. It takes no lock: the app's unique (run, seq) stops a
+// second writer.
+type AppStore struct {
+	App App
+	Run string
+	Dir string // the run's local directory
+}
+
+func (s AppStore) Open(ctx context.Context) (runner.Log, []runner.Event, error) {
+	events, err := s.Events(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return appLog{s}, events, nil
+}
+
+func (s AppStore) Events(ctx context.Context) ([]runner.Event, error) {
+	return s.App.Events(ctx, s.Run)
+}
+
+type appLog struct{ AppStore }
+
+func (l appLog) Append(ev runner.Event) error {
+	ctx, cancel := context.WithTimeout(context.Background(), appendTimeout)
+	defer cancel()
+	return l.App.Append(ctx, l.Run, ev)
+}
+
+func (l appLog) SaveTurn(turn int, name string, data []byte) error {
+	dir := filepath.Join(l.Dir, "turns", strconv.Itoa(turn))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, name), data, 0o644)
+}
+
+func (appLog) Close() error { return nil }

@@ -1,0 +1,291 @@
+package conductor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"syscall"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"factory/loops/provider"
+	"factory/loops/recipe"
+	"factory/loops/runner"
+)
+
+// Config is a person's factory.yaml.
+type Config struct {
+	Person         string        `yaml:"person"`
+	EngineRepo     string        `yaml:"engine_repo"`
+	EngineRef      string        `yaml:"engine_ref"`
+	App            string        `yaml:"app"`
+	Tick           time.Duration `yaml:"tick"`
+	RevertWindow   time.Duration `yaml:"revert_window"`
+	ClosedPRWeight int           `yaml:"closed_pr_weight"`
+}
+
+// LoadConfig reads factory.yaml from a person's repo checkout.
+func LoadConfig(repo string) (Config, error) {
+	var c Config
+	b, err := os.ReadFile(filepath.Join(repo, "factory.yaml"))
+	if err != nil {
+		return c, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil {
+		return c, fmt.Errorf("factory.yaml: %w", err)
+	}
+	if c.App == "" {
+		return c, errors.New("factory.yaml: app is not set")
+	}
+	return c, nil
+}
+
+// Conductor advances one person's runs.
+type Conductor struct {
+	Repo  string        // the person's repo checkout: factory.yaml and recipes/<name>/
+	State string        // local state: runs/<run>/ holds each run's recipe copy and turn files
+	App   App           // the factory app, which keeps requests and every run's events
+	Drive time.Duration // how long a tick drives each run; a turn still running waits for the next tick
+	Out   io.Writer
+}
+
+// Tick applies pending requests, posts the recipes, drives every open run
+// for c.Drive, and returns. Running it again, or after a crash, repeats
+// nothing: every step starts from the app's record.
+func (c *Conductor) Tick(ctx context.Context) error {
+	unlock, err := c.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	recipes, infos, errs := c.recipes()
+	if err := c.App.PutRecipes(ctx, infos); err != nil {
+		errs = append(errs, fmt.Errorf("post recipes: %w", err))
+	}
+	reqs, err := c.App.Requests(ctx)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("read requests: %w", err))...)
+	}
+	held := map[string]bool{} // runs whose request must be retried before they move
+	for _, req := range reqs {
+		err := c.apply(ctx, req, recipes)
+		if appError(err) {
+			errs = append(errs, fmt.Errorf("request %d: %w", req.ID, err))
+			held[req.RunID] = true
+			continue
+		}
+		failure := ""
+		if err != nil {
+			failure = err.Error()
+			fmt.Fprintf(c.Out, "request %d (%s %s) cannot apply: %s\n", req.ID, req.Kind, req.RunID, failure)
+		}
+		if err := c.App.Applied(ctx, req.ID, failure); err != nil {
+			errs = append(errs, fmt.Errorf("request %d applied: %w", req.ID, err))
+		}
+	}
+	runs, err := c.App.Runs(ctx)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("read runs: %w", err))...)
+	}
+	for _, run := range runs {
+		if run.Status != "running" || held[run.ID] {
+			continue
+		}
+		r, err := c.runner(run.ID)
+		if err == nil {
+			_, err = c.drive(ctx, run.ID, func(ctx context.Context) (string, error) { return r.Drive(ctx) })
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("run %s: %w", run.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// appError reports whether err came from reaching the app, so the request
+// should stay pending and be tried again next tick. Any other error means the
+// request can never apply.
+func appError(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) || errors.Is(err, ErrApp) || errors.Is(err, runner.ErrSeqTaken)
+}
+
+var runID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// apply carries out one request. Each kind is safe to apply twice, since a
+// crash can come between applying a request and marking it applied.
+func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*recipe.Recipe) error {
+	if !runID.MatchString(req.RunID) {
+		return fmt.Errorf("bad run id %q", req.RunID)
+	}
+	var d struct {
+		Recipe, Task, Outcome, Note string
+		WaitSeq                     int `json:"wait_seq"`
+	}
+	if err := json.Unmarshal(req.Data, &d); err != nil {
+		return fmt.Errorf("bad data: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(c.runDir(req.RunID), "recipe")); err != nil && req.Kind == "start" {
+		rec, ok := recipes[d.Recipe]
+		if !ok {
+			return fmt.Errorf("no recipe %q in %s", d.Recipe, c.Repo)
+		}
+		if err := c.snapshot(req.RunID, rec); err != nil {
+			return err
+		}
+	}
+	r, err := c.runner(req.RunID)
+	if err != nil {
+		return err
+	}
+	events, err := r.Store.Events(ctx)
+	if err != nil {
+		return err
+	}
+	var drive func(context.Context) (string, error)
+	switch req.Kind {
+	case "start":
+		if len(events) > 0 {
+			return nil // started by an earlier tick
+		}
+		fmt.Fprintf(c.Out, "request %d: start %s as %s\n", req.ID, d.Recipe, req.RunID)
+		ws := provider.Workspace{Branch: "factory/" + req.RunID}
+		drive = func(ctx context.Context) (string, error) { return r.Begin(ctx, d.Task, ws) }
+	case "answer":
+		// An answer names the wait it answers, so a retry after the run has
+		// moved on still finds it.
+		w := slices.IndexFunc(events, func(e runner.Event) bool { return e.Seq == d.WaitSeq })
+		switch {
+		case w < 0 || events[w].Type != runner.Waiting:
+			return fmt.Errorf("event %d of the run is not a wait on a person", d.WaitSeq)
+		case w == len(events)-1:
+		case events[w+1].Type != runner.Answered:
+			return fmt.Errorf("the run is no longer waiting where this answer was given (event %d)", d.WaitSeq)
+		case events[w+1].Outcome == d.Outcome && events[w+1].Note == d.Note:
+			return nil // applied by an earlier tick
+		default:
+			return fmt.Errorf("that wait was already answered with %s", events[w+1].Outcome)
+		}
+		fmt.Fprintf(c.Out, "request %d: answer %s with %s\n", req.ID, req.RunID, d.Outcome)
+		drive = func(ctx context.Context) (string, error) { return r.Answer(ctx, d.Outcome, d.Note) }
+	case "stop":
+		reason := "stopped from the inbox"
+		if d.Note != "" {
+			reason += ": " + d.Note
+		}
+		fmt.Fprintf(c.Out, "request %d: stop %s\n", req.ID, req.RunID)
+		drive = func(ctx context.Context) (string, error) { return r.Stop(ctx, reason) }
+	default:
+		return fmt.Errorf("unknown kind %q", req.Kind)
+	}
+	_, err = c.drive(ctx, req.RunID, drive)
+	return err
+}
+
+// drive runs one step of a run under the tick's drive budget. Running out
+// of budget is not an error: the turn goes on and the next tick reattaches.
+func (c *Conductor) drive(ctx context.Context, run string, f func(context.Context) (string, error)) (string, error) {
+	fmt.Fprintf(c.Out, "run %s:\n", run)
+	dctx, cancel := context.WithTimeout(ctx, c.Drive)
+	defer cancel()
+	result, err := f(dctx)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = nil
+	}
+	fmt.Fprintf(c.Out, "run %s: %s\n", run, result)
+	return result, err
+}
+
+// lock keeps one tick at a time on this box. Without it, a tick that reads a
+// run between another tick's turn_started and turn_handle would call the turn
+// lost and start it again, and two ticks could apply the same request.
+func (c *Conductor) lock() (unlock func(), err error) {
+	if err := os.MkdirAll(c.State, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(c.State, "tick.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another tick is still running: %w", err)
+	}
+	return func() { f.Close() }, nil
+}
+
+func (c *Conductor) runDir(run string) string { return filepath.Join(c.State, "runs", run) }
+
+// snapshot copies a recipe's directory, prompts and scripts with it, into
+// the run, so the run never depends on a checkout that changes every tick.
+func (c *Conductor) snapshot(run string, rec *recipe.Recipe) error {
+	dst := filepath.Join(c.runDir(run), "recipe")
+	tmp := dst + ".tmp"
+	if err := os.RemoveAll(tmp); err != nil {
+		return err
+	}
+	if err := os.CopyFS(tmp, os.DirFS(rec.Dir)); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// runner opens a run with its own copy of its recipe. Shell turns run in the
+// run's directory, where the recipe's scripts are under recipe/; the
+// conductor never checks out the work repo.
+func (c *Conductor) runner(run string) (*runner.Runner, error) {
+	dir := c.runDir(run)
+	rec, err := recipe.Load(filepath.Join(dir, "recipe", "recipe.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	local := provider.Local{Home: c.State, RunDir: dir, Workdir: dir}
+	return &runner.Runner{
+		ID: run, Dir: dir, Store: AppStore{App: c.App, Run: run, Dir: dir}, Recipe: rec, Out: c.Out,
+		Providers: map[string]provider.Provider{"shell": provider.Shell{Local: local}},
+	}, nil
+}
+
+// recipes loads every recipes/<name>/recipe.yaml in the person's repo. A
+// recipe that does not load is reported and left out.
+func (c *Conductor) recipes() (map[string]*recipe.Recipe, []RecipeInfo, []error) {
+	paths, _ := filepath.Glob(filepath.Join(c.Repo, "recipes", "*", "recipe.yaml"))
+	if len(paths) == 0 {
+		return nil, []RecipeInfo{}, []error{fmt.Errorf("no recipes in %s", filepath.Join(c.Repo, "recipes"))}
+	}
+	recipes := map[string]*recipe.Recipe{}
+	infos := []RecipeInfo{}
+	var errs []error
+	for _, p := range paths {
+		rec, err := recipe.Load(p)
+		if err == nil && recipes[rec.Name] != nil {
+			err = fmt.Errorf("%s: a second recipe named %s", p, rec.Name)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		recipes[rec.Name] = rec
+		info := RecipeInfo{Name: rec.Name, Outcomes: map[string][]string{}}
+		for name, st := range rec.States {
+			info.States = append(info.States, name)
+			if st.IsHuman() {
+				info.Outcomes[name] = st.Outcomes()
+			}
+		}
+		sort.Strings(info.States)
+		infos = append(infos, info)
+	}
+	return recipes, infos, errs
+}

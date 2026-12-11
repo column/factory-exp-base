@@ -1,0 +1,161 @@
+// Command conductor advances one person's factory runs. A JPow schedule runs
+// `conductor tick` every few minutes; see docs/conductor.md.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"factory/conductor"
+)
+
+const usage = `usage:
+  conductor tick [-dev] [-repo DIR] [-state DIR] [-drive DURATION]
+  conductor runs [-dev] [-repo DIR] [-state DIR]
+  conductor request [-state DIR] start <recipe> <task>
+  conductor request [-state DIR] answer <run> <outcome> [note]
+  conductor request [-state DIR] stop <run> [note]
+
+-repo is a checkout of the person's repo (factory.yaml and recipes/). Without
+-dev the conductor reaches the app through internalappsproxy-client, which
+exists only in a JPow session. With -dev the app is a file, <state>/app.json,
+-repo defaults to template/, and request stands in for the board and inbox.`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "conductor:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	cmd, args := args[0], args[1:]
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	dev := fs.Bool("dev", false, "keep the app in a file under -state")
+	repo := fs.String("repo", "", "the person's repo checkout (default: template/ with -dev, else .)")
+	state := fs.String("state", "", "local state directory (default: ~/.factory, or ~/.factory-dev with -dev)")
+	drive := fs.Duration("drive", 5*time.Second, "how long a tick drives each run")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if cmd == "request" {
+		*dev = true
+	}
+	if err := defaults(*dev, repo, state); err != nil {
+		return err
+	}
+	var app conductor.App
+	devApp := &conductor.DevApp{Path: filepath.Join(*state, "app.json")}
+	if *dev {
+		app = conductor.App{Do: devApp.Do}
+	} else if cmd != "request" {
+		cfg, err := conductor.LoadConfig(*repo)
+		if err != nil {
+			return err
+		}
+		app = conductor.App{Do: conductor.Proxy(cfg.App, conductor.RunCommand)}
+	}
+
+	switch cmd {
+	case "tick":
+		if fs.NArg() != 0 {
+			return errors.New(usage)
+		}
+		c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out}
+		return c.Tick(ctx)
+	case "runs":
+		runs, err := app.Runs(ctx)
+		for _, r := range runs {
+			fmt.Fprintf(out, "%s  %-10s %-9s %-8s %s%s\n", r.ID, r.Recipe, r.Status, r.State, r.Task, prSuffix(r.PR))
+		}
+		return err
+	case "request":
+		return request(ctx, devApp, app, fs.Args(), out)
+	}
+	return errors.New(usage)
+}
+
+func defaults(dev bool, repo, state *string) error {
+	if *repo == "" {
+		*repo = "."
+		if dev {
+			*repo = "template"
+		}
+	}
+	if *state == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		*state = filepath.Join(home, ".factory")
+		if dev {
+			*state += "-dev"
+		}
+	}
+	return nil
+}
+
+// request records a request in the dev app, as the board or inbox would.
+func request(ctx context.Context, dev *conductor.DevApp, app conductor.App, args []string, out io.Writer) error {
+	if len(args) < 2 {
+		return errors.New(usage)
+	}
+	note := func(from int) string { return strings.Join(args[min(from, len(args)):], " ") }
+	var r conductor.Request
+	var err error
+	switch kind := args[0]; {
+	case kind == "start" && len(args) >= 3:
+		r, err = dev.AddRequest("start", "", map[string]string{"recipe": args[1], "task": note(2)})
+	case kind == "answer" && len(args) >= 3:
+		// Answer the wait the run is in now, as the inbox does.
+		waitSeq := 0
+		runs, err := app.Runs(ctx)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.ID == args[1] {
+				waitSeq = run.WaitSeq
+			}
+		}
+		if waitSeq == 0 {
+			return fmt.Errorf("run %s is not waiting on a person", args[1])
+		}
+		r, err = dev.AddRequest("answer", args[1], map[string]any{"outcome": args[2], "note": note(3), "wait_seq": waitSeq})
+		if err != nil {
+			return err
+		}
+	case kind == "stop":
+		r, err = dev.AddRequest("stop", args[1], map[string]string{"note": note(2)})
+	default:
+		return errors.New(usage)
+	}
+	if err != nil {
+		return err
+	}
+	data, _ := json.Marshal(r.Data)
+	fmt.Fprintf(out, "request %d: %s %s %s\n", r.ID, r.Kind, r.RunID, data)
+	return nil
+}
+
+func prSuffix(pr string) string {
+	if pr == "" {
+		return ""
+	}
+	return "  " + pr
+}
