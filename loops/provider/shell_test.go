@@ -257,6 +257,15 @@ func TestFieldEnvRefusesRiskyNames(t *testing.T) {
 	}
 }
 
+func TestShellRelativeDirs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	os.MkdirAll("run", 0o755)
+	_, res := runShell(t, Shell{Local{Home: ".", RunDir: "run", Workdir: "run"}}, Workspace{Branch: "b"}, 1, "echo hi")
+	if res.Outcome != "ok" || res.Tail != "hi" {
+		t.Fatalf("%+v", res)
+	}
+}
+
 func TestShellWorkdir(t *testing.T) {
 	dir := t.TempDir()
 	l := Local{Home: dir, RunDir: dir, Workdir: dir}
