@@ -10,7 +10,8 @@ export function FileDropGuard() {
   useEffect(() => {
     const files = (e: DragEvent) => e.dataTransfer?.types.includes('Files');
     const stop = (e: DragEvent) => {
-      if (!files(e)) return;
+      // A drop zone of the app's own took it first.
+      if (!files(e) || e.defaultPrevented) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
     };
