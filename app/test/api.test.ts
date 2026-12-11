@@ -56,7 +56,7 @@ import {
   putNote,
 } from '../lib/api';
 import { status as briefStatus, parseBrief } from '../lib/brief';
-import { RECENT, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
+import { RECENT, activity, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import heartbeat from './heartbeat-events.json';
 import recipeFixture from './recipes.json';
 
@@ -158,6 +158,21 @@ function memRepo(): Repo {
       const a = agents.find((a) => a.owner === owner && a.id === id);
       if (a) a.name = name;
       return !!a;
+    },
+    async eventsOf(owner, runIds, types) {
+      return events.filter((e) => e.owner === owner && runIds.includes(e.run_id) && types.includes(e.type)).map(strip);
+    },
+    async leadStarts(owner, project) {
+      return requests
+        .filter((q) => q.owner === owner && q.kind === 'start' && (q.data as { by?: string }).by === 'lead' && (q.data as { effort?: string }).effort === project)
+        .map(strip);
+    },
+    async writesBy(owner, by, limit) {
+      return versions
+        .filter((v) => v.owner === owner && v.by === by)
+        .reverse()
+        .slice(0, limit)
+        .map(({ owner: _, body: __, ...v }) => v);
     },
     async briefs(owner) {
       return notes.filter((n) => n.owner === owner && n.name === 'brief').map((n) => ({ scope: n.scope, body: n.body, updated_by: n.updated_by, updated_at: n.updated_at }));
@@ -851,4 +866,30 @@ test('the tree shows each brief in a line, and a brief that needs the person mar
   assert.deepEqual([pay.status?.text, pay.dot], ['backfill', undefined]);
   assert.deepEqual([ops.status, ops.dot], [{ text: 'the Ops repo name', you: true }, 'you'], 'no project brief: its lead\'s, and it needs you');
   assert.equal(t.dot, 'you');
+});
+
+test("an agent's activity: tasks it started, questions it answered or left, and its notebook writes, newest first", async () => {
+  const repo = memRepo();
+  await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead'] });
+  await postProject(repo, 'ann', { name: 'Pay', brief: '' });
+  const [lead] = await repo.agents('ann');
+  const started = await postRequest(repo, 'ann', { kind: 'start', recipe: 'heartbeat', task: 'Say hi', project: 'Pay', by: 'lead' });
+  const run_id = (started.body as { run_id: string }).run_id;
+  await postRequest(repo, 'ann', { kind: 'start', recipe: 'heartbeat', task: 'Mine', project: 'Pay' }); // the person's own
+  const add = (seq: number, type: string, data: Record<string, unknown>) => repo.addEvent('ann', { run_id, seq, type, data: { seq, type, time: new Date(Date.now() + seq * 1000).toISOString(), ...data } });
+  await add(1, 'run_started', { recipe: 'heartbeat', task: 'Say hi', effort: 'Pay' });
+  await add(2, 'waiting', { state: 'you' });
+  await add(3, 'answer', { state: 'you', outcome: 'done', note: 'looks alive', by: 'lead' });
+  await add(4, 'waiting', { state: 'you' });
+  await add(5, 'answer', { state: 'you', outcome: 'later', by: 'lead' }); // another wait's
+  await repo.addAsk('ann', run_id, 2, lead.id);
+  await putNote(repo, 'ann', { scope: 'project:1', name: 'brief', body: 'Now: x', by: lead.id });
+  const events = await repo.events('ann');
+  const items = activity(lead, await repo.agents('ann'), await repo.projects('ann'), deriveRuns(events), await repo.leadStarts('ann', 'Pay'), await repo.asks('ann'), await repo.eventsOf('ann', [run_id], ['waiting', 'answer']), await repo.writesBy('ann', `agent:${lead.id}`, 50));
+  assert.deepEqual(items.map((i) => i.kind).sort(), ['asked', 'started', 'wrote']);
+  const asked = items.find((i) => i.kind === 'asked');
+  assert.deepEqual(asked?.kind === 'asked' && asked.answered, { outcome: 'done', note: 'looks alive' });
+  const s = items.find((i) => i.kind === 'started');
+  assert.equal(s?.kind === 'started' && s.run?.task, 'Say hi');
+  assert.equal(items.filter((i) => i.kind === 'started').length, 1, "the person's start isn't the lead's");
 });

@@ -100,6 +100,10 @@ export type NoteInfo = {
 
 export type Note = NoteInfo & { body: string; created_at: Date };
 
+// NoteWrite_ is one entry of a note's history, as an agent's activity
+// lists it.
+export type NoteWrite_ = NoteVersion & { note_id: number };
+
 // BriefNote is a scope's brief: the note named "brief" in it.
 export type BriefNote = { scope: string; body: string; updated_by: string; updated_at: Date };
 
@@ -179,6 +183,14 @@ export interface Repo {
   // renameAgent sets an agent's name, or clears it with null; false when
   // the owner has no such agent.
   renameAgent(owner: string, id: number, name: string | null): Promise<boolean>;
+  // eventsOf returns the given runs' events of the given types, in order.
+  eventsOf(owner: string, runIds: string[], types: string[]): Promise<EventRow[]>;
+  // leadStarts returns the start requests a lead made in a project (marked
+  // by: lead, under the project's name), oldest first.
+  leadStarts(owner: string, project: string): Promise<RequestRow[]>;
+  // writesBy returns the latest writes, renames and deletes to notes by
+  // one writer ('agent:<id>'), newest first.
+  writesBy(owner: string, by: string, limit: number): Promise<NoteWrite_[]>;
   // briefs returns every scope's brief (its note named "brief"), with its
   // body.
   briefs(owner: string): Promise<BriefNote[]>;

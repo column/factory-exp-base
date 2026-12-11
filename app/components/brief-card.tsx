@@ -11,6 +11,7 @@ export function BriefCard({
   by,
   now,
   empty,
+  tall,
   className,
 }: {
   body?: string;
@@ -18,6 +19,7 @@ export function BriefCard({
   by?: string;
   now: Date;
   empty: string;
+  tall?: boolean; // the panel's main view: larger, and no height bound
   className?: string;
 }) {
   const lines = body ? parseBrief(body) : [];
@@ -25,13 +27,19 @@ export function BriefCard({
   if (!lines.length) return <p className={`text-paragraph-sm text-muted-foreground ${className ?? ''}`}>{empty}</p>;
   return (
     <div className={cn('space-y-1', className)}>
-      <dl className="grid max-h-40 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 overflow-y-auto text-paragraph-sm">
+      <dl
+        className={
+          tall
+            ? 'grid grid-cols-[6rem_minmax(0,1fr)] gap-x-4 gap-y-2 text-paragraph'
+            : 'grid max-h-40 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-0.5 overflow-y-auto text-paragraph-sm'
+        }
+      >
         {lines.map((l, i) => (
           <Line key={i} line={l} you={!!needs([l])} />
         ))}
       </dl>
       {at ? (
-        <p className="text-[11px] text-muted-foreground">
+        <p className={`text-[11px] text-muted-foreground ${tall ? 'pt-2' : ''}`}>
           Brief rewritten {ago(at, now)} ago{by ? ` by ${by}` : ''}
         </p>
       ) : null}

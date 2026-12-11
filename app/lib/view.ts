@@ -1,6 +1,6 @@
 // What the pages show, folded from runs, requests and heartbeats. Plain
 // functions with relative imports, so `npm test` reaches them.
-import { agentName, CHIEF, leadOf, outcomes, type Agent, type Ask, type BriefNote, type Heartbeat, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
+import { agentName, CHIEF, LEAD, leadOf, outcomes, type Agent, type Ask, type BriefNote, type EventRow, type Heartbeat, type NoteWrite_, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
 import { status, type Status } from './brief';
 import { span, time } from './time';
 
@@ -228,5 +228,67 @@ export function tree(
     status: first(status(brief('factory')), named(chief)?.status),
     dot: worst([...out.map((p) => p.dot), asking('factory'), chief ? asking(`agent:${chief.id}`) : undefined]),
   };
+}
+
+// ActivityItem is one thing an agent did, as the factory recorded it: a
+// task it started, a question the factory put to it and what it did with
+// it, or a write to a notebook. A task carries its run as it stands now:
+// step, outcome and PR.
+export type ActivityItem =
+  | { kind: 'started'; at: Date; run_id: string; run?: Run }
+  | { kind: 'asked'; at: Date; run_id: string; run?: Run; answered?: { outcome: string; note?: string }; left?: string }
+  | { kind: 'wrote'; at: Date; note_id: number; scope: string; name: string; action: 'write' | 'rename' | 'delete'; version: number };
+
+// activity is what an agent has done, newest first, from the factory's own
+// records rather than its transcript. A lead's starts are the start
+// requests marked by a lead in its project, made while it was the
+// project's newest lead; its questions are the asks put to it, with the
+// answer it gave (the first answer by a lead after the wait) or why it
+// left the question. events holds the asked runs' waits and answers.
+export function activity(
+  agent: Agent,
+  agents: Agent[],
+  projects: Project[],
+  runs: Run[],
+  requests: RequestRow[],
+  asks: Ask[],
+  events: EventRow[],
+  writes: NoteWrite_[],
+): ActivityItem[] {
+  const out: ActivityItem[] = [];
+  const runOf = (id: string) => runs.find((r) => r.run_id === id);
+  const project = projects.find((p) => p.id === agent.project_id);
+  if (project && agent.role === LEAD) {
+    const leads = agents
+      .filter((a) => a.role === LEAD && a.project_id === project.id)
+      .sort((a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id - b.id);
+    for (const q of requests) {
+      const d = (q.data ?? {}) as { by?: string; effort?: string };
+      if (q.kind !== 'start' || d.by !== LEAD || d.effort !== project.name || !q.run_id) continue;
+      // The project's newest lead when the start was made; none yet, no one.
+      const then = leads.filter((a) => a.created_at <= q.created_at).at(-1);
+      if (then?.id === agent.id) out.push({ kind: 'started', at: q.created_at, run_id: q.run_id, run: runOf(q.run_id) });
+    }
+  }
+  for (const a of asks.filter((a) => a.agent_id === agent.id)) {
+    // Its answer is a lead's answer to this wait: after it, before the
+    // run's next wait.
+    const later = events.filter((e) => e.run_id === a.run_id && e.seq > a.wait_seq);
+    const next = later.find((e) => e.type === 'waiting')?.seq ?? Infinity;
+    const ans = later.find((e) => e.type === 'answer' && e.seq < next && (e.data as { by?: string })?.by === LEAD);
+    const d = (ans?.data ?? {}) as { outcome?: string; note?: string };
+    out.push({
+      kind: 'asked',
+      at: a.asked_at,
+      run_id: a.run_id,
+      run: runOf(a.run_id),
+      ...(ans ? { answered: { outcome: d.outcome ?? '', ...(d.note ? { note: d.note } : {}) } } : {}),
+      ...(a.left_at ? { left: a.why ?? '' } : {}),
+    });
+  }
+  for (const w of writes) {
+    out.push({ kind: 'wrote', at: w.at, note_id: w.note_id, scope: w.scope, name: w.name, action: w.action, version: w.version });
+  }
+  return out.sort((a, b) => b.at.getTime() - a.at.getTime());
 }
 
