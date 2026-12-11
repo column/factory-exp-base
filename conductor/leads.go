@@ -2,8 +2,10 @@ package conductor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -21,6 +23,15 @@ func (c *Conductor) askLeads(ctx context.Context, runs []Run) error {
 		c.asked = map[string]bool{}
 	}
 	key := func(run string, wait int) string { return fmt.Sprintf("%s/%d", run, wait) }
+	// Keep only the waits still open, so a long-lived watcher's cache
+	// doesn't grow with every task.
+	open := map[string]bool{}
+	for _, r := range runs {
+		if r.Status == "waiting" {
+			open[key(r.ID, r.WaitSeq)] = true
+		}
+	}
+	maps.DeleteFunc(c.asked, func(k string, _ bool) bool { return !open[k] })
 	waiting := slices.DeleteFunc(slices.Clone(runs), func(r Run) bool {
 		return r.Status != "waiting" || r.Effort == "" || c.asked[key(r.ID, r.WaitSeq)]
 	})
@@ -32,7 +43,9 @@ func (c *Conductor) askLeads(ctx context.Context, runs []Run) error {
 		return fmt.Errorf("read asks: %w", err)
 	}
 	for _, a := range asks {
-		c.asked[key(a.RunID, a.WaitSeq)] = true
+		if k := key(a.RunID, a.WaitSeq); open[k] {
+			c.asked[k] = true
+		}
 	}
 	agents, err := c.App.Agents(ctx)
 	if err != nil {
@@ -127,13 +140,23 @@ func (c *Conductor) question(ctx context.Context, run Run) (string, error) {
 	app := c.appName()
 	p("\n## To answer\n\nYour note goes to the next agent, so say what to do and why.\n\n")
 	p("```sh\ninternalappsproxy-client --app %s --data @- /api/requests <<'EOF'\n", app)
-	p(`{"kind": "answer", "run_id": "%s", "wait_seq": %d, "outcome": "<%s>", "note": "<what to do and why>", "by": "lead"}`+"\n", run.ID, run.WaitSeq, strings.Join(st.Outcomes(), "|"))
+	p("%s\n", jsonLine(map[string]any{"kind": "answer", "run_id": run.ID, "wait_seq": run.WaitSeq,
+		"outcome": "<" + strings.Join(st.Outcomes(), "|") + ">", "note": "<what to do and why>", "by": "lead"}))
 	p("EOF\n```\n\nA 409 means it was already answered or moved on: leave it.\n\n")
 	p("## To leave it for %s\n\n", person)
 	p("```sh\ninternalappsproxy-client --app %s --data @- /api/asks/leave <<'EOF'\n", app)
-	p(`{"run_id": "%s", "wait_seq": %d, "why": "<one line for %s>"}`+"\n", run.ID, run.WaitSeq, person)
+	p("%s\n", jsonLine(map[string]any{"run_id": run.ID, "wait_seq": run.WaitSeq, "why": "<one line for " + person + ">"}))
 	p("EOF\n```\n")
 	return b.String(), nil
+}
+
+// jsonLine is a request body as one line of JSON, keys sorted.
+func jsonLine(v map[string]any) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
+	return strings.TrimSpace(b.String())
 }
 
 // lastOutput is the last completed agent turn's output in a run's events.

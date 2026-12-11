@@ -523,7 +523,7 @@ func TestLeadIsAsked(t *testing.T) {
 	q := evs[len(evs)-1].Text
 	for _, want := range []string{fmt.Sprintf("factory-question: %s/%d", run.ID, run.WaitSeq), "project docs", "tighten the README",
 		"Waiting at: you", "go: goes to build", "drop: goes to cancelled", "the builder at build, outcome stuck", "which README?",
-		"--app factory-exp --data @- /api/requests", `"wait_seq": ` + fmt.Sprint(run.WaitSeq), `"outcome": "<drop|go>"`, `"by": "lead"`, "/api/asks/leave"} {
+		"--app factory-exp --data @- /api/requests", `"wait_seq":` + fmt.Sprint(run.WaitSeq), `"outcome":"<drop|go>"`, `"by":"lead"`, "/api/asks/leave"} {
 		if !strings.Contains(q, want) {
 			t.Errorf("question lacks %q:\n%s", want, q)
 		}
