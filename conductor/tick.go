@@ -42,6 +42,13 @@ type Config struct {
 	// NotifyChief is whether each tick messages the chief of staff's
 	// session about what may need the person: "on" (the default) or "off".
 	NotifyChief string `yaml:"notify_chief"`
+	// ChiefHeartbeat and ChiefHeartbeatNight are how long the chief of
+	// staff goes without a message before it gets a digest, by day and
+	// overnight: a duration or off (heartbeat.go). ChiefWakeCap is how many
+	// messages it gets a Pacific day.
+	ChiefHeartbeat      string `yaml:"chief_heartbeat"`
+	ChiefHeartbeatNight string `yaml:"chief_heartbeat_night"`
+	ChiefWakeCap        *int   `yaml:"chief_wake_cap"`
 	// Mandate is when the daily mandate run starts: HH:MM and a zone, or
 	// off (the default). MandateAt is it parsed.
 	Mandate   string      `yaml:"mandate"`
@@ -98,6 +105,15 @@ func LoadConfig(repo string) (Config, error) {
 	case "on", "off":
 	default:
 		return c, fmt.Errorf("factory.yaml: notify_chief is %q; want on or off", c.NotifyChief)
+	}
+	if _, err := parseEvery("chief_heartbeat", c.ChiefHeartbeat, chiefHeartbeat); err != nil {
+		return c, err
+	}
+	if _, err := parseEvery("chief_heartbeat_night", c.ChiefHeartbeatNight, chiefHeartbeatNight); err != nil {
+		return c, err
+	}
+	if c.ChiefWakeCap != nil && *c.ChiefWakeCap < 1 {
+		return c, fmt.Errorf("factory.yaml: chief_wake_cap is %d; want 1 or more", *c.ChiefWakeCap)
 	}
 	return c, nil
 }
