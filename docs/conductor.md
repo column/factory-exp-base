@@ -583,6 +583,8 @@ is its old name, read for one release), the bot opens task PRs:
   as `{vibe_repos}` in their prompt, and in those repos the hand-off leaves
   opening the PR to the role's instructions (the mandate still opens its
   own).
+- In vibe repos, build-review skips codex-clean and the reviewbot stage,
+  and the conductor's bot only ever runs `git push`.
 - The recipes' `open-pr` step (`open-pr.sh`, after `build` and `fix` in
   build-review and vibe-build) gets the list as `FACTORY_VIBE_REPOS` (and
   `FACTORY_BOT_REPOS`, its old name). In a
