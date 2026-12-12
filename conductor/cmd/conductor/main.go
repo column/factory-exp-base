@@ -191,10 +191,6 @@ func mandate(ctx context.Context, app conductor.App, cfg conductor.Config, args 
 	switch args[0] {
 	case "brief":
 		b := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}
-		if os.Getenv("FACTORY_DEV") != "1" {
-			s := conductor.SessionsAPI(conductor.RunCommand)
-			b.Sessions = &s
-		}
 		err = b.Write(ctx, out)
 	case "housekeeping-check":
 		h := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}

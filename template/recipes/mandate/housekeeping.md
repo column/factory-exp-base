@@ -8,7 +8,9 @@ Using the brief and the factory app (`internalappsproxy-client --app <app>`):
 - Close task PRs (branch `factory/*`) that are stale or superseded, with a
   comment saying why and what replaced them. Never close an approved PR, or
   one not on a `factory/*` branch.
-- Delete `factory/*` branches whose PR merged. No other branch.
+- Delete `factory/*` branches whose PR merged. No other branch. Find them
+  with `gh api repos/<repo>/branches --paginate` and
+  `gh pr list --repo <repo> --state merged --json headRefName`.
 - Rename notebook docs older than 30 days, and not linked from a project's
   `state` doc or `factory/briefing`, to `archive/<name>`. Never delete one.
 - Refresh `factory/roadmap`, `factory/desk` and `factory/briefing` so they
@@ -17,8 +19,9 @@ Using the brief and the factory app (`internalappsproxy-client --app <app>`):
   (`DELETE /api/projects/<id>`, which is reversible). Never one with a
   running or waiting task.
 
-Log every action, one per line, under `## Housekeeping` in today's
-`factory/retro/<date>`, in exactly these forms, then a short reason:
+Log every action you take, without exception, one per line, under
+`## Housekeeping` in today's `factory/retro/<date>`, in exactly these forms,
+then a short reason:
 
     - close-pr <PR URL>: why
     - delete-branch <owner/repo> <branch>
@@ -26,6 +29,8 @@ Log every action, one per line, under `## Housekeeping` in today's
     - refresh-doc <scope>/<name>
     - retire-project <id> <project name>
 
-The step after yours checks the log against GitHub and the app, and sends
-it back to you when something is out of bounds: undo it, log the undo as a
-line starting `- undone:` in place of the action, and end again. End with outcome `done`.
+The step after yours checks only what you logged, against GitHub and the
+app: an action left out of the log gets past it, and past {person}. When
+something is out of bounds it sends you back: undo it, replace its log line
+with one starting `- undone:` that says how, and end again. End with outcome
+`done`.

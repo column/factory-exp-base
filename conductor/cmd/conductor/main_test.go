@@ -77,14 +77,13 @@ func TestGateScript(t *testing.T) {
 }
 
 // fakeFactory writes a fake gh and internalappsproxy-client into dir, which
-// answer from the files there: gh's by subcommand, the app's by its path,
-// the remoteagentapi's (the chief's session) from events.json.
+// answer from the files there: gh's by subcommand, the app's by its path.
 func fakeFactory(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	gh := "#!/bin/sh\ncase \"$1 $2\" in\n\"pr list\") cat \"$FIXTURES/list.json\" ;;\n\"pr view\") cat \"$FIXTURES/view-$(basename \"$3\").json\" ;;\n" +
-		"api*) cat \"$FIXTURES/refs\" ;;\n*) echo \"unexpected gh $*\" >&2; exit 1 ;;\nesac\n"
+		"*) echo \"unexpected gh $*\" >&2; exit 1 ;;\nesac\n"
 	proxy := "#!/bin/sh\nfor a; do last=$a; done\ncase \"$last\" in\n/api/interventions*) echo '{\"interventions\": [], \"merged_prs\": 0}' ;;\n" +
-		"/api/sessions/*) cat \"$FIXTURES/events.json\" ;;\n/api/notebook/*) cat \"$FIXTURES/note.json\" ;;\n" +
+		"/api/notebook/*) cat \"$FIXTURES/note.json\" ;;\n" +
 		"*) f=\"$FIXTURES/$(echo \"${last#/api/}\" | tr '/?=' '___').json\"; [ -f \"$f\" ] && cat \"$f\" || { echo \"returned HTTP 404\" >&2; exit 1; } ;;\nesac\n"
 	files["gh"], files["internalappsproxy-client"] = gh, proxy
 	for name, body := range files {
@@ -136,34 +135,23 @@ func TestBriefScript(t *testing.T) {
 	at := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
 	yday := "retro/" + now.In(mustZone(t)).AddDate(0, 0, -1).Format("2006-01-02")
 	fakeFactory(t, dir, map[string]string{
-		"list.json":   `[{"number": 3, "url": "https://github.com/column/factory-exp-cyu/pull/3", "state": "MERGED", "headRefName": "factory/20261201-000000-aaaaaa"}]`,
-		"refs":        "refs/heads/factory/20261201-000000-aaaaaa\nrefs/heads/factory/20261211-000000-bbbbbb\n",
-		"agents.json": `{"agents": [{"id": 2, "role": "chief_of_staff", "session_id": "s-chief"}]}`,
-		"events.json": fmt.Sprintf(`{"events": [{"event_id": "e3", "type": "turn_complete", "created_at_ns": %d},
-		  {"event_id": "e2", "type": "user_message_chunk", "text": "why is this so big", "created_at_ns": %d},
-		  {"event_id": "e1b", "type": "agent_message_chunk", "text": "noted"},
-		  {"event_id": "e1", "type": "user_message_chunk", "text": "factory-notice: 2 new", "created_at_ns": %d}]}`,
-			now.UnixNano(), now.Add(-time.Hour).UnixNano(), now.Add(-2*time.Hour).UnixNano()),
+		"list.json":     `[{"number": 3, "url": "https://github.com/column/factory-exp-cyu/pull/3", "state": "MERGED", "headRefName": "factory/20261201-000000-aaaaaa"}]`,
 		"projects.json": fmt.Sprintf(`{"projects": [{"id": 1, "name": "docs", "created_at": %q}, {"id": 2, "name": "builder", "created_at": %q}]}`, at(40*24*time.Hour), at(40*24*time.Hour)),
 		"notebook_scope_.json": fmt.Sprintf(`{"notes": [{"id": 5, "scope": "project:2", "name": "state", "updated_at": %q},
 		  {"id": 6, "scope": "factory", "name": "old-plan", "updated_at": %q}, {"id": 7, "scope": "factory", "name": %q, "updated_at": %q}]}`,
 			at(3*time.Hour), at(20*24*time.Hour), yday, at(20*time.Hour)),
-		"runs.json":            fmt.Sprintf(`{"runs": [{"run_id": "20261211-000000-bbbbbb", "effort": "builder", "status": "running", "pr": "https://github.com/column/factory-exp-base/pull/70", "updated_at": %q}]}`, at(time.Hour)),
-		"workflows_stats.json": `{"workflows": [{"recipe": "build-review", "runs": 32, "failed": 3, "success_rate": 0.88, "interventions": {"per_pr": 1.71}}]}`,
+		"runs.json": fmt.Sprintf(`{"runs": [{"run_id": "20261211-000000-bbbbbb", "effort": "builder", "status": "running", "pr": "https://github.com/column/factory-exp-base/pull/70", "updated_at": %q}]}`, at(time.Hour)),
 	})
 	code, out := runMandateScript(t, dir, "brief.sh")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	for _, want := range []string{
-		`Charles Yu's messages to the chief of staff in the last day (1): "why is this so big"`,
 		"Projects' state docs: docs none, builder doc 5, 3h old",
 		"Notebook docs untouched for 14 days: factory/old-plan (doc 6)",
 		"Yesterday's retro: factory/" + yday + ", GET /api/notebook/7.",
 		"Projects idle for 14 days with nothing running: docs (project 1)",
 		"Open PRs from tasks: https://github.com/column/factory-exp-base/pull/70 (20261211-000000-bbbbbb, running)",
-		"build-review 32 tasks, 3 failed, 88% ok, 1.71 interventions/PR",
-		"Merged factory/* branches still in column/factory-exp-base: factory/20261201-000000-aaaaaa",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("brief lacks %q:\n%s", want, out)

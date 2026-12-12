@@ -262,19 +262,18 @@ func score(ivs []Intervention, merged, closedPRWeight int) Score {
 // and the mandate's own PRs from the revert window with the score before and
 // after each merged, written for the agent's hand-off.
 type Brief struct {
-	App      App
-	Exec     Exec      // runs gh
-	Sessions *Sessions // reads the chief of staff's session; nil skips it
-	Config   Config
-	Repo     string // the person's repo, owner/name, where the mandate's PRs are
-	Now      time.Time
+	App    App
+	Exec   Exec // runs gh
+	Config Config
+	Repo   string // the person's repo, owner/name, where the mandate's PRs are
+	Now    time.Time
 }
 
 // The agent's hand-off keeps a script's last 40 lines, so the brief stays
 // under that.
 const (
-	briefInterventions = 8
-	briefPRs           = 4
+	briefInterventions = 12
+	briefPRs           = 6
 )
 
 // Write prints the brief. It fails only when the interventions can't be

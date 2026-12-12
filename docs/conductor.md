@@ -188,15 +188,15 @@ at most one fix:
   PR weighing `closed_pr_weight`. It lists the interventions, and the
   mandate's own PRs from the last `revert_window` with the score over equal
   spans before and after each merged. Then, a line each, what the retro
-  reads: the person's messages to the chief of staff in the last day (its
-  session's events, through the Sessions API; skipped in dev mode), each
-  project's notebook `state` doc and its age, `GET /api/workflows/stats` per
-  recipe, open PRs from tasks, merged `factory/*` branches still in the
-  person's and the engine's repos, notebook docs untouched for 14 days,
+  reads: each project's notebook `state` doc and its age, open PRs from
+  tasks, notebook docs untouched for 14 days,
   projects idle for 14 days with nothing running, and yesterday's
   `factory/retro/<date>` with the branch of its fix PR. A part it can't read
   is left out or says so. It stays under the 40 lines a script's output
-  keeps in the next hand-off.
+  keeps in the next hand-off, so the agents fetch the rest themselves: the
+  retro reads the person's messages to the chief of staff (its session's
+  events, through the Sessions API) and `GET /api/workflows/stats`, and
+  housekeeping finds merged `factory/*` branches with `gh`.
 - **retro** (`retro.md`), a JPow agent, checks whether yesterday's fix
   helped with the same counts before and after, then writes the notebook
   doc `factory/retro/<date>` (today in the mandate's zone, YYYY-MM-DD): what
@@ -220,8 +220,10 @@ at most one fix:
   `factory/*` or whose PR never merged (from `gh pr list --head`), a closed
   PR not on a `factory/*` branch or that was approved (`gh pr view`), or a
   retired project with a running or waiting task (`GET /api/runs`). It
-  checks the log, so an action left out of it gets past the check; only the
-  prompt forbids that.
+  verifies only logged actions, so an action left out of the log gets past
+  it; housekeeping.md requires every action logged, and only the prompt
+  enforces that. A log line starting `- undone` is an action taken back,
+  and isn't checked.
 - **propose**, one JPow agent with write access, whose prompt is the plan's
   with `{person}` and `{revert_window}` filled in. It makes the retro's one
   fix as at most one draft PR against the person's repo with the evidence,

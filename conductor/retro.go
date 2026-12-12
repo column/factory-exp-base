@@ -54,15 +54,6 @@ func live(r Run) bool { return r.Status == "running" || r.Status == "waiting" }
 func (b Brief) writeRetro(ctx context.Context, out io.Writer) {
 	p := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
 	ago := func(t time.Time) string { return fmt.Sprintf("%dh", int(b.Now.Sub(t).Hours())) }
-	since := b.Now.Add(-mandateWindow)
-	if b.Sessions != nil {
-		msgs, err := b.chiefMessages(ctx, since)
-		if err != nil {
-			p("%s's messages to the chief of staff: could not read them: %v", b.Config.Person, err)
-		} else {
-			p("%s's messages to the chief of staff in the last day (%d): %s", b.Config.Person, len(msgs), list(msgs, 6))
-		}
-	}
 	projects, perr := b.App.projects(ctx)
 	notes, nerr := b.App.Notes(ctx, "") // every scope
 	runs, rerr := b.App.Runs(ctx)
@@ -122,32 +113,6 @@ func (b Brief) writeRetro(ctx context.Context, out io.Writer) {
 		}
 		p("Open PRs from tasks: %s", list(open, 8))
 	}
-	var stats struct {
-		Workflows []struct {
-			Recipe        string  `json:"recipe"`
-			Runs          int     `json:"runs"`
-			Failed        int     `json:"failed"`
-			Rate          float64 `json:"success_rate"`
-			Interventions struct {
-				PerPR float64 `json:"per_pr"`
-			} `json:"interventions"`
-		} `json:"workflows"`
-	}
-	if err := b.App.call(ctx, "GET", "/api/workflows/stats", nil, &stats); err == nil {
-		var by []string
-		for _, w := range stats.Workflows {
-			by = append(by, fmt.Sprintf("%s %d tasks, %d failed, %.0f%% ok, %.2f interventions/PR", w.Recipe, w.Runs, w.Failed, 100*w.Rate, w.Interventions.PerPR))
-		}
-		p("Per recipe (GET /api/workflows/stats): %s", list(by, 6))
-	}
-	for _, repo := range b.repos() {
-		branches, err := mergedBranches(ctx, b.Exec, repo)
-		if err != nil {
-			p("Merged factory/* branches in %s: could not list them: %v", repo, err)
-			continue
-		}
-		p("Merged factory/* branches still in %s: %s", repo, list(branches, 8))
-	}
 }
 
 // repos are the repos housekeeping may touch: the person's and the engine's.
@@ -158,72 +123,8 @@ func (b Brief) repos() []string {
 	return []string{b.Config.EngineRepo, b.Repo}
 }
 
-// chiefMessages returns the person's messages to the chief of staff since
-// a time, oldest first, each cut short. The factory's own messages start
-// "factory-".
-func (b Brief) chiefMessages(ctx context.Context, since time.Time) ([]string, error) {
-	agents, err := b.App.Agents(ctx)
-	if err != nil {
-		return nil, err
-	}
-	chief := (&Conductor{}).chiefOf(agents)
-	if chief == nil {
-		return nil, nil
-	}
-	// The newest page is enough for a day of messages to one session.
-	page, _, err := b.Sessions.Before(ctx, chief.Session, "")
-	if err != nil {
-		return nil, err
-	}
-	var evs []SessionEvent
-	for _, ev := range page {
-		if ev.CreatedAtNS != 0 && ev.CreatedAtNS < since.UnixNano() {
-			break
-		}
-		evs = append(evs, ev)
-	}
-	slices.Reverse(evs)
-	var msgs []string
-	var text strings.Builder
-	flush := func() {
-		if t := strings.Join(strings.Fields(text.String()), " "); t != "" && !strings.HasPrefix(t, "factory-") {
-			msgs = append(msgs, fmt.Sprintf("%q", clip(t, 80)))
-		}
-		text.Reset()
-	}
-	for _, ev := range evs {
-		if ev.Type == "user_message_chunk" {
-			text.WriteString(ev.Text)
-		} else {
-			flush()
-		}
-	}
-	flush()
-	return msgs, nil
-}
-
-// mergedBranches lists a repo's factory/* branches whose PR merged.
-func mergedBranches(ctx context.Context, exec Exec, repo string) ([]string, error) {
-	out, stderr, err := exec(ctx, nil, "gh", "api", "--paginate", "repos/"+repo+"/git/matching-refs/heads/factory/", "--jq", ".[].ref")
-	if err != nil {
-		return nil, fmt.Errorf("gh api: %v: %s", err, strings.TrimSpace(string(stderr)))
-	}
-	prs, err := listPRs(ctx, exec, repo, "--state", "merged")
-	if err != nil {
-		return nil, err
-	}
-	var merged []string
-	for _, ref := range strings.Fields(string(out)) {
-		br := strings.TrimPrefix(ref, "refs/heads/")
-		if slices.ContainsFunc(prs, func(pr mandatePR) bool { return pr.HeadRefName == br && pr.State == "MERGED" }) {
-			merged = append(merged, br)
-		}
-	}
-	return merged, nil
-}
-
-// logLine is an action in the retro doc's housekeeping log.
-// The log is the "- " lines under the doc's "## Housekeeping" heading.
+// logLine is an action in the retro doc's housekeeping log: the "- " lines
+// under its "## Housekeeping" heading.
 var logLine = regexp.MustCompile("^- `?(close-pr|delete-branch|archive-doc|refresh-doc|retire-project) ([^` ]+)(?: ([^` ]+))?")
 
 // Housekeeping is the check after the housekeeping step: it reads the
