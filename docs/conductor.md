@@ -25,6 +25,11 @@ few seconds (`-every`, default 3s, driving each run for 1s), so they take
 effect in seconds. It posts the recipes only when they change, and a
 heartbeat every 30 seconds, which the health dot shows as the watcher being alive.
 
+To read the conductor's health without the app, query its database:
+`internalappsproxy-client sql "SELECT * FROM factory_exp.heartbeats"` returns
+the owner's `tick` and `watch` rows, each with when it last ran and its last
+error. There's no GET route for heartbeats.
+
 The tick script supervises it. If `factory/state/watch.pid` names no live
 `conductor watch`, it starts one in the background with `nohup` (and
 `setsid`, where the box has it), logging to `factory/state/watch.log`, then
