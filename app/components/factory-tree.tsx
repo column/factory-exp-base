@@ -19,7 +19,7 @@ import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTas
 // status, or why a task stopped. Clicking a node opens its side panel.
 // Arrow keys move between nodes and fold them; Enter opens one. A node
 // opened from a link, such as ?turn=, is unfolded to and scrolled into
-// view. actions sit in the header, such as New project and New agent.
+// view. actions sit in the header, such as the pane's collapse.
 export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person: string; at: string; actions?: React.ReactNode }) {
   const pathname = usePathname();
   const params = useSearchParams();

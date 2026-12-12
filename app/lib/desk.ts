@@ -26,6 +26,12 @@ export type DeskBlock = { kind: 'markdown'; text: string } | { kind: 'items' } |
 // DeskDoc is the desk doc read: its numbered items, and its blocks in order.
 export type DeskDoc = { items: DeskEntry[]; blocks: DeskBlock[] };
 
+// FACTORY_REPOS are the factory's own repos. Their PRs merge through the
+// factory, so a run's PR there isn't on the desk.
+export const FACTORY_REPOS = ['github.com/column/factory-exp-base', 'github.com/column/factory-exp-cyu'];
+
+const factoryPr = (url: string) => FACTORY_REPOS.some((r) => url.startsWith(`https://${r}/`));
+
 const PR = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?![\w/])/;
 
 // prIn finds the first GitHub PR link in a line of markdown.
@@ -127,13 +133,14 @@ export function removeDeskItem(text: string, n: number): string | undefined {
 // waiting on the person, a PR ready to merge, or an open decision.
 export type DeskItem =
   | { kind: 'doc'; index: number; text: string; pr?: string }
-  | { kind: 'task'; run_id: string; task: string; effort: string; state: string; reason?: string; why?: string; href: string }
-  | { kind: 'pr'; url: string; run_id: string; task: string; effort: string }
+  | { kind: 'task'; run_id: string; name: string; task: string; effort: string; state: string; reason?: string; why?: string; href: string }
+  | { kind: 'pr'; url: string; run_id: string; name: string; task: string; effort: string }
   | ({ kind: 'decision' } & OpenDecision);
 
 // deskItems puts the desk together: the doc's items, then tasks waiting on
 // the person with no lead on them, or that a lead left for them, then PRs
-// of runs that succeeded and aren't done, merged or closed, then open
+// outside the factory's repos of runs that succeeded and aren't done,
+// merged or closed, then open
 // decisions. A PR the doc names shows once, as the doc's item.
 export function deskItems(d: {
   doc?: string;
@@ -149,6 +156,7 @@ export function deskItems(d: {
     items.push({
       kind: 'task',
       run_id: w.run_id,
+      name: w.name,
       task: w.task,
       effort: w.effort,
       state: w.state,
@@ -160,9 +168,9 @@ export function deskItems(d: {
   const seen = new Set([...(d.done ?? []), ...entries.flatMap((e) => (e.pr ? [e.pr] : []))]);
   for (const r of [...d.runs].sort((a, b) => a.updated_at.localeCompare(b.updated_at))) {
     const url = r.pr && prIn(r.pr) === r.pr.trim() ? r.pr.trim() : undefined;
-    if (r.status !== 'succeeded' || r.pr_state || !url || seen.has(url)) continue;
+    if (r.status !== 'succeeded' || r.pr_state || !url || factoryPr(url) || seen.has(url)) continue;
     seen.add(url);
-    items.push({ kind: 'pr', url, run_id: r.run_id, task: r.task, effort: r.effort });
+    items.push({ kind: 'pr', url, run_id: r.run_id, name: r.name, task: r.task, effort: r.effort });
   }
   for (const x of d.decisions) items.push({ kind: 'decision', ...x });
   return items;

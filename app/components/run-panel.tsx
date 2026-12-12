@@ -1,13 +1,10 @@
-import { ArrowUpRight, Bot, ChevronRight, GitPullRequest, MessageSquare } from 'lucide-react';
+import { ArrowUpRight, Bot, GitPullRequest } from 'lucide-react';
 
 import { AgentFrame } from '@/components/agent-frame';
 import { AnswerForm } from '@/components/answer-form';
-import { Markdown } from '@/components/markdown';
-import { ParamLink } from '@/components/param-link';
 import { RunStatus, statusWord } from '@/components/run-status';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Button } from '@/components/ui/button';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { homeUrl, outcomes, prUrl, type RecipeInfo, type Run, type Step, type Turn } from '@/lib/api';
 import { taskSummary } from '@/lib/summary';
@@ -15,9 +12,9 @@ import { active, ago, elapsed, span } from '@/lib/view';
 
 const ms = (iso?: string) => (iso ? Date.parse(iso) : 0);
 
-// RunPanel is one task drilled into: its name and a line on what it is, a
-// strip with its status, PR, chat and stop, who is on it and where, the
-// answer it can take, its history turn by turn, and its full instructions.
+// RunPanel is one task drilled into: its name and a line on what it is, who
+// is on it and where, what it is doing now, the answer or stop it can take,
+// and its history turn by turn.
 export function RunPanel({
   run,
   steps,
@@ -37,10 +34,10 @@ export function RunPanel({
     <>
       <SheetHeader className="gap-2 border-b pr-12">
         <SheetTitle className="text-headline-sm">{run.name}</SheetTitle>
-        <SheetDescription className="truncate" title={summary}>
+        <SheetDescription className="truncate" title={run.description}>
           {summary || <>{run.effort || 'Unfiled'} · <span className="font-mono">{run.run_id}</span></>}
         </SheetDescription>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-paragraph-sm text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-paragraph-sm text-muted-foreground">
           <RunStatus status={run.status} />
           <span>at {run.state}</span>
           <span>·</span>
@@ -55,15 +52,6 @@ export function RunPanel({
               {pr.replace('https://github.com/', '')}
             </a>
           ) : null}
-          <div className="ml-auto flex items-center gap-2">
-            {run.point ? (
-              <ParamLink set={{ turn: run.run_id }} className={buttonVariants({ size: 'sm', variant: 'secondary' })}>
-                <MessageSquare />
-                Open chat
-              </ParamLink>
-            ) : null}
-            {run.status !== 'waiting' && active(run) ? <AnswerForm run={run.run_id} outcomes={[]} pending={pending} /> : null}
-          </div>
         </div>
       </SheetHeader>
 
@@ -76,6 +64,8 @@ export function RunPanel({
             {run.reason ? <p className="text-paragraph-sm text-muted-foreground">{run.reason}</p> : null}
             <AnswerForm run={run.run_id} waitSeq={run.wait_seq} outcomes={outcomes(recipes, run.recipe, run.state)} pending={pending} roomy />
           </section>
+        ) : active(run) ? (
+          <AnswerForm run={run.run_id} outcomes={[]} pending={pending} />
         ) : null}
 
         <section className="space-y-3">
@@ -89,18 +79,6 @@ export function RunPanel({
             ))}
           </ol>
         </section>
-
-        {run.description ? (
-          <Collapsible className="rounded-lg border">
-            <CollapsibleTrigger className="group flex w-full items-center gap-2 px-3 py-2.5 text-left text-paragraph font-medium">
-              <ChevronRight className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
-              Instructions
-            </CollapsibleTrigger>
-            <CollapsibleContent className="px-3 pb-3">
-              <Markdown text={run.description} />
-            </CollapsibleContent>
-          </Collapsible>
-        ) : null}
       </div>
     </>
   );

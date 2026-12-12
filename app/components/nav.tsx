@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, Inbox, Link2, Network, Newspaper, Workflow } from 'lucide-react';
+import { ArrowLeft, Inbox, Link2, Network } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -10,21 +10,18 @@ import { shareUrl } from '@/lib/share';
 import { cn } from '@/lib/utils';
 
 const PAGES = [
-  { href: '/desk', label: 'Desk', icon: Inbox, match: (p: string) => p.startsWith('/desk') },
   { href: '/', label: 'Chief of staff', icon: Network, match: (p: string) => p === '/' },
-  { href: '/briefing', label: 'Briefing', icon: Newspaper, match: (p: string) => p.startsWith('/briefing') },
-  { href: '/workflows', label: 'Workflows', icon: Workflow, match: (p: string) => p.startsWith('/workflows') },
+  { href: '/inbox', label: 'Inbox', icon: Inbox, match: (p: string) => p.startsWith('/inbox') },
 ];
 
 const ITEM =
   'grid size-8 place-items-center rounded-md text-sidebar-foreground/60 transition-colors outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-1 focus-visible:ring-primary';
 
-// Nav is the app's slim vertical sidebar of the app's pages: the desk, with
-// a badge counting what's on it, the Chief of staff page, the briefing, full
-// width, and the workflows. Installed, the app opens without the browser's URL bar and
-// back button, so the sidebar carries Back (only in standalone mode) and
+// Nav is the app's slim vertical sidebar: the Chief of staff page, and the
+// inbox, with a count when something needs the person. Installed, the app
+// opens without the browser's URL bar and back button, so the sidebar carries Back (only in standalone mode) and
 // Copy link (the current view, to share).
-export function Nav({ desk = 0 }: { desk?: number }) {
+export function Nav({ inbox = 0 }: { inbox?: number }) {
   const pathname = usePathname();
   const router = useRouter();
   // A window opened straight onto a page has nothing to go back to; Back
@@ -64,19 +61,19 @@ export function Nav({ desk = 0 }: { desk?: number }) {
               <TooltipTrigger asChild>
                 <Link
                   href={href}
-                  aria-label={href === '/desk' && desk > 0 ? `${label}, ${desk} items` : label}
+                  aria-label={href === '/inbox' && inbox > 0 ? `${label}, ${inbox} items` : label}
                   aria-current={current ? 'page' : undefined}
                   className={cn(ITEM, 'relative', current && 'bg-sidebar-accent text-sidebar-accent-foreground')}
                 >
                   <Icon className="size-4" />
-                  {href === '/desk' && desk > 0 ? (
+                  {href === '/inbox' && inbox > 0 ? (
                     <span className="absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground tabular-nums">
-                      {desk > 99 ? '99+' : desk}
+                      {inbox > 99 ? '99+' : inbox}
                     </span>
                   ) : null}
                 </Link>
               </TooltipTrigger>
-              <TooltipContent side="right">{href === '/desk' && desk > 0 ? `${label} (${desk})` : label}</TooltipContent>
+              <TooltipContent side="right">{href === '/inbox' && inbox > 0 ? `${label} (${inbox})` : label}</TooltipContent>
             </Tooltip>
           );
         })}
