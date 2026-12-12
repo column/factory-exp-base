@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": false
   },
-  "include": ["lib/api.ts", "lib/view.ts", "lib/graph.ts", "lib/share.ts", "app/manifest.ts", "test/**/*.ts"]
+  "include": ["lib/api.ts", "lib/view.ts", "lib/graph.ts", "lib/share.ts", "lib/sw-switch.ts", "app/manifest.ts", "test/**/*.ts"]
 }
