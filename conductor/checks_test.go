@@ -231,3 +231,17 @@ func TestVibeCheckScript(t *testing.T) {
 		t.Fatal("vibe-build/vibe-check.sh differs from build-review/vibe-check.sh")
 	}
 }
+
+// The checks don't see the script's $PR: tests that read PR from the
+// environment run as on any box.
+func TestVibeCheckHidesPR(t *testing.T) {
+	ok := `{"mergeable":"MERGEABLE","baseRefName":"main"}`
+	dir := t.TempDir()
+	origin(t, dir, "x/x.go", "package x\n")
+	os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\necho \"go sees PR=[${PR-unset}]\"\n"), 0o755)
+	code, out, _ := runChecksIn(t, dir, os.Getenv("PATH"), "build-review/vibe-check.sh",
+		map[string]string{"view": ok, "graphql": threads("", "", "")}, "PR="+vibePR)
+	if code != 0 || !strings.Contains(out, "go sees PR=[unset]") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+}

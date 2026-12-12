@@ -69,6 +69,8 @@ else
 		exit 1
 	fi
 fi
+# The checks run as on any box: $PR is the script's, not theirs.
+unset PR
 files=$(git diff --name-only "origin/$base" HEAD) || files='unsure.go
 app/'
 need() {
