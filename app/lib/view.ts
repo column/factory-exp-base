@@ -166,6 +166,20 @@ export type TreeProject = {
   dot?: Dot;
 };
 
+// foldTasks orders a project's tasks for the tree: the ones still going
+// first, waiting on a person before running, then the finished ones
+// (succeeded, failed, cancelled) apart, to fold under one row. Newest
+// first within each.
+export function foldTasks(tasks: TreeTask[]): { live: TreeTask[]; done: TreeTask[] } {
+  const rank = (t: TreeTask) => (t.status === 'waiting' ? 0 : 1);
+  const newest = (a: TreeTask, b: TreeTask) => time(b.updated_at) - time(a.updated_at);
+  const live = tasks.filter((t) => t.status === 'running' || t.status === 'waiting');
+  return {
+    live: live.sort((a, b) => rank(a) - rank(b) || newest(a, b)),
+    done: tasks.filter((t) => !live.includes(t)).sort(newest),
+  };
+}
+
 // Tree is the person's factory as a hierarchy: their chief of staff, then
 // each project with its lead, its tasks, and each task's agent and step.
 // status is the factory's brief, which the chief keeps.
