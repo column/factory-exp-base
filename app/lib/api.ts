@@ -667,6 +667,9 @@ export const PR_MERGED = 'pr_merged';
 export const PR_STATE = 'pr_state';
 // BRANCH_MERGED is its merge of a task's branch into main, with no PR.
 export const BRANCH_MERGED = 'branch_merged';
+// MERGE_HANDOFF is its note that it couldn't push that merge and handed it
+// to the project's lead. It doesn't move the run.
+export const MERGE_HANDOFF = 'merge_handoff';
 
 // LEAD_STALLED is the conductor's note that it told the project's lead a
 // turn of the run is stalled: not a step of the run, and it must not move
@@ -701,7 +704,7 @@ function fold(f: Folded, row: EventRow) {
     if (ev.pr === r.pr && ev.pr_title) r.pr_title = ev.pr_title;
     return;
   }
-  if (row.type === LEAD_STALLED) return;
+  if (row.type === LEAD_STALLED || row.type === MERGE_HANDOFF) return;
   if (at) r.updated_at = at;
   r.status = 'running';
   delete r.wait_seq;

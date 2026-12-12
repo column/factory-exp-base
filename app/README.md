@@ -213,7 +213,9 @@ migrations in `drizzle/`):
   in the start. Besides the runner's events, the conductor's PR check appends
   `intervention` (`kind` `hand_fix` or `closed_pr`, with `pr`, `sha` and
   `detail`), `pr_merged`, and `branch_merged` (`sha`, `branch`) when it
-  merged a task's branch with no PR, which don't move the run. Interventions are
+  merged a task's branch with no PR, or `merge_handoff` (`branch`, `head`,
+  `base`, `reason`) when the bot couldn't push it and handed it to the lead,
+  which don't move the run. Interventions are
   read from here: answers and stops are already events, so there is no
   table of their own.
 - `requests`: starts, answers, stops, new agents (`create_agent`) and

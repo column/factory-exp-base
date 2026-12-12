@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,7 +24,11 @@ import (
 // touching the brakes goes to the chief, as a PR does. A conflict starts
 // one vibe-build integrate task on the same branch, which auto-merge then
 // merges; the lead hears, as factory-automerge:, when that task fails, when
-// it conflicts again, or when the checks fail, once per head.
+// it conflicts again, when the checks fail, or when the push fails twice,
+// once per head. A push the bot is denied isn't retried: the lead gets the
+// merge, once per task, as factory-merge: with the commands to make it, a
+// merge_handoff event; once its head is on main and the branch is gone, a
+// later tick records branch_merged.
 
 // integratePrefix starts an integrate task's text, then the run it is for.
 const integratePrefix = "factory-integrate: "
@@ -103,6 +108,9 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 	if _, err := run("gh repo clone", "gh", "repo", "clone", r.Repo, dir, "--", "--quiet", "--branch", "main"); err != nil {
 		return err
 	}
+	if slices.ContainsFunc(events, func(e runner.Event) bool { return e.Type == evMergeHandoff }) {
+		return c.handedMerged(ctx, r, runs, git)
+	}
 	head, err := git("rev-parse", "--verify", "--quiet", "origin/"+r.Branch)
 	if err != nil {
 		return tell("none no branch: it succeeded, but its branch "+r.Branch+" isn't on GitHub", "")
@@ -138,10 +146,17 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 		if out, stderr, err := c.GH(ctx, nil, "env", "FACTORY_VIBE_MERGE=branch", "CHECK_DIR="+dir, "LOOP_REPO="+r.Repo, "LOOP_BRANCH="+r.Branch, "sh", check); err != nil {
 			return tell(head+" checks: vibe-check.sh failed on it merged into main", string(out)+string(stderr))
 		}
-		if _, err := git("push", "--quiet", "origin", "HEAD:main"); err == nil {
+		out, err := git("push", "--quiet", "origin", "HEAD:main")
+		if err == nil {
 			break
+		} else if denied.MatchString(err.Error()) {
+			base, err2 := git("rev-parse", "HEAD^1")
+			if err2 != nil {
+				return err2
+			}
+			return c.handOff(ctx, r, runs, head, base, err.Error())
 		} else if try > 0 {
-			return err
+			return tell(head+" push: git push to main failed twice", out)
 		}
 		// main moved: merge again on top of it, once.
 		if _, err := git("fetch", "--quiet", "origin"); err != nil {
@@ -157,25 +172,108 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 	}
 	fmt.Fprintf(c.Out, "run %s: merged %s into main as %.7s\n", r.ID, r.Branch, sha)
 	c.merged++
-	for _, id := range slices.DeleteFunc([]string{integrated(r), r.ID}, func(s string) bool {
-		return s == "" || slices.ContainsFunc(runs, func(x Run) bool { return x.ID == s && x.PRState != "" })
-	}) {
-		evs, err := c.App.Events(ctx, id)
-		if err != nil {
-			return err
-		}
-		d := prEvent{Seq: len(evs) + 1, Time: c.now().UTC(), Type: evBranchMerged, SHA: sha, Branch: r.Branch,
-			Detail: "vibe-check.sh green on it merged into main"}
-		data, _ := json.Marshal(d)
-		if err := c.App.appendRow(ctx, eventRow{RunID: id, Seq: d.Seq, Type: d.Type, Data: data}); err != nil {
-			return err
-		}
+	if err := c.recordMerged(ctx, r, runs, sha, "vibe-check.sh green on it merged into main"); err != nil {
+		return err
 	}
 	// Only the head it merged: a later push stays on the branch.
 	if _, err := git("push", "--quiet", "--force-with-lease="+r.Branch+":"+head, "origin", ":"+r.Branch); err != nil {
 		fmt.Fprintf(c.Out, "run %s: merged, but %v\n", r.ID, err)
 	}
 	return nil
+}
+
+// denied is a push the bot isn't allowed to make, which no retry fixes.
+var denied = regexp.MustCompile(`(?i)\b403\b|Permission to \S+ denied|Authentication failed|Resource not accessible`)
+
+// taskIDs are the runs a merge of r's branch lands: r, and the task it
+// integrates, less those with a PR.
+func taskIDs(r Run, runs []Run) []string {
+	return slices.DeleteFunc([]string{integrated(r), r.ID}, func(s string) bool {
+		return s == "" || slices.ContainsFunc(runs, func(x Run) bool { return x.ID == s && x.PRState != "" })
+	})
+}
+
+// appendTask appends the event ev makes, given its seq, to each of r's
+// task runs.
+func (c *Conductor) appendTask(ctx context.Context, r Run, runs []Run, ev func(seq int) prEvent) error {
+	for _, id := range taskIDs(r, runs) {
+		evs, err := c.App.Events(ctx, id)
+		if err != nil {
+			return err
+		}
+		d := ev(len(evs) + 1)
+		data, _ := json.Marshal(d)
+		if err := c.App.appendRow(ctx, eventRow{RunID: id, Seq: d.Seq, Type: d.Type, Data: data}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordMerged records sha on main as the merge of r's branch.
+func (c *Conductor) recordMerged(ctx context.Context, r Run, runs []Run, sha, detail string) error {
+	return c.appendTask(ctx, r, runs, func(seq int) prEvent {
+		return prEvent{Seq: seq, Time: c.now().UTC(), Type: evBranchMerged, SHA: sha, Branch: r.Branch, Detail: detail}
+	})
+}
+
+// handOff gives the merge the bot may not push to the project's lead: one
+// factory-merge: message with the commands for a person to make it, and a
+// merge_handoff event, after which auto-merge only watches for it on main.
+func (c *Conductor) handOff(ctx context.Context, r Run, runs []Run, head, base, reason string) error {
+	task, name := cmp.Or(integrated(r), r.ID), cmp.Or(strings.TrimSuffix(r.Name, "-integrate"), r.Name, r.ID)
+	agents, err := c.App.Agents(ctx)
+	if err != nil {
+		return err
+	}
+	session := ""
+	if lead := c.leadOf(agents, r.Effort); lead != nil && c.JPow != nil {
+		msg := fmt.Sprintf("factory-merge: task %s (%s) can't merge: the bot may not push to %s main. Its branch %s is green merged into main; merge it as you.\n\n"+
+			"Task: %s\nLink: %s\nCompare: https://github.com/%s/compare/main...%s\n\n```\n"+
+			"git fetch origin main %s\ngit checkout -B main origin/main\ngit merge --no-ff origin/%s -m \"Merge task %s (%s)\" -m \"Factory-Run: %s\"\n"+
+			"git push origin main\ngit push origin --delete %s\n```\n",
+			name, task, r.Repo, r.Branch, summary(r.Task), c.runLink(Run{ID: task}), r.Repo, r.Branch, r.Branch, r.Branch, name, task, task, r.Branch)
+		if err := c.JPow.API.Send(ctx, lead.Session, msg); sessionStatus(err) == 409 {
+			return nil // busy: a later tick tells it
+		} else if err != nil {
+			return err
+		}
+		session = lead.Session
+	}
+	fmt.Fprintf(c.Out, "run %s: the bot may not push %s to main, handed it to %q\n", r.ID, r.Branch, session)
+	return c.appendTask(ctx, r, runs, func(seq int) prEvent {
+		return prEvent{Seq: seq, Time: c.now().UTC(), Type: evMergeHandoff, Branch: r.Branch, Head: head, Base: base, Reason: reason, Detail: session}
+	})
+}
+
+// handedMerged records branch_merged once the lead merged a handed-off
+// branch: it's gone, and its head is on main. Until then it does nothing.
+func (c *Conductor) handedMerged(ctx context.Context, r Run, runs []Run, git func(...string) (string, error)) error {
+	rows, err := c.App.eventRows(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	var h prEvent
+	for _, row := range rows {
+		if row.Type == evMergeHandoff {
+			json.Unmarshal(row.Data, &h)
+		}
+	}
+	if _, err := git("rev-parse", "--verify", "--quiet", "origin/"+r.Branch); err == nil || h.Head == "" {
+		return nil // not merged yet
+	}
+	if _, err := git("merge-base", "--is-ancestor", h.Head, "origin/main"); err != nil {
+		return nil // deleted, but not on main
+	}
+	// The merge is the first commit on main's first-parent line with the head in it.
+	line, err := git("rev-list", "--first-parent", "--ancestry-path", "--reverse", h.Head+"..origin/main")
+	if err != nil {
+		return err
+	}
+	sha, _, _ := strings.Cut(line, "\n")
+	sha = cmp.Or(sha, h.Head)
+	fmt.Fprintf(c.Out, "run %s: %s was merged into main by hand as %.7s\n", r.ID, r.Branch, sha)
+	return c.recordMerged(ctx, r, runs, sha, "merged by hand after the handoff")
 }
 
 // integrate starts the one vibe-build task that merges main into a

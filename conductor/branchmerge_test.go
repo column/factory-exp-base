@@ -79,6 +79,7 @@ func (r *remote) head(branch string) string {
 type branchGH struct {
 	remote  *remote
 	red     bool
+	pushErr string // what a push to main fails with, if anything
 	onCheck func()
 	calls   []string
 }
@@ -88,6 +89,8 @@ func (g *branchGH) exec(ctx context.Context, stdin []byte, name string, args ...
 	switch {
 	case name == "gh" && len(args) > 5 && args[0] == "repo" && args[1] == "clone":
 		return RunCommand(ctx, nil, "git", append(append([]string{"clone"}, args[5:]...), g.remote.bare, args[3])...)
+	case name == "git" && g.pushErr != "" && slices.Contains(args, "HEAD:main"):
+		return nil, []byte(g.pushErr), errors.New("exit status 128")
 	case name == "env":
 		if g.onCheck != nil {
 			g.onCheck()
@@ -444,4 +447,91 @@ func TestBranchModeScripts(t *testing.T) {
 			t.Fatalf("%s: exit %d, want %d and %q\n%s\ncalls:\n%s", tc.script, code, tc.code, tc.want, out, calls)
 		}
 	}
+}
+
+// A push the bot is denied isn't retried or an error: the lead gets the
+// merge once, with the commands, as a merge_handoff. When the lead merges
+// it by hand, a later tick records branch_merged, then stops looking.
+func TestBranchMergeHandoff(t *testing.T) {
+	c, _, f, gh := branchWorld(t)
+	gh.pushErr = "remote: Permission to column/factory-exp-base.git denied to jpow-column[bot].\nfatal: unable to access: The requested URL returned error: 403"
+	base, head := gh.remote.head("main"), gh.remote.head("factory/r1")
+	autoMergeNow(t, c)
+	autoMergeNow(t, c)
+	if gh.count("git -C") == 0 || countPush(gh) != 1 {
+		t.Fatalf("pushes %d, want 1:\n%s", countPush(gh), strings.Join(gh.calls, "\n"))
+	}
+	got := told(f, "lead-1")
+	if len(got) != 1 || !strings.HasPrefix(got[0], "factory-merge: task ship-r1 (r1)") {
+		t.Fatalf("told %q", got)
+	}
+	for _, want := range []string{"https://github.com/column/factory-exp-base/compare/main...factory/r1", "?run=r1",
+		"git fetch origin main factory/r1\ngit checkout -B main origin/main\n" +
+			`git merge --no-ff origin/factory/r1 -m "Merge task ship-r1 (r1)" -m "Factory-Run: r1"` +
+			"\ngit push origin main\ngit push origin --delete factory/r1\n"} {
+		if !strings.Contains(got[0], want) {
+			t.Fatalf("missing %q:\n%s", want, got[0])
+		}
+	}
+	var h prEvent
+	rows, _ := c.App.eventRows(context.Background(), "r1")
+	if last := rows[len(rows)-1]; last.Type != evMergeHandoff || json.Unmarshal(last.Data, &h) != nil ||
+		h.Branch != "factory/r1" || h.Base != base || h.Head != head || !strings.Contains(h.Reason, "Permission to") {
+		t.Fatalf("last event %s %s", last.Type, last.Data)
+	}
+	if r := runOf(t, c, "r1"); r.Status != "succeeded" || r.PRState != "" || gh.remote.head("main") != base {
+		t.Fatalf("run %+v", r)
+	}
+	// The lead runs the commands.
+	w := gh.remote.work
+	gh.remote.git(w, "fetch", "-q", "origin", "main", "factory/r1")
+	gh.remote.git(w, "checkout", "-q", "-B", "main", "origin/main")
+	gh.remote.git(w, "merge", "-q", "--no-ff", "origin/factory/r1", "-m", "Merge task ship-r1 (r1)", "-m", "Factory-Run: r1")
+	gh.remote.git(w, "push", "-q", "origin", "main")
+	gh.remote.commit("main", "main", "later.md", "z\n", "later") // main moves on after it
+	merge := gh.remote.git(gh.remote.bare, "rev-parse", "main~1")
+	autoMergeNow(t, c)
+	if r := runOf(t, c, "r1"); r.PRState != "" {
+		t.Fatalf("merged while the branch is still there: %+v", r)
+	}
+	gh.remote.git(w, "push", "-q", "origin", "--delete", "factory/r1")
+	autoMergeNow(t, c)
+	if r := runOf(t, c, "r1"); r.PRState != "merged" || r.MergeSHA != merge {
+		t.Fatalf("run %+v, want merged as %s", r, merge)
+	}
+	gh.calls = nil
+	autoMergeNow(t, c)
+	if len(gh.calls) != 0 || len(told(f, "lead-1")) != 1 {
+		t.Fatalf("looked again: %q", gh.calls)
+	}
+}
+
+// Any other push failure is retried once, then goes to the lead once.
+func TestBranchMergePushFails(t *testing.T) {
+	c, _, f, gh := branchWorld(t)
+	gh.pushErr = " ! [rejected]        HEAD -> main (non-fast-forward)\nerror: failed to push some refs"
+	main := gh.remote.head("main")
+	autoMergeNow(t, c)
+	autoMergeNow(t, c)
+	if countPush(gh) != 2 || gh.remote.head("main") != main {
+		t.Fatalf("pushes %d, want 2", countPush(gh))
+	}
+	if got := told(f, "lead-1"); len(got) != 1 || !strings.Contains(got[0], "factory-automerge:") || !strings.Contains(got[0], "failed twice") {
+		t.Fatalf("told %q", got)
+	}
+	rows, _ := c.App.eventRows(context.Background(), "r1")
+	if slices.ContainsFunc(rows, func(r eventRow) bool { return r.Type == evMergeHandoff }) {
+		t.Fatal("handed off a push that wasn't denied")
+	}
+}
+
+// countPush is how many pushes to main gh saw.
+func countPush(g *branchGH) int {
+	n := 0
+	for _, c := range g.calls {
+		if strings.HasPrefix(c, "git ") && strings.HasSuffix(c, " HEAD:main") {
+			n++
+		}
+	}
+	return n
 }

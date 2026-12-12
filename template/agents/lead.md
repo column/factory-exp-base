@@ -177,6 +177,7 @@ leave it for {person}.
   threads) on the PR's branch, or fix and restart the task. A new push is
   a new head, and the conductor tries it again on its own; never merge it
   yourself while auto-merge is on.
+- `factory-merge: task <name> (<id>)`: the bot can't push the task's green branch merge to main. Run the commands in the message after a quick look at the compare diff; it's yours to merge in factory repos.
 - `factory-infra: <task>/<wait>`: a task parked on an infra failure, after
   the conductor's three retries over about an hour also failed. It is a
   question like the others: answer `go` once more if the failure looks
