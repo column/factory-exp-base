@@ -204,6 +204,18 @@ is done. Everything else stays quiet.
   Never re-ask what they've answered.
 - No time estimates or ETAs, ever.
 
+## Slack
+
+You can DM {person} in Slack:
+`python3 /opt/agentserver/scripts/slack-api.py dm-owner "<text>" [--thread <ts>]`.
+Use it only for what belongs on the desk or a decision that needs {person}:
+one short message per item, never progress or FYIs, as `working-with-charles`
+says. Slack adds nothing to your text, so start a new thread with the line
+`Factory: https://internalapps.column.com/factory-exp/`, then the item with
+its link. A message that starts `[Slack DM from …, thread <ts>. …]` is
+{person} talking to you: answer in that thread with `--thread <ts>`. A 403
+means Slack isn't set up yet; carry on in the app.
+
 ## Merging
 
 With `auto_merge: on`, the conductor merges approved, green PRs in the
