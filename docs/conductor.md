@@ -599,7 +599,7 @@ is its old name, read for one release), the bot opens task PRs:
   an agent's `pr` field does. `checks.sh` and `gate.sh` find the PR by
   `$LOOP_BRANCH` when the builder reported none.
 - factory.yaml's `pr_author: person` (default `bot`; scripts get `FACTORY_PR_AUTHOR`) keeps `vibe_repos` for the gates but has the builder open its own PR there, as in serious repos: `open-pr` passes, and builders see `{bot_pr_repos}` as no repo.
-- With factory.yaml's `vibe_merge: branch`, tasks in vibe repos open no PR: the builder pushes the task's branch, and the conductor merges it into main as `jpow-column[bot]` with a merge commit carrying the run's `Factory-Run` trailer.
+- With factory.yaml's `vibe_merge: branch`, tasks in vibe repos open no PR: the builder pushes the task's branch, and the conductor merges it into main as `jpow-column[bot]` with a merge commit carrying the run's `Factory-Run` trailer. When GitHub denies the bot the push, the conductor sends the lead a `factory-merge:` message with the commands to make that merge by hand ([Branch mode](#branch-mode-no-prs)).
 
 ## Ready means green and conflict-free
 
