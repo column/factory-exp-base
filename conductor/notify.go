@@ -176,7 +176,7 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	if recovered && base > 0 {
 		fresh = append(fresh, notice{key: "recovered", line: "Recovered: the tick is no longer held back"})
 	}
-	msg := ""
+	msg, digested := "", false
 	quiet := now.Sub(doc.Wake)
 	switch every := c.Config.heartbeat(now); {
 	case base == 0:
@@ -186,10 +186,7 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 		// A digest only while a judgment item it wasn't told of waits on
 		// the chief, when no event goes, and never overnight with nothing
 		// to report.
-		msg = c.digest(ctx, runs, leads, docs, quiet, states)
-		for _, k := range unseen {
-			kept[k] = now // told now, by the digest
-		}
+		msg, digested = c.digest(ctx, runs, leads, docs, quiet, states), true
 	}
 	if msg != "" {
 		msg += c.sinceLines(ctx, doc, runs)
@@ -213,6 +210,11 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 			return fmt.Errorf("send %d new items: %w", len(fresh), err)
 		}
 		doc.Wake, doc.Wakes, doc.Busy, doc.Auto = now, doc.Wakes+1, 0, 0
+		for _, k := range unseen {
+			if digested {
+				kept[k] = now // told now, by the digest
+			}
+		}
 	}
 	for _, it := range fresh {
 		if kept[it.key] = now; base == 0 {

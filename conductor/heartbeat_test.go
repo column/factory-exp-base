@@ -172,11 +172,17 @@ func TestChiefDigest(t *testing.T) {
 	if n := len(told(f, "chief-1")); n != 0 {
 		t.Fatalf("a digest before 30m")
 	}
+	// A busy chief refuses the digest (409): its items stay untold.
 	*now = now.Add(time.Minute)
+	f.add("chief-1", SessionEvent{Type: "user_message_chunk", Text: "Charles: hi"})
+	if err := c.notify(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "busy or closed") {
+		t.Fatalf("busy: %v", err)
+	}
+	f.reply("chief-1", "hey")
 	notifyNow(t, c)
-	got := told(f, "chief-1")
+	got := told(f, "chief-1")[1:] // past the person's hi
 	if len(got) != 1 {
-		t.Fatalf("no digest at 30m:\n%s", c.Out)
+		t.Fatalf("no digest at 30m after the 409:\n%s", c.Out)
 	}
 	wantIn(t, got[0], "factory-digest: 3 tasks open, 1 open docs",
 		"nothing has gone to you for 30m", "Run your wake routine",
@@ -184,7 +190,7 @@ func TestChiefDigest(t *testing.T) {
 		"## Idle leads\n\n- docs (agent 2)",
 		"## Open PRs from tasks\n\n- shipped: https://github.com/o/r/pull/7",
 		"## Open decisions and plans\n\n- Open: decisions/x (version 1) in factory",
-		"1/60 wakes today.")
+		"1 refused (409); 1/60 wakes today.")
 	if strings.Contains(got[0], "runs") {
 		t.Errorf("says runs:\n%s", got[0])
 	}
@@ -195,20 +201,20 @@ func TestChiefDigest(t *testing.T) {
 		*now = now.Add(time.Hour)
 		notifyNow(t, c)
 	}
-	if got := told(f, "chief-1"); len(got) != 1 {
+	if got := told(f, "chief-1")[1:]; len(got) != 1 {
 		t.Fatalf("a digest with nothing new to judge: %q", got[len(got)-1])
 	}
 
 	// A new desk item wakes the chief; once told, it brings no digest either.
 	addRun(t, dev, "r3", "another", "", waitAt("you")...)
 	notifyNow(t, c)
-	if got := told(f, "chief-1"); len(got) != 2 || !strings.Contains(got[1], "task r3 (another)") {
+	if got := told(f, "chief-1")[1:]; len(got) != 2 || !strings.Contains(got[1], "task r3 (another)") {
 		t.Fatalf("a new desk item: %q", got)
 	}
 	f.reply("chief-1", "ok")
 	*now = now.Add(time.Hour)
 	notifyNow(t, c)
-	if got := told(f, "chief-1"); len(got) != 2 {
+	if got := told(f, "chief-1")[1:]; len(got) != 2 {
 		t.Fatalf("a digest for a desk item already told: %q", got[len(got)-1])
 	}
 }
