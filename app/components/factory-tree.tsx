@@ -9,7 +9,7 @@ import { PANELS } from '@/components/param-link';
 import { ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { Status } from '@/lib/brief';
-import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/view';
+import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/tree-rows';
 
 // FactoryTree is the person's factory as a hierarchy to explore: them and
 // their chief of staff at the root, then each project with its lead, its
