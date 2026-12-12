@@ -467,14 +467,17 @@ opens task PRs:
 - The builder commits as `jpow-column[bot]`, keeping the `Factory-Run`
   trailer and adding `Co-authored-by:` the person, pushes the branch, and
   reports `pr_title` and `pr_body` instead of `pr`. Builders see the list
-  as `{bot_repos}` in their prompt.
+  as `{bot_repos}` in their prompt, and in those repos the hand-off leaves
+  opening the PR to the role's instructions (the mandate still opens its
+  own).
 - The recipes' `open-pr` step (`open-pr.sh`, after `build` and `fix` in
   build-review and vibe-build) gets the list as `FACTORY_BOT_REPOS`. In a
   listed repo it opens the draft PR for `$LOOP_BRANCH` with `gh pr create
   --draft`, or updates the open one's body when the builder sent a new
   one. A gh failure, such as the bot lacking `pull_requests: write`,
   escalates; it never falls back to the person. Elsewhere, such as
-  column/column, it does nothing: the builder opened a draft as the person.
+  column/column, it only passes the builder's `pr` on: the builder opened
+  a draft as the person.
 - A script that passes with a last line `pr: <url>` sets the run's PR, as
   an agent's `pr` field does. `checks.sh` and `gate.sh` find the PR by
   `$LOOP_BRANCH` when the builder reported none.

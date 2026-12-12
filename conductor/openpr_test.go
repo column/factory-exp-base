@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"factory/loops/provider"
 )
 
 // fakeGHScript logs each call to $FIXTURES/calls and answers pr list with
@@ -67,6 +69,7 @@ func TestOpenPRScript(t *testing.T) {
 		pr, calls  string // calls joined with |
 	}{
 		{name: "not a bot repo", env: []string{"FACTORY_BOT_REPOS=column/factory-exp-cyu", "PR_TITLE=t"}},
+		{name: "passes the builder's PR on", env: []string{"FACTORY_BOT_REPOS=column/factory-exp-cyu", "PR=" + open}, pr: open},
 		{name: "no bot repos", env: []string{"FACTORY_BOT_REPOS=", "LOOP_REPO="}},
 		{name: "opens the draft", env: []string{bots, "PR_TITLE=Add x", "PR_BODY=Why x"},
 			pr: "https://github.com/column/factory-exp-base/pull/9", calls: list + "|" + create},
@@ -119,5 +122,21 @@ func TestScriptsFindPRByBranch(t *testing.T) {
 	// A failed lookup escalates instead of sending the builder back.
 	if code, out, _ := runScript(t, "build-review/checks.sh", "", false, "PATH=/nonexistent"); code != 2 {
 		t.Fatalf("checks with no gh: exit %d\n%s", code, out)
+	}
+}
+
+// In a bot repo the hand-off leaves opening the PR to the role's
+// instructions; elsewhere it tells the agent to open it.
+func TestHandoffInBotRepo(t *testing.T) {
+	in := provider.Handoff{Run: "r1", Role: "builder", Access: "write", Outcomes: []string{"done"},
+		Workspace: provider.Workspace{Repo: "column/factory-exp-base", Branch: "factory/r1"}}
+	bots := []string{"column/factory-exp-base"}
+	got := Handoff(in, "m", "Charles Yu", nil, bots)
+	if strings.Contains(got, "- Open the pull request in") || !strings.Contains(got, "don't open it yourself") {
+		t.Fatalf("bot repo hand-off:\n%s", got)
+	}
+	in.Workspace.Repo = "column/column"
+	if got := Handoff(in, "m", "Charles Yu", nil, bots); !strings.Contains(got, "- Open the pull request in column/column") {
+		t.Fatalf("column/column hand-off:\n%s", got)
 	}
 }

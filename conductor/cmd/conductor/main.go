@@ -144,7 +144,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if !*dev {
 		c.JPow = &conductor.JPow{API: conductor.SessionsAPI(conductor.RunCommand), Person: cfg.Person,
-			Vars: map[string]string{"revert_window": conductor.RevertWindowText(cfg), "bot_repos": cmp.Or(strings.Join(cfg.BotRepos, ", "), "no repo")}}
+			Vars:     map[string]string{"revert_window": conductor.RevertWindowText(cfg), "bot_repos": cmp.Or(strings.Join(cfg.BotRepos, ", "), "no repo")},
+			BotRepos: cfg.BotRepos}
 		c.AppName = cfg.App
 		c.GH = conductor.RunCommand
 		c.NotifyChief = cfg.NotifyChief == "on"

@@ -5,13 +5,16 @@
 # identity, or updates the open one's body when the builder sent one. Its
 # last line, "pr: <url>", records the run's PR. It never falls back to the
 # builder's identity: a gh failure exits 2 and escalates. In other repos the
-# builder opened the PR itself, and this does nothing.
+# builder opened the PR itself, and this passes its $PR on to the next step.
 set -u
 case " ${FACTORY_BOT_REPOS:-} " in
 *" ${LOOP_REPO:-} "*) [ -n "${LOOP_REPO:-}" ] ;;
 *) false ;;
 esac || {
 	echo "${LOOP_REPO:-the repo} is not in bot_repos: the builder opens its own PR"
+	if [ -n "${PR:-}" ]; then
+		echo "pr: $PR"
+	fi
 	exit 0
 }
 pr=$(gh pr list --repo "$LOOP_REPO" --head "$LOOP_BRANCH" --state open --json url --jq '.[0].url // empty') || exit 2
