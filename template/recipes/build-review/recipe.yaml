@@ -12,7 +12,7 @@ roles:
   reviewer: {prompt: reviewer.md, provider: jpow, agent: claude-code, model: claude-fable-5-1}
 start: build
 escalate: you
-max_turns: 20
+max_turns: 26
 states:
   build:     {actor: builder, next: open-pr}
   open-pr:   {run: 'sh recipe/open-pr.sh', timeout: 5m, on: {ok: checks, fail: fix}, max: 7}

@@ -13,7 +13,7 @@ roles:
   reviewer: {prompt: reviewer.md, provider: jpow}
 start: build
 escalate: you
-max_turns: 8
+max_turns: 11
 states:
   build:     {actor: builder, next: open-pr}
   open-pr:   {run: 'sh recipe/open-pr.sh', timeout: 5m, on: {ok: gate, fail: fix}, max: 5}

@@ -116,4 +116,8 @@ func TestScriptsFindPRByBranch(t *testing.T) {
 	if code, out, _ := runScript(t, "build-review/checks.sh", "", false); code != 1 || !strings.Contains(out, "no open PR for factory/r1") {
 		t.Fatalf("checks with no PR: exit %d\n%s", code, out)
 	}
+	// A failed lookup escalates instead of sending the builder back.
+	if code, out, _ := runScript(t, "build-review/checks.sh", "", false, "PATH=/nonexistent"); code != 2 {
+		t.Fatalf("checks with no gh: exit %d\n%s", code, out)
+	}
 }

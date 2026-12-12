@@ -8,7 +8,7 @@ case "$max" in '' | *[!0-9]*) max=150 ;; esac
 # Find the PR by its branch when the builder reported none: the open-pr
 # step opened it.
 if [ -z "${PR:-}" ]; then
-	PR=$(gh pr list --repo "${LOOP_REPO:-}" --head "${LOOP_BRANCH:-}" --json url --jq '.[0].url // empty' 2>/dev/null)
+	PR=$(gh pr list --repo "${LOOP_REPO:-}" --head "${LOOP_BRANCH:-}" --json url --jq '.[0].url // empty') || exit 2
 fi
 if [ -z "${PR:-}" ]; then
 	echo "no PR: the builder reported none, and ${LOOP_BRANCH:-the branch} has no open one"
