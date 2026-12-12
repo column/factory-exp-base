@@ -48,7 +48,7 @@ type mergePR struct {
 // autoMerge merges the vibe repos' ready task PRs, and sets c.refused to
 // those it won't merge for the chief.
 func (c *Conductor) autoMerge(ctx context.Context) error {
-	c.refused = nil
+	c.refused, c.trailed = nil, nil
 	if c.Config.AutoMerge != "on" || c.GH == nil {
 		return nil
 	}

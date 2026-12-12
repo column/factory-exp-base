@@ -535,3 +535,70 @@ func countPush(g *branchGH) int {
 	}
 	return n
 }
+
+// handMerge merges factory/r1 into main as a person would, with the
+// Factory-Run trailer, and deletes the branch unless keep.
+func handMerge(gh *branchGH, keep bool) string {
+	w := gh.remote.work
+	gh.remote.git(w, "fetch", "-q", "origin")
+	gh.remote.git(w, "checkout", "-q", "-B", "main", "origin/main")
+	gh.remote.git(w, "merge", "-q", "--no-ff", "origin/factory/r1", "-m", "Merge task ship-r1 (r1)", "-m", "Factory-Run: r1")
+	gh.remote.git(w, "push", "-q", "origin", "main")
+	merge := gh.remote.head("main")
+	gh.remote.commit("main", "main", "later.md", "z\n", "later\n\nFactory-Run: r10") // main moves on after it
+	if !keep {
+		gh.remote.git(w, "push", "-q", "origin", "--delete", "factory/r1")
+	}
+	return merge
+}
+
+// A branch a person merged by hand, with no handoff, is recorded quietly,
+// whether or not the branch is still there, and a remaining branch deleted.
+func TestBranchHandMerged(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(map[bool]string{false: "gone", true: "kept"}[keep], func(t *testing.T) {
+			c, _, f, gh := branchWorld(t)
+			merge := handMerge(gh, keep)
+			main := gh.remote.head("main")
+			autoMergeNow(t, c)
+			if r := runOf(t, c, "r1"); r.PRState != "merged" || r.MergeSHA != merge {
+				t.Fatalf("run %+v, want merged as %s", r, merge)
+			}
+			var d prEvent
+			rows, _ := c.App.eventRows(context.Background(), "r1")
+			if last := rows[len(rows)-1]; last.Type != evBranchMerged || json.Unmarshal(last.Data, &d) != nil || d.By != "hand" || d.Branch != "factory/r1" {
+				t.Fatalf("last event %s %s", last.Type, last.Data)
+			}
+			if len(told(f, "lead-1")) != 0 || countPush(gh) != 0 || gh.remote.head("main") != main || gh.remote.head("factory/r1") != "" || c.merged != 0 {
+				t.Fatalf("told %q, calls:\n%s", told(f, "lead-1"), strings.Join(gh.calls, "\n"))
+			}
+		})
+	}
+}
+
+// A branch that's gone with no hand merge on main tells the lead once; a
+// hand merge that shows up later is still recorded.
+func TestBranchGoneNotMerged(t *testing.T) {
+	c, _, f, gh := branchWorld(t)
+	gh.remote.git(gh.remote.work, "push", "-q", "origin", "--delete", "factory/r1")
+	autoMergeNow(t, c)
+	autoMergeNow(t, c)
+	if got := told(f, "lead-1"); len(got) != 1 || !strings.Contains(got[0], "isn't on GitHub") {
+		t.Fatalf("told %q", got)
+	}
+	if r := runOf(t, c, "r1"); r.PRState != "" {
+		t.Fatalf("run %+v", r)
+	}
+	// Within a tick, main is read once a repo: no clone for a known gone branch.
+	gh.calls = nil
+	c.trailed = map[string]map[string]string{"column/factory-exp-base": {}}
+	if err := c.mergeBranch(context.Background(), runOf(t, c, "r1"), nil); err != nil || len(gh.calls) != 0 {
+		t.Fatalf("err %v, calls %q", err, gh.calls)
+	}
+	gh.remote.git(gh.remote.work, "push", "-q", "origin", "factory/r1:factory/r1")
+	merge := handMerge(gh, false)
+	autoMergeNow(t, c)
+	if r := runOf(t, c, "r1"); r.PRState != "merged" || r.MergeSHA != merge || len(told(f, "lead-1")) != 1 {
+		t.Fatalf("run %+v, want merged as %s", r, merge)
+	}
+}
