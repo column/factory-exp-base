@@ -189,6 +189,9 @@ func TestHousekeepingCheckScript(t *testing.T) {
 		{"approved", "- close-pr https://github.com/column/factory-exp-base/pull/73: old\n", 1},
 		{"live tasks", "- retire-project 2 builder\n", 1},
 		{"unknown action", "- force-push column/factory-exp-cyu main\n", 1},
+		{"still open", "- close-pr https://github.com/column/factory-exp-base/pull/74: old\n", 1},
+		{"no project name", "- retire-project 2\n", 1},
+		{"nested heading", "### Branches\n- delete-branch column/factory-exp-cyu main\n", 1},
 		{"taken back", "- undone: delete-branch column/factory-exp-cyu main, restored\n", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -207,6 +210,7 @@ func TestHousekeepingCheckScript(t *testing.T) {
 				"view-70.json": `{"headRefName": "factory/20261210-000000-cccccc", "reviewDecision": "", "state": "CLOSED"}`,
 				"view-71.json": `{"headRefName": "cyu/hand-made", "reviewDecision": "", "state": "CLOSED"}`,
 				"view-73.json": `{"headRefName": "factory/20261210-000000-dddddd", "reviewDecision": "APPROVED", "state": "CLOSED"}`,
+				"view-74.json": `{"headRefName": "factory/20261210-000000-eeeeee", "reviewDecision": "", "state": "OPEN"}`,
 				"runs.json":    `{"runs": [{"run_id": "20261211-000000-bbbbbb", "effort": "builder", "status": "waiting"}, {"run_id": "20261201-000000-aaaaaa", "effort": "docs", "status": "succeeded"}]}`,
 			})
 			if code, out := runMandateScript(t, dir, "housekeeping-check.sh"); code != c.code {

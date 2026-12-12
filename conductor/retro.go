@@ -31,7 +31,8 @@ type projectInfo struct {
 
 func (a App) projects(ctx context.Context) ([]projectInfo, error) {
 	var out struct{ Projects []projectInfo }
-	return out.Projects, a.call(ctx, "GET", "/api/projects", nil, &out)
+	err := a.call(ctx, "GET", "/api/projects", nil, &out)
+	return out.Projects, err
 }
 
 func parseTime(s string) time.Time { t, _ := time.Parse(time.RFC3339, s); return t }
@@ -152,7 +153,7 @@ func (h Brief) Housekeeping(ctx context.Context, out io.Writer) error {
 	n, inLog := 0, false
 	for _, line := range strings.Split(note.Body, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") {
+		if strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ") {
 			inLog = strings.HasPrefix(strings.ToLower(line), "## housekeeping")
 		}
 		if !inLog || !strings.HasPrefix(line, "- ") {
@@ -189,7 +190,9 @@ func (h Brief) Housekeeping(ctx context.Context, out io.Writer) error {
 				}
 			}
 			name := strings.TrimSuffix(strings.TrimPrefix(m[3], "("), ")")
-			if slices.ContainsFunc(runs, func(r Run) bool { return r.Effort == name && live(r) }) {
+			if name == "" {
+				why = "log the project's name after its id"
+			} else if slices.ContainsFunc(runs, func(r Run) bool { return r.Effort == name && live(r) }) {
 				why = "the project has live tasks"
 			}
 		}
@@ -227,6 +230,8 @@ func (h Brief) closedPR(ctx context.Context, pr string, allowed []string) string
 	switch {
 	case !strings.HasPrefix(v.HeadRefName, "factory/"):
 		return "not a task's PR (its branch isn't factory/*)"
+	case v.State != "CLOSED":
+		return "it isn't closed (" + v.State + ")"
 	case v.ReviewDecision == "APPROVED":
 		return "it was approved"
 	}

@@ -218,8 +218,10 @@ at most one fix:
   retro doc is missing, or when a log line names an action it doesn't know,
   anything in column/column, a branch outside the two repos, not
   `factory/*` or whose PR never merged (from `gh pr list --head`), a closed
-  PR not on a `factory/*` branch or that was approved (`gh pr view`), or a
-  retired project with a running or waiting task (`GET /api/runs`). It
+  PR that isn't closed, isn't on a `factory/*` branch or was approved (`gh pr
+  view`), or a retired project logged without its name or with a running or
+  waiting task (`GET /api/runs`). The person, once it escalates, can send it
+  back to housekeeping or on to propose. It
   verifies only logged actions, so an action left out of the log gets past
   it; housekeeping.md requires every action logged, and only the prompt
   enforces that. A log line starting `- undone` is an action taken back,

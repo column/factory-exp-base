@@ -24,6 +24,6 @@ states:
   housekeeping-check: {run: 'sh recipe/housekeeping-check.sh', timeout: 10m, on: {ok: propose, fail: housekeeping}, max: 3}
   propose:      {actor: mandate, next: gate, max: 3}
   gate:         {run: 'sh recipe/gate.sh', timeout: 10m, on: {ok: done, fail: propose}, max: 3}
-  you:          {actor: human, on: {retry: propose, drop: cancelled}}
+  you:          {actor: human, on: {retry: propose, housekeeping: housekeeping, drop: cancelled}}
   done:         {final: succeeded}
   cancelled:    {final: cancelled}

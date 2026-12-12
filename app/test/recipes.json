@@ -176,6 +176,7 @@
           "kind": "human",
           "on": {
             "drop": "cancelled",
+            "housekeeping": "housekeeping",
             "retry": "propose"
           }
         }
