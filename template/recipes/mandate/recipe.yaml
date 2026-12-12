@@ -1,22 +1,29 @@
 # The daily mandate. The conductor starts it once a day, at factory.yaml's
-# mandate time, with no project: a script reads the last day's interventions
-# into the agent's hand-off, the agent proposes at most one change to this
-# repo as a draft PR, and a script gates what it opened. Nothing here merges.
+# mandate time, with no project: a script reads the last day into the
+# agent's hand-off, the retro writes factory/retro/<date> naming one fix,
+# housekeeping tidies GitHub and the app within a script gate, the agent
+# proposes the retro's fix as at most one draft PR, and a script gates what
+# it opened. Nothing here merges.
 name: mandate
 description: >-
   The daily mandate, which the conductor starts on its own once a day when
-  factory.yaml's mandate setting names a time: read the last day's
-  interventions and propose at most one change to this repo, as a draft PR
-  with the evidence, or none. Not for tasks.
+  factory.yaml's mandate setting names a time: a retro of the last day,
+  housekeeping, and at most one change to this repo, as a draft PR with the
+  evidence, or none. Not for tasks.
 roles:
-  mandate: {prompt: mandate.md, provider: jpow, access: write, resume: true}
+  retro:        {prompt: retro.md, provider: jpow, access: write, resume: true}
+  housekeeping: {prompt: housekeeping.md, provider: jpow, access: write, resume: true}
+  mandate:      {prompt: mandate.md, provider: jpow, access: write, resume: true}
 start: brief
 escalate: you
-max_turns: 10
+max_turns: 20
 states:
-  brief:     {run: 'sh recipe/brief.sh', timeout: 10m, next: propose}
-  propose:   {actor: mandate, next: gate, max: 3}
-  gate:      {run: 'sh recipe/gate.sh', timeout: 10m, on: {ok: done, fail: propose}, max: 3}
-  you:       {actor: human, on: {retry: propose, drop: cancelled}}
-  done:      {final: succeeded}
-  cancelled: {final: cancelled}
+  brief:        {run: 'sh recipe/brief.sh', timeout: 10m, next: retro}
+  retro:        {actor: retro, next: housekeeping, max: 3}
+  housekeeping: {actor: housekeeping, next: housekeeping-check, max: 3}
+  housekeeping-check: {run: 'sh recipe/housekeeping-check.sh', timeout: 10m, on: {ok: propose, fail: housekeeping}, max: 3}
+  propose:      {actor: mandate, next: gate, max: 3}
+  gate:         {run: 'sh recipe/gate.sh', timeout: 10m, on: {ok: done, fail: propose}, max: 3}
+  you:          {actor: human, on: {retry: propose, drop: cancelled}}
+  done:         {final: succeeded}
+  cancelled:    {final: cancelled}

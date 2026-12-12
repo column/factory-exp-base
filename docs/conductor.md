@@ -180,18 +180,52 @@ own answers, failures and stalls don't count against it either (its brief
 leaves out run ids starting `mandate-`), except a PR of its own that a
 person closes, which counts as a closed PR.
 
-The recipe (`template/recipes/mandate/`) is three steps:
+The recipe (`template/recipes/mandate/`) is a retro, then housekeeping, then
+at most one fix:
 
 - **brief** (`brief.sh`) reads `GET /api/interventions?since=` for the last
   day and prints the score: weighted interventions per merged PR, a closed
   PR weighing `closed_pr_weight`. It lists the interventions, and the
   mandate's own PRs from the last `revert_window` with the score over equal
-  spans before and after each merged. It stays under the 40 lines a script's
-  output keeps in the next hand-off.
+  spans before and after each merged. Then, a line each, what the retro
+  reads: the person's messages to the chief of staff in the last day (its
+  session's events, through the Sessions API; skipped in dev mode), each
+  project's notebook `state` doc and its age, `GET /api/workflows/stats` per
+  recipe, open PRs from tasks, merged `factory/*` branches still in the
+  person's and the engine's repos, notebook docs untouched for 14 days,
+  projects idle for 14 days with nothing running, and yesterday's
+  `factory/retro/<date>` with the branch of its fix PR. A part it can't read
+  is left out or says so. It stays under the 40 lines a script's output
+  keeps in the next hand-off.
+- **retro** (`retro.md`), a JPow agent, checks whether yesterday's fix
+  helped with the same counts before and after, then writes the notebook
+  doc `factory/retro/<date>` (today in the mandate's zone, YYYY-MM-DD): what
+  hurt, ranked by the person's attention, the root cause, one fix, and an
+  empty `## Housekeeping` log. "Nothing to fix" needs a one-line reason.
+- **housekeeping** (`housekeeping.md`), a JPow agent working only in
+  GitHub (the person's and the engine's repos) and the factory app, closes
+  stale or superseded task PRs with a note, deletes merged `factory/*`
+  branches, renames notebook docs older than 30 days and not linked from a
+  state doc or the briefing to `archive/<name>`, refreshes
+  `factory/roadmap`, `desk` and `briefing`, and retires projects idle for 14
+  days with nothing running (`DELETE /api/projects/:id`, which is
+  reversible). It logs each action under `## Housekeeping` in the retro doc,
+  one per line: `close-pr <url>`, `delete-branch <owner/repo> <branch>`,
+  `archive-doc <id> <name>`, `refresh-doc <scope>/<name>` or
+  `retire-project <id> <name>`.
+- **housekeeping-check** (`housekeeping-check.sh`) fails, sending the agent
+  back to housekeeping (at most three times, then to the person), when the
+  retro doc is missing, or when a log line names an action it doesn't know,
+  anything in column/column, a branch outside the two repos, not
+  `factory/*` or whose PR never merged (from `gh pr list --head`), a closed
+  PR not on a `factory/*` branch or that was approved (`gh pr view`), or a
+  retired project with a running or waiting task (`GET /api/runs`). It
+  checks the log, so an action left out of it gets past the check; only the
+  prompt forbids that.
 - **propose**, one JPow agent with write access, whose prompt is the plan's
-  with `{person}` and `{revert_window}` filled in. It opens at most one draft
-  PR against the person's repo with the evidence, or changes nothing and
-  ends with no `pr`.
+  with `{person}` and `{revert_window}` filled in. It makes the retro's one
+  fix as at most one draft PR against the person's repo with the evidence,
+  or changes nothing and ends with no `pr`.
 - **gate** (`gate.sh`) fails, sending the agent back (at most three times,
   then to the person), when the run opened more than one PR (from its
   branch, or naming the run), when its PR isn't a draft or was merged, or
@@ -208,7 +242,7 @@ The recipe (`template/recipes/mandate/`) is three steps:
   and only the prompt forbids that.
 
 The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
-brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
+brief`, `housekeeping-check` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
 `FACTORY_REPO_DIR`, `FACTORY_STATE` and `FACTORY_DEV`, and an agent's
 outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent
 can't point the gate elsewhere. The rules live in the

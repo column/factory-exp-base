@@ -232,6 +232,7 @@ type Note struct {
 	Scope   string `json:"scope"`
 	Name    string `json:"name"`
 	Version int    `json:"version"`
+	Updated string `json:"updated_at,omitempty"`
 	Body    string `json:"body,omitempty"`
 }
 
