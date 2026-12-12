@@ -139,7 +139,9 @@ func (c *Conductor) checkPRs(ctx context.Context) error {
 	}
 	var errs []error
 	for _, run := range runs {
-		if run.PRState != "" || !prURL.MatchString(run.PR) && !c.branchRun(run) {
+		// A branch that will never merge has nothing more to count.
+		dead := run.Status == "failed" || run.Status == "cancelled" || run.Status == "exhausted"
+		if run.PRState != "" || !prURL.MatchString(run.PR) && (!c.branchRun(run) || dead) {
 			continue
 		}
 		if err := c.checkPR(ctx, run); err != nil {

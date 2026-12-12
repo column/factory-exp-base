@@ -290,7 +290,11 @@ func TestBranchMergeModes(t *testing.T) {
 	if len(gh.calls) != 0 || c.branchRun(runOf(t, c, "r1")) {
 		t.Fatalf("pr mode: calls %q", gh.calls)
 	}
-	c.Config.VibeMerge, gh.red = "branch", true
+	c.Config.VibeMerge = "branch"
+	if r := runOf(t, c, "r1"); c.branchRun(Run{Recipe: "mandate", Repo: r.Repo, Branch: r.Branch}) || !c.branchRun(r) {
+		t.Fatal("only build recipes merge their branch")
+	}
+	gh.red = true
 	main := gh.remote.head("main")
 	autoMergeNow(t, c)
 	autoMergeNow(t, c)
@@ -338,7 +342,12 @@ func TestHandFixOnBranchCommits(t *testing.T) {
 		!fixes[0].Time.Equal(parseTime("2026-12-12T02:00:00Z")) {
 		t.Fatalf("hand fixes %+v", fixes)
 	}
-	// In pr mode the branch isn't looked at.
+	// A failed task's branch, or a pr-mode one, isn't looked at.
+	calls = nil
+	appendEvents(t, dev, "r1", runner.Event{Type: runner.RunEnded, End: "failed"})
+	if err := c.checkPRs(context.Background()); err != nil || len(calls) != 0 {
+		t.Fatalf("failed task: %v, calls %q", err, calls)
+	}
 	c.Config.VibeMerge, calls = "pr", nil
 	if err := c.checkPRs(context.Background()); err != nil || len(calls) != 0 {
 		t.Fatalf("pr mode: %v, calls %q", err, calls)
@@ -397,6 +406,16 @@ func TestBranchModeScripts(t *testing.T) {
 	code, out, calls := runScript(t, "build-review/open-pr.sh", "", false, append(branch, "PR_TITLE=t")...)
 	if code != 0 || !strings.Contains(out, "no PR for factory/r1") || calls != "" || strings.Contains(out, "pr: ") {
 		t.Fatalf("open-pr: exit %d, calls %q\n%s", code, calls, out)
+	}
+	// build-review's Codex and ready steps have no PR to read: they skip.
+	for _, script := range []string{"build-review/codex-clean.sh", "build-review/ready.sh"} {
+		code, out, calls := runScript(t, script, "", false, branch...)
+		if code != 0 || !strings.Contains(out, "merges with no PR") || !strings.HasSuffix(strings.TrimSpace(out), "outcome: skip") || calls != "" {
+			t.Fatalf("%s: exit %d, calls %q\n%s", script, code, calls, out)
+		}
+	}
+	if code, out, _ := runScript(t, "build-review/codex-clean.sh", "", false, vibeEnv, "LOOP_REPO=column/factory-exp-base"); code != 1 {
+		t.Fatalf("codex-clean in pr mode with no PR: exit %d\n%s", code, out)
 	}
 	for _, tc := range []struct {
 		script, file string

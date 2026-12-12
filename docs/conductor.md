@@ -671,14 +671,16 @@ GitHub. Serious repos are unchanged.
   task's branch and reports `"branch"`. Builders and reviewers see the
   repos as `{branch_repos}` (and `{bot_pr_repos}` as no repo), and the
   hand-off says so: the reviewer reads `git diff origin/main...<branch>`.
-- `open-pr.sh` does nothing. build-review's `checks.sh` and vibe-build's
+- `open-pr.sh`, and build-review's `codex-clean.sh` and `ready.sh`, do
+  nothing (`outcome: skip` for the last two). build-review's `checks.sh` and vibe-build's
   `gate.sh` run `vibe-check.sh` with no `$PR`: it merges `$LOOP_BRANCH`
   onto origin/main in a temp clone and runs the same checks, with no
   threads to read. `gate.sh` sizes `git diff origin/main...$LOOP_BRANCH`.
 - The PR check reads the branch's commits (GitHub's compare with main):
-  each without the task's trailer is a `hand_fix`.
-- With `auto_merge: on`, each tick merges the branch of each task that
-  succeeded (`conductor/branchmerge.go`): clone main, skip on the brakes
+  each without the task's trailer is a `hand_fix`, until it merges or the
+  task fails or is cancelled.
+- With `auto_merge: on`, each tick merges the branch of each build-review
+  or vibe-build task that succeeded (`conductor/branchmerge.go`): clone main, skip on the brakes
   above (an `automerge:` item for the chief), `git merge --no-ff` with
   `Merge task <name> (<run>)` and a `Factory-Run: <run>` trailer,
   `vibe-check.sh` on that checkout (`CHECK_DIR`), then push main as the

@@ -29,9 +29,10 @@ import (
 const integratePrefix = "factory-integrate: "
 
 // branchRun is whether a run's task lands by a merge of its branch, with
-// no PR.
+// no PR: a build in a vibe repo, in branch mode.
 func (c *Conductor) branchRun(r Run) bool {
-	return c.Config.VibeMerge == "branch" && r.Branch != "" && !prURL.MatchString(r.PR) && slices.Contains(c.Config.VibeRepos, r.Repo)
+	return c.Config.VibeMerge == "branch" && r.Branch != "" && !prURL.MatchString(r.PR) && slices.Contains(c.Config.VibeRepos, r.Repo) &&
+		(r.Recipe == "build-review" || r.Recipe == "vibe-build")
 }
 
 // integrated is the run whose branch an integrate task merges main into,
