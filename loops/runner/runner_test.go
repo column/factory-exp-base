@@ -779,3 +779,98 @@ func TestBackgroundStartFails(t *testing.T) {
 		t.Fatalf("out = %q", out.String())
 	}
 }
+
+// With RetryStart, a failed start is retried as the same turn, logged as
+// turn_retry, and once it gives up the run escalates as an infra failure,
+// not through the failed-turn retries.
+func TestRetryStart(t *testing.T) {
+	plan := happy()
+	delete(plan, "build") // every start fails
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	var attempts []int
+	r.RetryStart = func(err error, attempt int) (time.Duration, bool) {
+		attempts = append(attempts, attempt)
+		return 0, attempt < 3
+	}
+	if got := begin(t, r); got != "waiting" {
+		t.Fatalf("result = %s", got)
+	}
+	if n := len(f.startsIn("build")); n != 3 || fmt.Sprint(attempts) != "[1 2 3]" {
+		t.Fatalf("build starts = %d, attempts %v", n, attempts)
+	}
+	retries := events(t, r, TurnRetry)
+	if len(retries) != 2 || retries[0].Turn != 1 || retries[1].Attempt != 2 || !strings.Contains(retries[0].Error, "no plan for build") {
+		t.Fatalf("retries = %+v", retries)
+	}
+	fin := events(t, r, TurnFinished)
+	if len(fin) != 1 || !fin[0].Infra || !strings.Contains(fin[0].Result.Detail, "gave up after 3 attempts") {
+		t.Fatalf("finished = %+v", fin)
+	}
+	s, _ := r.Summary(context.Background())
+	if s.State != "you" || !strings.Contains(s.Reason, "build: infra failure: start: no plan for build") {
+		t.Fatalf("summary = %+v", s)
+	}
+
+	// A retry waits for its time, across drives.
+	f = newFake(plan)
+	r = newRunner(t, reference(t), f)
+	r.RetryStart = func(error, int) (time.Duration, bool) { return time.Hour, true }
+	if got := begin(t, r); got != "retrying" {
+		t.Fatalf("result = %s", got)
+	}
+	if got, err := r.Drive(context.Background()); got != "retrying" || err != nil {
+		t.Fatalf("drive = %s, %v", got, err)
+	}
+	if n := len(f.startsIn("build")); n != 1 {
+		t.Fatalf("build starts = %d", n)
+	}
+
+	// A permanent failure isn't retried.
+	f = newFake(plan)
+	r = newRunner(t, reference(t), f)
+	r.RetryStart = func(error, int) (time.Duration, bool) { return 0, false }
+	if got := begin(t, r); got != "waiting" {
+		t.Fatalf("result = %s", got)
+	}
+	if fin := events(t, r, TurnFinished); len(fin) != 1 || !strings.Contains(fin[0].Result.Detail, "(not retried)") || len(events(t, r, TurnRetry)) != 0 {
+		t.Fatalf("finished = %+v", fin)
+	}
+}
+
+// A run stopped while its start waits to be retried ends, and the retry is
+// never made; one whose deadline passed while it waited gives up.
+func TestRetryStartStopAndDeadline(t *testing.T) {
+	plan := happy()
+	delete(plan, "build")
+	f := newFake(plan)
+	r := newRunner(t, reference(t), f)
+	r.RetryStart = func(error, int) (time.Duration, bool) { return time.Hour, true }
+	if got := begin(t, r); got != "retrying" {
+		t.Fatalf("result = %s", got)
+	}
+	if got, err := r.Stop(context.Background(), "stopped"); got != "cancelled" || err != nil {
+		t.Fatalf("stop = %s, %v", got, err)
+	}
+	if got, _ := r.Drive(context.Background()); got != "cancelled" || len(f.startsIn("build")) != 1 {
+		t.Fatalf("drive = %s, starts %d", got, len(f.startsIn("build")))
+	}
+
+	f = newFake(plan)
+	r = newRunner(t, reference(t), f)
+	rec := r.Recipe
+	b := rec.States["build"]
+	b.Timeout = 10 * time.Millisecond
+	rec.States["build"] = b
+	r.RetryStart = func(error, int) (time.Duration, bool) { return 20 * time.Millisecond, true }
+	if got := begin(t, r); got != "retrying" {
+		t.Fatalf("result = %s", got)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got, err := r.Drive(context.Background()); got != "waiting" || err != nil {
+		t.Fatalf("drive = %s, %v", got, err)
+	}
+	if fin := events(t, r, TurnFinished); len(fin) != 1 || !fin[0].Infra || !strings.Contains(fin[0].Result.Detail, "deadline passed") || len(f.startsIn("build")) != 1 {
+		t.Fatalf("finished = %+v", fin)
+	}
+}

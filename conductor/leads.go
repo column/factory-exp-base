@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"factory/loops/provider"
 	"factory/loops/runner"
@@ -64,15 +65,21 @@ func (c *Conductor) askLeads(ctx context.Context, runs []Run) error {
 		if err == nil {
 			err = c.JPow.API.Send(ctx, lead.Session, msg)
 		}
-		if sessionStatus(err) == 409 {
-			// Busy, or closed: a closed lead is never asked again, and the
-			// task waits on the person alone.
-			if status, serr := c.JPow.API.Status(ctx, lead.Session); serr == nil && status == sessionClosed {
+		if s := sessionStatus(err); s == 409 || s == 404 {
+			// Busy, closed or gone: a closed or gone lead is never asked
+			// again, and the next pass asks the project's next newest lead,
+			// or leaves the task with the person when there is none.
+			if s == 404 {
+				err = nil
+			} else if status, serr := c.JPow.API.Status(ctx, lead.Session); sessionStatus(serr) == 404 || serr == nil && status == sessionClosed {
+				err = nil
+			}
+			if err == nil {
 				if c.closed == nil {
 					c.closed = map[string]bool{}
 				}
 				c.closed[lead.Session] = true
-				fmt.Fprintf(c.Out, "run %s: lead %s has closed; the question stays with the person\n", run.ID, lead.Session)
+				fmt.Fprintf(c.Out, "run %s: lead %s has closed\n", run.ID, lead.Session)
 			}
 			continue
 		}
@@ -117,7 +124,18 @@ func (c *Conductor) question(ctx context.Context, run Run) (string, error) {
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
 	p("factory-question: %s/%d\n\n", run.ID, run.WaitSeq)
-	p("A task in your project %s is waiting for an answer. Answer it if your brief settles it; otherwise leave it for %s with a one-line why. %s may answer at any time, and the first answer wins.\n\n", run.Effort, person, person)
+	infra := infraFailure(events, run.WaitSeq)
+	if infra != nil {
+		p("A task in your project %s is waiting because of an infra failure, not a question about its work: its %s turn at %s could not start.", run.Effort, infra.Role, infra.State)
+		if slices.Contains(st.Outcomes(), "go") {
+			p(" Answer go to try it again,")
+		} else {
+			p(" Answer with the outcome that runs the step again to retry it,")
+		}
+		p(" unless the failure looks like it will keep happening; then leave it for %s with a one-line why. %s may answer at any time, and the first answer wins.\n\n", person, person)
+	} else {
+		p("A task in your project %s is waiting for an answer. Answer it if your brief settles it; otherwise leave it for %s with a one-line why. %s may answer at any time, and the first answer wins.\n\n", run.Effort, person, person)
+	}
 	p("- Task %s: %s\n", run.ID, strings.TrimSpace(run.Task))
 	p("- Waiting at: %s\n", run.State)
 	if run.Reason != "" {
@@ -130,6 +148,17 @@ func (c *Conductor) question(ctx context.Context, run Run) (string, error) {
 	for _, o := range st.Outcomes() {
 		next, _ := st.Target(o)
 		p("  - %s: goes to %s\n", o, next)
+	}
+	if infra != nil {
+		p("\n## Infra failure\n\n- Error: %s\n", infra.Result.Detail)
+		if len(infra.Retries) == 0 {
+			p("- Tried: one start; its error is not one a retry fixes, so it was not retried\n")
+		} else {
+			p("- Tried: %d starts\n", len(infra.Retries)+1)
+			for _, r := range infra.Retries {
+				p("  - attempt %d failed at %s: %s\n", r.Attempt, r.Time.UTC().Format(time.RFC3339), clip(r.Error, 300))
+			}
+		}
 	}
 	if o := lastOutput(events); o != nil {
 		p("\n## Last agent output: the %s at %s, outcome %s\n\n%s\n", o.Role, o.State, o.Outcome, strings.TrimSpace(o.Note))
@@ -148,6 +177,39 @@ func (c *Conductor) question(ctx context.Context, run Run) (string, error) {
 	p("%s\n", jsonLine(map[string]any{"run_id": run.ID, "wait_seq": run.WaitSeq, "why": "<one line for " + person + ">"}))
 	p("EOF\n```\n")
 	return b.String(), nil
+}
+
+// infraTurn is a turn that never started, for infrastructure reasons, with
+// the retries of its start.
+type infraTurn struct {
+	runner.Event
+	Retries []runner.Event
+}
+
+// infraFailure is the turn whose failed start escalated the run to the wait
+// at seq wait, or nil when something else did.
+func infraFailure(events []runner.Event, wait int) *infraTurn {
+	var fin *runner.Event
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		if ev.Seq >= wait {
+			continue
+		}
+		if ev.Type == runner.TurnFinished || ev.Type == runner.Answered {
+			fin = &events[i]
+			break
+		}
+	}
+	if fin == nil || fin.Type != runner.TurnFinished || !fin.Infra || fin.Result == nil {
+		return nil
+	}
+	t := &infraTurn{Event: *fin}
+	for _, ev := range events {
+		if ev.Type == runner.TurnRetry && ev.Turn == fin.Turn && ev.Seq < fin.Seq {
+			t.Retries = append(t.Retries, ev)
+		}
+	}
+	return t
 }
 
 // jsonLine is a request body as one line of JSON, keys sorted.

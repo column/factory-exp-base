@@ -23,6 +23,8 @@ type coldBoxes struct {
 	fail    error         // what a held create returns once released
 	entered chan struct{} // closed when a create starts waiting
 	creates int
+	fails   int // the next fails creates fail at once with failErr; -1 fails all
+	failErr error
 }
 
 func (b *coldBoxes) Do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
@@ -31,7 +33,16 @@ func (b *coldBoxes) Do(ctx context.Context, method, path string, body []byte) ([
 		b.creates++
 		hold, fail, entered := b.hold, b.fail, b.entered
 		b.hold = nil
+		failNow := b.failErr
+		if b.fails == 0 {
+			failNow = nil
+		} else if b.fails > 0 {
+			b.fails--
+		}
 		b.mu.Unlock()
+		if failNow != nil {
+			return nil, failNow
+		}
 		if hold != nil {
 			close(entered)
 			<-hold
@@ -50,6 +61,13 @@ func (b *coldBoxes) coldNext(fail error) (entered <-chan struct{}, release func(
 	hold := make(chan struct{})
 	b.hold, b.fail, b.entered = hold, fail, make(chan struct{})
 	return b.entered, func() { close(hold) }
+}
+
+// failNext makes the next n creates fail with err; -1 makes all of them.
+func (b *coldBoxes) failNext(n int, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fails, b.failErr = n, err
 }
 
 func (b *coldBoxes) count() int {
@@ -191,33 +209,6 @@ func TestStartDoesNotBlockThePass(t *testing.T) {
 	// b's builder, b's reviewer, and a.
 	if n := boxes.count(); n != 3 {
 		t.Fatalf("%d sessions created", n)
-	}
-}
-
-// A start that fails is recorded as a failed turn, as before, and the
-// runner retries it.
-func TestStartFailsInTheBackground(t *testing.T) {
-	c, dev, boxes := startsConductor(t)
-	_, release := boxes.coldNext(&StatusError{Status: 503, Body: "no boxes"})
-	a, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "a"})
-	passNow(t, c)
-	release()
-	if err := c.settle(); err != nil {
-		t.Fatal(err)
-	}
-	fin := eventsOf(t, c, a.RunID, runner.TurnFinished)
-	if len(fin) != 1 || fin[0].Result.Status != provider.Failed || !strings.Contains(fin[0].Result.Detail, "start: create a session") {
-		t.Fatalf("finished = %+v\n%s", fin, c.Out)
-	}
-	if !strings.Contains(c.Out.(interface{ String() string }).String(), "turn 1: failed (start: create a session") {
-		t.Fatalf("out:\n%s", c.Out)
-	}
-	passNow(t, c)
-	if err := c.settle(); err != nil {
-		t.Fatal(err)
-	}
-	if h := eventsOf(t, c, a.RunID, runner.TurnHandle); len(h) != 1 || h[0].Turn != 2 {
-		t.Fatalf("retry's handle = %+v\n%s", h, c.Out)
 	}
 }
 
