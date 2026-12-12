@@ -20,7 +20,7 @@ Never edit this mandate, the gates, access grants or secrets, and never merge.
 
 ## How
 
-- The brief, from the run's first step, holds the interventions and
+- The brief, from the task's first step, holds the interventions and
   the score: weighted interventions per merged PR. It also lists your own PRs
   from the last {revert_window}, with the score before and after each one
   merged. Your own tasks aren't counted against you, but a PR of yours that
