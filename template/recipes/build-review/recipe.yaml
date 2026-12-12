@@ -15,7 +15,7 @@ description: >-
   it back to the builder. For any change small enough for one PR.
 roles:
   builder:  {prompt: builder.md, provider: jpow, access: write, resume: true}
-  reviewer: {prompt: reviewer.md, provider: jpow, agent: claude-code, model: claude-fable-5-1}
+  reviewer: {prompt: reviewer.md, provider: jpow}
 start: build
 escalate: you
 max_turns: 36
