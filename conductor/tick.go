@@ -66,6 +66,20 @@ type Config struct {
 	// FACTORY_VIBE_REPOS. BotRepos is their old name, read for one release.
 	VibeRepos []string `yaml:"vibe_repos"`
 	BotRepos  []string `yaml:"bot_repos"`
+	// PRAuthor is who opens task PRs in VibeRepos: bot (the default), the
+	// conductor's GitHub identity through the open-pr step, or person, the
+	// builder itself, as in serious repos. Scripts read it as
+	// FACTORY_PR_AUTHOR.
+	PRAuthor string `yaml:"pr_author"`
+}
+
+// BotPRRepos are the repos whose task PRs the conductor's bot opens:
+// VibeRepos, unless pr_author is person.
+func (c Config) BotPRRepos() []string {
+	if c.PRAuthor == "person" {
+		return nil
+	}
+	return c.VibeRepos
 }
 
 // closedPRWeight is how many interventions a closed PR counts as: 3 unless
@@ -136,6 +150,13 @@ func LoadConfig(repo string) (Config, error) {
 		return c, errors.New("factory.yaml: bot_repos is the old name of vibe_repos; set only vibe_repos")
 	} else if len(c.BotRepos) > 0 {
 		c.VibeRepos, c.BotRepos = c.BotRepos, nil
+	}
+	switch c.PRAuthor {
+	case "":
+		c.PRAuthor = "bot"
+	case "bot", "person":
+	default:
+		return c, fmt.Errorf("factory.yaml: pr_author is %q; want bot or person", c.PRAuthor)
 	}
 	for i, r := range c.VibeRepos {
 		if !repoName.MatchString(r) || slices.Contains(c.VibeRepos[:i], r) {

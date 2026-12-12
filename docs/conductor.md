@@ -563,6 +563,7 @@ is its old name, read for one release), the bot opens task PRs:
 - A script that passes with a last line `pr: <url>` sets the run's PR, as
   an agent's `pr` field does. `checks.sh` and `gate.sh` find the PR by
   `$LOOP_BRANCH` when the builder reported none.
+- factory.yaml's `pr_author: person` (default `bot`; scripts get `FACTORY_PR_AUTHOR`) keeps `vibe_repos` for the gates but has the builder open its own PR there, as in serious repos: `open-pr` passes, and builders see `{bot_pr_repos}` as no repo.
 
 ## Ready means green and conflict-free
 

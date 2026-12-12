@@ -5,14 +5,16 @@
 # draft PR as the conductor's GitHub identity, or updates the open one's
 # body when the builder sent one. Its last line, "pr: <url>", records the
 # run's PR. It never falls back to the builder's identity: a gh failure
-# exits 2 and escalates. In other repos the builder opened the PR itself,
-# and this passes its $PR on to the next step.
+# exits 2 and escalates. In other repos, or everywhere when factory.yaml's
+# pr_author is person ($FACTORY_PR_AUTHOR), the builder opened the PR
+# itself, and this passes its $PR on to the next step.
 set -u
+[ "${FACTORY_PR_AUTHOR:-bot}" != person ] &&
 case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
 *" ${LOOP_REPO:-} "*) [ -n "${LOOP_REPO:-}" ] ;;
 *) false ;;
 esac || {
-	echo "${LOOP_REPO:-the repo} is not in vibe_repos: the builder opens its own PR"
+	echo "${LOOP_REPO:-the repo} gets no bot PR (not in vibe_repos, or pr_author is person): the builder opens its own PR"
 	if [ -n "${PR:-}" ]; then
 		echo "pr: $PR"
 	fi
