@@ -10,12 +10,12 @@ import { CommandDialog, CommandInput, CommandItem, CommandList } from '@/compone
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Kbd } from '@/components/ui/kbd';
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
-import { ignored, KEYS, step, type Action, type Item, type Seq } from '@/lib/shortcuts';
+import { dialogs, ignored, KEYS, step, type Action, type Item, type Seq } from '@/lib/shortcuts';
 
 // OURS marks the palette and the ? dialog, which the guard lets keys past.
 const OURS = 'factory-shortcuts';
 // A dialog open that isn't ours or the side panel holds the keys.
-const OTHER_DIALOG = `[role=dialog]:not(.${OURS}):not([data-side-panel]), [role=alertdialog]`;
+const OTHER_DIALOG = dialogs(`.${OURS}`);
 
 // Shortcuts are the page's keys (lib/shortcuts.ts has them): cmd or ctrl-k
 // searches items, g c, g i and g t go places, j and k walk the tree, Esc

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ignored, paletteItems, SEQUENCE_MS, step, type Action, type KeyLike, type Seq } from '../lib/shortcuts';
+import { dialogs, ignored, paletteItems, SEQUENCE_MS, step, type Action, type KeyLike, type Seq } from '../lib/shortcuts';
 
 // press runs keys through step, each at its time, and gives their actions.
 function press(keys: [KeyLike | string, number][]): (Action | undefined)[] {
@@ -57,6 +57,14 @@ test('ignored holds keys in fields, frames and other dialogs', () => {
   assert.equal(ignored({ tagName: 'BODY' }, false), false);
   assert.equal(ignored({ tagName: 'A' }, false), false);
   assert.equal(ignored(null, false), false);
+});
+
+test('dialogs holds keys for any dialog but the side panel and the excepted', () => {
+  assert.equal(dialogs(), '[role=dialog]:not([data-side-panel]), [role=alertdialog]');
+  assert.equal(
+    dialogs('.factory-shortcuts'),
+    '[role=dialog]:not([data-side-panel]):not(.factory-shortcuts), [role=alertdialog]',
+  );
 });
 
 test('paletteItems link each to its deep link, tasks newest first', () => {
