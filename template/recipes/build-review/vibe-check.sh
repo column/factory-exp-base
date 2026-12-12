@@ -4,9 +4,11 @@
 # sends it to fix, 2 escalates. It fails when the PR conflicts with its base
 # (the builder merges the base in, a real merge), on any unresolved review
 # thread, and when the PR merged onto the current base fails go test, the
-# app's npm run check or next build. The app's run only when the PR
-# touches app/, go test when it touches anything else but docs, and all
-# do when that can't be told. Without go or node it escalates: it never
+# app's npm run check or next build. Each runs only where the repo has
+# it: go test with a go.mod at the root, the app's with app/package.json.
+# The app's run only when the PR touches app/, go test when it touches
+# anything else but docs, and all do when that can't be told; when none
+# apply it passes and says so. Without go or node it escalates: it never
 # passes without checking. With vibe_merge: branch and no $PR, it checks
 # $LOOP_BRANCH merged onto origin/main the same way, with no threads to
 # read; auto-merge has it check its own merge, in $CHECK_DIR, as it is.
@@ -86,16 +88,20 @@ run() {
 		exit 1
 	}
 }
-if echo "$files" | grep -Evq '^app/|\.md$'; then
+checked=
+if [ -f go.mod ] && echo "$files" | grep -Evq '^app/|\.md$'; then
 	need go
 	run go test ./...
+	checked=1
 fi
-if echo "$files" | grep -q '^app/'; then
+if [ -f app/package.json ] && echo "$files" | grep -q '^app/'; then
 	need node
 	need npm
 	cd app || exit 2
 	run npm ci --prefer-offline --no-audit --no-fund
 	run npm run check
 	run env BASE_PATH=/factory-exp npx next build
+	checked=1
 fi
+[ -n "$checked" ] || echo "no checks apply to $what: nothing it touches has go test (go.mod) or the app's (app/package.json)"
 echo "$what merged onto origin/$base: mergeable, nothing unresolved, checks pass"
