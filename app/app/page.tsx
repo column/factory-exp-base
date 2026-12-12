@@ -8,6 +8,7 @@ import { HealthDot } from '@/components/health-dot';
 import { ParamLink } from '@/components/param-link';
 import { Keys } from '@/components/keys';
 import { Panels } from '@/components/panels';
+import { Shortcuts } from '@/components/shortcuts';
 import { PaneCollapse, TreePane } from '@/components/tree-pane';
 import { NoDatabase, NoUser } from '@/components/unavailable';
 import { agentName, CHIEF, deriveRuns, homeSession, unretired } from '@/lib/api';
@@ -15,6 +16,7 @@ import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { resolveLink, type Found } from '@/lib/names';
 import { getCurrentSession } from '@/lib/session';
+import { paletteItems } from '@/lib/shortcuts';
 import { paneScript } from '@/lib/tree-pane';
 import { health, tree } from '@/lib/view';
 
@@ -59,12 +61,8 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
     return <Padded><NoDatabase error={err instanceof Error ? err.message : String(err)} /></Padded>;
   }
   const { runs, recipes, agents, asks, pending, recent, beats, projects, briefs } = data;
-  const link = resolveLink(
-    { task: open.task, project: open.project, agent: open.agent },
-    runs,
-    projects,
-    agents.map((a) => ({ id: a.id, name: agentName(a, projects) })),
-  );
+  const named = agents.map((a) => ({ id: a.id, name: agentName(a, projects) }));
+  const link = resolveLink({ task: open.task, project: open.project, agent: open.agent }, runs, projects, named);
   if (link && 'open' in link && (open.task || open.project || link.open.agent !== open.agent)) {
     redirect(`/?${new URLSearchParams(link.open)}`);
   }
@@ -77,6 +75,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
   return (
     <div className={`flex ${screen}`}>
       <Keys />
+      <Shortcuts items={paletteItems(runs, projects, named)} />
       <section className="flex min-w-0 flex-1 flex-col border-r">
         <header className="flex items-center gap-3 border-b px-4 py-2.5">
           <h1 className="flex min-w-0 flex-1 text-headline-sm">
