@@ -3,12 +3,16 @@ package conductor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"factory/loops/runner"
 )
 
 // startBackoff is how long an agent turn whose start failed on a transient
@@ -64,4 +68,86 @@ func retryStart(backoff []time.Duration) func(err error, attempt int) (time.Dura
 		}
 		return d, true
 	}
+}
+
+// infraBackoff is how long after a task parks on an infra failure (its
+// start retries ran out) the conductor answers it to try again, by retry:
+// three in all, over about an hour. When those fail too, its lead gets the
+// wait as one factory-infra: message (leads.go), never the chief.
+var infraBackoff = []time.Duration{10 * time.Minute, 20 * time.Minute, 30 * time.Minute}
+
+// infraNote is the note of the conductor's answer, given as the lead so the
+// app doesn't count it as the person stepping in.
+const infraNote = "conductor: retry after an infra failure"
+
+// infraWait is a waiting task: when the conductor answers it, that it did,
+// or that it's the lead's (no infra failure, no go, or no retries left).
+type infraWait struct {
+	due            time.Time
+	answered, lead bool
+}
+
+// infraPending reports whether a waiting task is the conductor's to retry.
+func (c *Conductor) infraPending(r Run) bool {
+	w := c.infra[fmt.Sprintf("%s/%d", r.ID, r.WaitSeq)]
+	return w != nil && !w.lead
+}
+
+// retryInfra answers go to each task parked on an infra failure whose
+// retry is due.
+func (c *Conductor) retryInfra(ctx context.Context, runs []Run) error {
+	open, errs := map[string]*infraWait{}, []error(nil)
+	for _, r := range runs {
+		if r.Status != "waiting" {
+			continue
+		}
+		key := fmt.Sprintf("%s/%d", r.ID, r.WaitSeq)
+		w := c.infra[key]
+		if w == nil {
+			events, err := c.App.Events(ctx, r.ID)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("run %s: read events: %w", r.ID, err))
+				continue
+			}
+			w = &infraWait{lead: true}
+			i := slices.IndexFunc(events, func(e runner.Event) bool { return e.Seq == r.WaitSeq })
+			if n := infraRetries(events); i >= 0 && n < len(infraBackoff) && infraFailure(events, r.WaitSeq) != nil {
+				if rn, err := c.runner(r.ID); err == nil && slices.Contains(rn.Recipe.States[r.State].Outcomes(), "go") {
+					w = &infraWait{due: events[i].Time.Add(infraBackoff[n])}
+				}
+			}
+		}
+		open[key] = w
+		if w.lead || w.answered || c.now().Before(w.due) {
+			continue
+		}
+		rn, err := c.runner(r.ID)
+		if err == nil {
+			_, err = c.drive(ctx, rn, func(ctx context.Context) (string, error) { return rn.AnswerAs(ctx, "lead", "go", infraNote) })
+		}
+		if errors.Is(err, errStarting) {
+			continue
+		}
+		w.answered, w.lead = err == nil, err != nil // a retry that can't be given goes to the lead
+		if err != nil {
+			errs = append(errs, fmt.Errorf("run %s: retry after an infra failure: %w", r.ID, err))
+		}
+	}
+	c.infra = open
+	return errors.Join(errs...)
+}
+
+// infraRetries counts the conductor's answers to infra failures since the
+// last turn that started.
+func infraRetries(events []runner.Event) int {
+	n := 0
+	for _, ev := range events {
+		switch {
+		case ev.Type == runner.TurnFinished && !ev.Infra:
+			n = 0
+		case ev.Type == runner.Answered && ev.Note == infraNote:
+			n++
+		}
+	}
+	return n
 }

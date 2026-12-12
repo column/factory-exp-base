@@ -66,6 +66,9 @@ type Config struct {
 	// FACTORY_VIBE_REPOS. BotRepos is their old name, read for one release.
 	VibeRepos []string `yaml:"vibe_repos"`
 	BotRepos  []string `yaml:"bot_repos"`
+	// AutoMerge is whether each tick merges the vibe repos' ready task PRs
+	// (automerge.go): "on" or "off" (the default).
+	AutoMerge string `yaml:"auto_merge"`
 }
 
 // closedPRWeight is how many interventions a closed PR counts as: 3 unless
@@ -115,6 +118,13 @@ func LoadConfig(repo string) (Config, error) {
 	case "on", "off":
 	default:
 		return c, fmt.Errorf("factory.yaml: notify_chief is %q; want on or off", c.NotifyChief)
+	}
+	switch c.AutoMerge {
+	case "":
+		c.AutoMerge = "off"
+	case "on", "off":
+	default:
+		return c, fmt.Errorf("factory.yaml: auto_merge is %q; want on or off", c.AutoMerge)
 	}
 	switch c.NowDoc {
 	case "":
@@ -197,6 +207,10 @@ type Conductor struct {
 
 	stalls stallCache // what checkStalls knows of turns and steps (stalls.go)
 
+	infra   map[string]*infraWait // waits on an infra failure, by run/wait_seq (retry.go)
+	refused []notice              // PRs auto-merge refused this tick, for the chief (automerge.go)
+	merged  int                   // and the PRs it merged, which the chief's notices count
+
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
 
@@ -210,8 +224,8 @@ type Conductor struct {
 var tickWait = time.Minute
 
 // Tick posts the recipes, applies pending requests, drives every open run
-// for c.Drive, checks the runs' PRs (prs.go), records the tick in the app,
-// and returns. Running it again, or after a crash, repeats nothing: every
+// for c.Drive, checks the runs' PRs (prs.go), merges the ready ones it may
+// (automerge.go), records the tick in the app, and returns. Running it again, or after a crash, repeats nothing: every
 // step starts from the app's record.
 func (c *Conductor) Tick(ctx context.Context) error {
 	start := time.Now()
@@ -228,7 +242,7 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	unlock()
 	// The process ends with the tick: a start it began must record its
 	// turn first, or the next pass would call the turn lost.
-	err = errors.Join(err, c.settle())
+	err = errors.Join(err, c.settle(), c.autoMerge(ctx))
 	// What keeps the factory from updating itself goes first: the app keeps
 	// the first 1024 characters of a heartbeat's error.
 	held := c.updates(ctx)
@@ -377,6 +391,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 		if err != nil && !errors.Is(err, errStarting) {
 			errs = append(errs, fmt.Errorf("run %s: %w", run.ID, err))
 		}
+	}
+	if err := c.retryInfra(ctx, runs); err != nil {
+		errs = append(errs, err)
 	}
 	if err := c.askLeads(ctx, runs); err != nil {
 		errs = append(errs, err)

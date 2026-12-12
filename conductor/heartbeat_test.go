@@ -70,24 +70,35 @@ func wantIn(t *testing.T, msg string, wants ...string) {
 	}
 }
 
-// A stalled turn, an open decision or plan, and an idle lead with messages
-// queued for it each wake the chief once.
+// stalledTold records that the lead was told at `at` that a seeded run's
+// turn stalled.
+func stalledTold(t *testing.T, c *Conductor, run string, at time.Time) {
+	t.Helper()
+	if err := c.App.Append(context.Background(), run, runner.Event{Seq: 5, Time: at, Type: leadStalled, Turn: 1, Reason: stallTime, Outcome: stallTold}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stall its lead didn't clear in 15m, an open decision or plan that
+// needs the chief, and an idle lead with messages queued for it each wake
+// the chief once. A stall its lead may still clear, and a project's plan
+// the chief needn't OK, don't.
 func TestChiefWakeItems(t *testing.T) {
 	c, dev, f, now := heartbeatWorld(t)
-	seedRunning(t, c, "slow", "docs", runner.Event{State: "checks", Provider: "shell", Command: "npm test"}, now.Add(-31*time.Minute))
-	seedRunning(t, c, "fresh", "docs", runner.Event{State: "checks", Provider: "shell", Command: "npm test"}, now.Add(-5*time.Minute))
-	f.sessions["worker"] = &fakeSession{status: "active"}
-	f.add("worker", SessionEvent{Type: "tool_call", Title: "go test", CreatedAtNS: now.Add(-11 * time.Minute).UnixNano()})
-	seedRunning(t, c, "hush", "docs", runner.Event{State: "build", Role: "builder", Provider: "jpow", Session: "worker"}, now.Add(-12*time.Minute))
+	seedRunning(t, c, "slow", "docs", runner.Event{State: "checks", Provider: "shell", Command: "npm test"}, now.Add(-50*time.Minute))
+	stalledTold(t, c, "slow", now.Add(-16*time.Minute))
+	seedRunning(t, c, "fresh", "docs", runner.Event{State: "checks", Provider: "shell", Command: "npm test"}, now.Add(-40*time.Minute))
+	stalledTold(t, c, "fresh", now.Add(-5*time.Minute))
 	addRun(t, dev, "flaky", "start it", "docs", runner.Event{Type: runner.TurnRetry, Turn: 1, Time: *now})
 	putNote(t, dev, "project:1", "plans/heartbeat", "---\nstatus: open\noptions: [a, b]\n---\n# Plan")
-	putNote(t, dev, "project:1", "decisions/done", "---\nstatus: decided\n---\n# Done")
+	putNote(t, dev, "project:1", "plans/grant", "---\nstatus: open\nrepo: column/column\n---\n# Plan")
+	putNote(t, dev, "factory", "decisions/x", "---\nstatus: open\n---\n# Decide")
+	putNote(t, dev, "project:1", "decisions/done", "---\nstatus: decided\nrepo: column/column\n---\n# Done")
 	putNote(t, dev, "project:1", "notes/open", "---\nstatus: open\n---\n")
 	putNote(t, dev, "agent:2", "plans/mine", "---\nstatus: open\n---\n")
-	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X", "since": "2026-12-11T19:00:00Z"}, {"to": "agent:9", "message": "gone"}]`)
 	addAgent(t, dev, f, "lead", "pay", "lead-2")
 	f.sessions["lead-2"].status = "active"
-	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X"}, {"to": 3, "message": "for the busy lead"}]`)
+	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X"}, {"to": 3, "message": "for the busy lead"}, {"to": "agent:9", "message": "gone"}]`)
 
 	notifyNow(t, c)
 	got := told(f, "chief-1")
@@ -95,13 +106,12 @@ func TestChiefWakeItems(t *testing.T) {
 		t.Fatalf("told %d: %q\n%s", len(got), got, c.Out)
 	}
 	wantIn(t, got[0], "factory-notice: 4 new",
-		"- Stalled (has run 31m at checks, past its limit of 30m): task slow (seeded), project docs: https://internalapps.column.com/factory-exp/?run=slow",
-		"- Stalled (its session at build has shown nothing new for 11m): task hush (seeded), project docs:",
-		"- Open: plans/heartbeat (version 1) in project:1: https://internalapps.column.com/factory-exp/?proj=1&tab=notebook",
+		"- Stalled at checks, and its lead hasn't cleared it 16m after it was told: task slow (seeded), project docs: https://internalapps.column.com/factory-exp/?run=slow",
+		"- Open: plans/grant (version 1) in project:1: https://internalapps.column.com/factory-exp/?proj=1&tab=notebook",
+		"- Open: decisions/x (version 1) in factory: https://internalapps.column.com/factory-exp/?tab=notebook",
 		"- The lead of project docs (agent 2) is idle, with 1 messages queued for it in your queue doc: send them",
-		"Since your last wake: 0 refused (409), 1 retries, 2 stalls.",
-		"1/60 wakes today.")
-	for _, not := range []string{"fresh", "decisions/done", "notes/open", "plans/mine", "pay"} {
+		"Handled since your last wake: 0 merged, 1 retried, 0 sent to leads; 0 refused (409); 1/60 wakes today.")
+	for _, not := range []string{"fresh", "plans/heartbeat", "decisions/done", "notes/open", "plans/mine", "pay"} {
 		if strings.Contains(got[0], not) {
 			t.Errorf("message names %s:\n%s", not, got[0])
 		}
@@ -115,20 +125,10 @@ func TestChiefWakeItems(t *testing.T) {
 		t.Fatalf("told again: %q", told(f, "chief-1")[1:])
 	}
 
-	// The quiet turn wakes up, then goes quiet again: its stall is told once per turn.
-	f.add("worker", SessionEvent{Type: "tool_call", Title: "codex review", CreatedAtNS: now.UnixNano()})
-	notifyNow(t, c)
-	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "stalled:hush:1") {
-		t.Fatalf("an active turn's stall key went: %s", keys)
-	}
-	*now = now.Add(11 * time.Minute)
-	notifyNow(t, c)
-	if n := len(told(f, "chief-1")); n != 1 {
-		t.Fatalf("the stall went again: %q", told(f, "chief-1")[1:])
-	}
-
-	// A new version of the plan, and a changed queue, are new.
-	putNote(t, dev, "project:1", "plans/heartbeat", "---\nstatus: open\n---\n# Plan, rev 2")
+	// Past 15m, the other stall wakes the chief too; a new version of the
+	// plan, and a changed queue, are new.
+	*now = now.Add(10 * time.Minute)
+	putNote(t, dev, "project:1", "plans/grant", "---\nstatus: open\nrepo: column/column\n---\n# Plan, rev 2")
 	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X"}, {"to": "2", "message": "and Y"}, {"to": 3, "message": "for the busy lead"}]`)
 	f.sessions["lead-2"].status = "idle"
 	notifyNow(t, c)
@@ -136,9 +136,9 @@ func TestChiefWakeItems(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("told %d", len(got))
 	}
-	wantIn(t, got[1], "factory-notice: 3 new", "plans/heartbeat (version 2)", "(agent 2) is idle, with 2 messages queued",
+	wantIn(t, got[1], "factory-notice: 4 new", "task fresh", "plans/grant (version 2)", "(agent 2) is idle, with 2 messages queued",
 		"The lead of project pay (agent 3) is idle, with 1 messages queued", "2/60 wakes today.")
-	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "stalled:slow:1") || strings.Contains(keys, "doc:1:1") {
+	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "stalled:slow:1") || strings.Contains(keys, "doc:2:1") {
 		t.Fatalf("kept = %s", keys)
 	}
 }
@@ -151,7 +151,7 @@ func TestChiefDigest(t *testing.T) {
 	addRun(t, dev, "r2", "loose", "", waitAt("you")...)
 	addRun(t, dev, "shipped", "ship it", "docs",
 		runner.Event{Type: runner.TurnFinished, Turn: 1, Role: "builder", Result: &provider.Result{Status: provider.Completed, Fields: map[string]string{"pr": "https://github.com/o/r/pull/7"}}})
-	putNote(t, dev, "project:1", "decisions/x", "---\nstatus: open\n---\n")
+	putNote(t, dev, "factory", "decisions/x", "---\nstatus: open\n---\n")
 	notifyNow(t, c) // the wait and the doc go now
 	f.reply("chief-1", "ok")
 
@@ -171,7 +171,7 @@ func TestChiefDigest(t *testing.T) {
 		"## Tasks by project\n\n- docs: r1 (running at build), shipped (running at )\n- (no project): r2 (waiting at you)",
 		"## Idle leads\n\n- docs (agent 2)",
 		"## Open PRs from tasks\n\n- shipped: https://github.com/o/r/pull/7",
-		"## Open decisions and plans\n\n- Open: decisions/x (version 1) in project:1",
+		"## Open decisions and plans\n\n- Open: decisions/x (version 1) in factory",
 		"2/60 wakes today.")
 	if strings.Contains(got[1], "runs") {
 		t.Errorf("says runs:\n%s", got[1])
@@ -211,11 +211,19 @@ func TestChiefDigest(t *testing.T) {
 	if got := told(f, "chief-1"); len(got) != 4 {
 		t.Fatalf("an idle night digest: %q", got[len(got)-1])
 	}
-	// By day it goes, idle or not.
+	// By day it goes, idle or not, while the decision waits on the chief.
 	*now = now.Add(3 * time.Hour) // 07:30
 	notifyNow(t, c)
 	if got := told(f, "chief-1"); len(got) != 5 || !strings.HasPrefix(got[4], "factory-digest: 0 tasks open") {
 		t.Fatalf("no day digest: %q", got[len(got)-1])
+	}
+	f.reply("chief-1", "ok")
+	// Decided: nothing waits on the chief, so no digest.
+	putNote(t, dev, "factory", "decisions/x", "---\nstatus: decided\n---\n")
+	*now = now.Add(2 * time.Hour)
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 5 {
+		t.Fatalf("a digest with nothing to judge: %q", got[len(got)-1])
 	}
 }
 
@@ -274,7 +282,8 @@ func TestChiefWakeCap(t *testing.T) {
 	}
 	send("w1", waitAt("you")...)
 	send("w2", waitAt("you")...)
-	send("broke", runner.Event{Type: runner.RunEnded, End: "failed"})
+	putNote(t, dev, "factory", "plans/broke", "---\nstatus: open\n---\n")
+	notifyNow(t, c)
 	if got := told(f, "chief-1"); len(got) != 2 {
 		t.Fatalf("past the cap: %q", got[2:])
 	}
@@ -290,7 +299,7 @@ func TestChiefWakeCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := told(f, "chief-1")
-	if len(got) != 4 || !strings.Contains(got[2], "task w3") || strings.Contains(got[2], "broke") || !strings.Contains(got[3], "The tick is held back") {
+	if len(got) != 4 || !strings.Contains(got[2], "task w3") || strings.Contains(got[2], "plans/broke") || !strings.Contains(got[3], "The tick is held back") {
 		t.Fatalf("at the cap: %q", got[2:])
 	}
 	f.reply("chief-1", "ok")
@@ -300,7 +309,7 @@ func TestChiefWakeCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = told(f, "chief-1")
-	if len(got) != 5 || !strings.Contains(got[4], "factory-notice: 1 new") || !strings.Contains(got[4], "task broke") || !strings.Contains(got[4], "1/2 wakes today") {
+	if len(got) != 5 || !strings.Contains(got[4], "factory-notice: 1 new") || !strings.Contains(got[4], "plans/broke") || !strings.Contains(got[4], "1/2 wakes today") {
 		t.Fatalf("the next day: %q", got[4:])
 	}
 }
@@ -361,7 +370,7 @@ func TestDocStatus(t *testing.T) {
 		"# x\nstatus: open\n":                      "",
 		"---\nstatus: open\n":                      "",
 	} {
-		if got := docStatus(body); got != want {
+		if _, got := docStatus(body); got != want {
 			t.Errorf("docStatus(%q) = %q, want %q", body, got, want)
 		}
 	}

@@ -167,6 +167,26 @@ leave it for {person}.
 - The first answer wins. If {person} answered first, the command says so;
   leave it.
 
+### Messages about merges and infra
+
+- `factory-automerge: <PR>`: the conductor couldn't merge a task's PR in a
+  vibe repo: the message says why (unresolved or unanswered Codex threads,
+  a conflict that a clean merge of main didn't fix, or vibe-check.sh
+  failing on main) and ends with the output's tail. Start an integrate
+  task (a build-review that merges main in, fixes it and answers the
+  threads) on the PR's branch, or fix and restart the task. A new push is
+  a new head, and the conductor tries it again on its own; never merge it
+  yourself while auto-merge is on.
+- `factory-infra: <task>/<wait>`: a task parked on an infra failure, after
+  the conductor's three retries over about an hour also failed. It is a
+  question like the others: answer `go` once more if the failure looks
+  passing, or leave it for {person} with a one-line why, and stop and
+  restart the task when its start itself is wrong.
+
+The chief of staff hears of neither. A plan that needs the chief's OK
+says so in its front matter: name column/column, infra, grants or prod
+there (for example `repo: column/column`).
+
 ## The desk
 
 {person}'s desk is the first page of the factory app: what explicitly
@@ -276,8 +296,11 @@ passes, and no review thread is unresolved. Never call a PR ready, to
 {person} or anyone, until it is; the build loops check this themselves
 and send a PR back until it is.
 
-You and the chief of staff merge approved, ready pull requests in the
-vibe repos yourselves, without asking {person}. Approved means the
+With `auto_merge: on` in factory.yaml, the conductor merges approved,
+ready pull requests in the vibe repos itself, and sends you a
+`factory-automerge:` message when it can't (see Questions). With it off,
+you and the chief of staff merge them yourselves, without asking
+{person}. Approved means the
 reviewer approved. These go to
 {person}'s desk instead: anything touching grants or access, secrets, the
 mandate's brakes (recipes/mandate, gate scripts, factory.yaml's mandate

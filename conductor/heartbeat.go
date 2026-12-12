@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,10 +16,11 @@ import (
 	"factory/loops/runner"
 )
 
-// Beyond the notices, the chief of staff is woken for a stalled turn, an
-// open decision or plan, and an idle lead with messages queued for it; and
-// when nothing went to it for chief_heartbeat, it gets a factory-digest so
-// it can run its wake routine. Wakes are capped per Pacific day.
+// Beyond the notices, the chief of staff is woken for a stall its lead
+// didn't clear, an open decision or plan that needs its OK, and an idle lead
+// with messages queued for it; and when nothing went to it for
+// chief_heartbeat while one of those waits on it, it gets a factory-digest
+// so it can run its wake routine. Wakes are capped per Pacific day.
 
 const (
 	chiefHeartbeat      = 30 * time.Minute // chief_heartbeat's default
@@ -92,39 +94,30 @@ func taskLine(what string, run Run, link string) string {
 	return line + ": " + link
 }
 
-// stallItems are the turns running past their step's limit or gone quiet,
-// by stall-watch's thresholds (stalls.go), whether or not a lead was told.
+// stallClear is how long a project's lead has to clear a stall it was told
+// of before the chief hears of it.
+const stallClear = 15 * time.Minute
+
+// stallItems are the turns still running stallClear after their lead was
+// told they stalled (stalls.go).
 func (c *Conductor) stallItems(ctx context.Context, runs []Run) []notice {
-	sc := &c.stalls
-	if sc.limits == nil {
-		sc.told, sc.checked, sc.limits = map[string]bool{}, map[string]time.Time{}, map[string]cachedLimit{}
-	}
 	now := c.clock()
 	var items []notice
 	for _, r := range runs {
 		t := r.Turn
-		if r.Status != "running" || t == nil || t.Status != "running" {
+		if r.Status != "running" || t == nil || t.Status != "running" || r.Effort == "" {
 			continue
 		}
-		started, err := time.Parse(time.RFC3339Nano, t.Started)
+		events, err := c.App.Events(ctx, r.ID)
 		if err != nil {
 			continue
 		}
-		ran, why := now.Sub(started), ""
-		if ran >= stallFloor {
-			if lim, err := c.stepLimit(ctx, runs, r.Recipe, t.State, now); err == nil && ran >= lim.Max {
-				why = fmt.Sprintf("has run %s at %s, past its limit of %s", span(ran), t.State, span(lim.Max))
+		for _, ev := range events {
+			if ev.Type == leadStalled && ev.Turn == t.Turn && ev.Outcome == stallTold && now.Sub(ev.Time) >= stallClear {
+				items = append(items, notice{key: fmt.Sprintf("stalled:%s:%d", r.ID, t.Turn),
+					line: taskLine(fmt.Sprintf("Stalled at %s, and its lead hasn't cleared it %s after it was told", t.State, span(now.Sub(ev.Time))), r, c.runLink(r))})
+				break
 			}
-		}
-		if why == "" && t.Role != "" && t.Session != "" && ran >= quietAfter {
-			if newest, _, err := c.JPow.API.Before(ctx, t.Session, ""); err == nil {
-				if d, ok := quietFor(newest, now); isQuiet(d, ok) {
-					why = fmt.Sprintf("its session at %s has shown nothing new for %s", t.State, span(d))
-				}
-			}
-		}
-		if why != "" {
-			items = append(items, notice{key: fmt.Sprintf("stalled:%s:%d", r.ID, t.Turn), line: taskLine("Stalled ("+why+")", r, c.runLink(r))})
 		}
 	}
 	return items
@@ -145,8 +138,10 @@ func stallOpen(runs []Run, key string) bool {
 	return false
 }
 
-// openDocs are the decisions/* and plans/* documents in project notebooks
-// whose front matter says status: open, each version once.
+// openDocs are the decisions/* and plans/* documents whose front matter
+// says status: open, each version once: in the factory's notebook, or in a
+// project's when the front matter names column/column, infra, grants or
+// prod.
 func (c *Conductor) openDocs(ctx context.Context) ([]notice, error) {
 	all, err := c.App.Notes(ctx, "")
 	if err != nil {
@@ -155,35 +150,43 @@ func (c *Conductor) openDocs(ctx context.Context) ([]notice, error) {
 	var items []notice
 	for _, n := range all {
 		id, ok := strings.CutPrefix(n.Scope, "project:")
-		if !ok || !strings.HasPrefix(n.Name, "decisions/") && !strings.HasPrefix(n.Name, "plans/") {
+		if !ok && n.Scope != "factory" || !strings.HasPrefix(n.Name, "decisions/") && !strings.HasPrefix(n.Name, "plans/") {
 			continue
 		}
 		full, err := c.App.Note(ctx, n.ID)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", n.Name, err)
 		}
-		if docStatus(full.Body) != "open" {
+		front, status := docStatus(full.Body)
+		if status != "open" || ok && !needsChief.MatchString(front) {
 			continue
 		}
 		link := "https://internalapps.column.com/" + c.appName() + "/?proj=" + id + "&tab=notebook"
+		if !ok {
+			link = "https://internalapps.column.com/" + c.appName() + "/?tab=notebook"
+		}
 		items = append(items, notice{key: fmt.Sprintf("doc:%d:%d", n.ID, full.Version), line: fmt.Sprintf("Open: %s (version %d) in %s: %s", n.Name, full.Version, n.Scope, link)})
 	}
 	return items, nil
 }
 
-// docStatus is the status in a document's YAML front matter, if any.
-func docStatus(body string) string {
+// needsChief is what a project's plan names in its front matter when it
+// needs the chief's OK.
+var needsChief = regexp.MustCompile(`(?i)column/column\b|\binfra|\bgrants?\b|\bprod\b`)
+
+// docStatus is a document's YAML front matter and the status in it, if any.
+func docStatus(body string) (front, status string) {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	rest, ok := strings.CutPrefix(strings.TrimLeft(body, " \n"), "---\n")
 	if !ok {
-		return ""
+		return "", ""
 	}
-	front, _, ok := strings.Cut(rest, "\n---")
+	front, _, ok = strings.Cut(rest, "\n---")
 	var fm struct{ Status string }
 	if !ok || yaml.Unmarshal([]byte(front), &fm) != nil {
-		return ""
+		return "", ""
 	}
-	return fm.Status
+	return front, fm.Status
 }
 
 // queued is one message in the chief's queue doc: to is the lead's agent id.
@@ -237,34 +240,33 @@ func queueItems(body string, leads []lead) ([]notice, error) {
 	return items, nil
 }
 
-// retries counts the turn starts retried since t, in tasks touched since.
-func (c *Conductor) retries(ctx context.Context, runs []Run, since time.Time) int {
-	n := 0
+// handled counts what the conductor did since t, in tasks touched since:
+// retries, and messages to leads.
+func (c *Conductor) handled(ctx context.Context, runs []Run, since time.Time) (retried, leads int) {
 	for _, r := range runs {
 		if u, err := time.Parse(time.RFC3339Nano, r.Updated); err != nil || u.Before(since) {
 			continue
 		}
 		events, _ := c.App.Events(ctx, r.ID)
 		for _, ev := range events {
-			if ev.Type == runner.TurnRetry && !ev.Time.Before(since) {
-				n++
+			switch {
+			case ev.Time.Before(since):
+			case ev.Type == runner.TurnRetry, ev.Type == runner.Answered && ev.Note == infraNote:
+				retried++
+			case (ev.Type == leadTold || ev.Type == leadStalled) && ev.Outcome == toldLead:
+				leads++
 			}
 		}
 	}
-	return n
+	return retried, leads
 }
 
-// sinceLines are what every message to the chief ends with: counts since
-// its last wake, for its retro pass, and the wakes left today.
-func (c *Conductor) sinceLines(ctx context.Context, doc notices, items []notice, runs []Run) string {
-	stalls := 0
-	for _, it := range items {
-		if strings.HasPrefix(it.key, "stalled:") {
-			stalls++
-		}
-	}
-	return fmt.Sprintf("\nSince your last wake: %d refused (409), %d retries, %d stalls.\n%d/%d wakes today.\n",
-		doc.Busy, c.retries(ctx, runs, doc.Wake), stalls, doc.Wakes+1, c.Config.wakeCap())
+// sinceLines are what every message to the chief ends with: one line of
+// what the conductor handled since its last wake, and its wakes today.
+func (c *Conductor) sinceLines(ctx context.Context, doc notices, runs []Run) string {
+	retried, leads := c.handled(ctx, runs, doc.Wake)
+	return fmt.Sprintf("\nHandled since your last wake: %d merged, %d retried, %d sent to leads; %d refused (409); %d/%d wakes today.\n",
+		doc.Auto, retried, leads, doc.Busy, doc.Wakes+1, c.Config.wakeCap())
 }
 
 // digest is the heartbeat message: the factory at a glance.

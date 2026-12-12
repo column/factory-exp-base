@@ -15,3 +15,4 @@ revert_window: 168h # the mandate reverts a change that did not lower interventi
 closed_pr_weight: 3 # a closed PR counts as this many interventions
 mandate: off # when the conductor starts the daily mandate run: HH:MM and a zone, such as 07:00 America/Los_Angeles, or off
 vibe_repos: [column/factory-exp-base, column/factory-exp-cyu] # the factory's own repos: the conductor's bot opens their task PRs and its box checks them; every other repo is serious, gated by GitHub's checks and review bots
+auto_merge: off # each tick the conductor merges the vibe repos' green, answered task PRs, and sends the rest to their leads: on or off

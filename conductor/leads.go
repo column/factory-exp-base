@@ -36,7 +36,7 @@ func (c *Conductor) askLeads(ctx context.Context, runs []Run) error {
 	}
 	maps.DeleteFunc(c.asked, func(k string, _ bool) bool { return !open[k] })
 	waiting := slices.DeleteFunc(slices.Clone(runs), func(r Run) bool {
-		return r.Status != "waiting" || r.Effort == "" || c.asked[key(r.ID, r.WaitSeq)]
+		return r.Status != "waiting" || r.Effort == "" || c.asked[key(r.ID, r.WaitSeq)] || c.infraPending(r)
 	})
 	if len(waiting) == 0 || c.JPow == nil {
 		return nil
@@ -125,10 +125,10 @@ func (c *Conductor) question(ctx context.Context, run Run) (string, error) {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
-	p("factory-question: %s/%d\n\n", run.ID, run.WaitSeq)
 	infra := infraFailure(events, run.WaitSeq)
 	if infra != nil {
-		p("A task in your project %s is waiting because of an infra failure, not a question about its work: its %s turn at %s could not start.", run.Effort, infra.Role, infra.State)
+		p("factory-infra: %s/%d\n\n", run.ID, run.WaitSeq)
+		p("A task in your project %s is waiting because of an infra failure, not a question about its work: its %s turn at %s could not start, and the conductor's retries (%d) didn't fix it.", run.Effort, infra.Role, infra.State, infraRetries(events))
 		if slices.Contains(st.Outcomes(), "go") {
 			p(" Answer go to try it again,")
 		} else {
@@ -136,6 +136,7 @@ func (c *Conductor) question(ctx context.Context, run Run) (string, error) {
 		}
 		p(" unless the failure looks like it will keep happening; then leave it for %s with a one-line why. %s may answer at any time, and the first answer wins.\n\n", person, person)
 	} else {
+		p("factory-question: %s/%d\n\n", run.ID, run.WaitSeq)
 		p("A task in your project %s is waiting for an answer. Answer it if your brief settles it; otherwise leave it for %s with a one-line why. %s may answer at any time, and the first answer wins.\n\n", run.Effort, person, person)
 	}
 	p("- Task %s: %s\n", run.ID, strings.TrimSpace(run.Task))

@@ -114,8 +114,12 @@ while another is pending or once the task moved on.
 ## Waking the chief of staff
 
 The chief of staff runs only when the person messages it, so each tick
-(never the watcher) messages its session when something may need the person
-(`conductor/notify.go`). The chief is the newest agent with the
+(never the watcher) messages its session when something needs its judgment
+(`conductor/notify.go`). The mechanical work is the conductor's: it merges
+the vibe repos' PRs ([Auto-merge](#auto-merge)), retries tasks parked on an
+infra failure ([Failed starts are retried](#failed-starts-are-retried)),
+regenerates `factory/now`, and tells leads of task ends, stalls, conflicts
+and failed checks. None of that wakes the chief. The chief is the newest agent with the
 `chief_of_staff` role that has a session; with none, the tick skips this
 quietly. Each item is one line, with its task, project and the PR or the
 task's page in the app, and has a key so it is sent once:
@@ -123,13 +127,16 @@ task's page in the app, and has a key so it is sent once:
 | Item | Key |
 |---|---|
 | A task waits on the person with no lead to ask, or its lead left the question for them (`left_at` on its ask) | `wait:<run>:<wait_seq>` |
-| A task failed or ran out of turns (`failed`, `exhausted`) | `failed:<run>` |
-| A task succeeded with a PR: approved, for the person to merge | `ready:<run>:<pr>` |
-| A request couldn't apply (from `GET /api/requests`, so the watcher's count too) | `request:<id>` |
-| What held the tick back: a failed engine commit, a deploy or migration hold | `tick:<hash of the reason>` |
-| A running turn stalled, by stall-watch's thresholds (past its step's limit, or its session quiet for 10m), whether or not its lead was told; its key stays while the turn runs, so a stall that clears and comes back isn't told twice | `stalled:<run>:<turn>` |
-| A `decisions/*` or `plans/*` document in a project's notebook whose front matter says `status: open`, each version | `doc:<id>:<version>` |
+| A task succeeded with a PR, once it is ready: for the person to review, or, in the factory's repos while `auto_merge` is off, for the chief to merge | `ready:<run>:<pr>` |
+| A PR auto-merge refused because it touches the mandate's brakes, secrets or grants, each head | `automerge:<pr>:<head>` |
+| What held the tick back: a failed engine commit, a deploy or migration hold. Keyed on the text without commit SHAs, timestamps and `vN`, so an unchanged error isn't told again when main moves; the key stays until the tick is clear, which sends one `Recovered` line | `tick:<hash of the reason>` |
+| A stall its lead was told of (`factory-stalled:`, below) and didn't clear in 15m: the turn still runs. Its key stays while the turn runs | `stalled:<run>:<turn>` |
+| A `decisions/*` or `plans/*` document whose front matter says `status: open`, each version: in the `factory` notebook, or in a project's when the front matter names column/column, infra, grants or prod | `doc:<id>:<version>` |
 | A lead whose session is idle, with messages queued for it in the chief's JSON doc `agent:<chief id>` / `queue` (`[{"to": <agent id>, "message", "since"}]`) | `queue:<agent>:<hash of its messages>` |
+
+Task ends, ready or merged PRs in the vibe repos (with `auto_merge: on`),
+infra retries, conflicts and requests that couldn't apply are not items:
+leads, the conductor and the app have them.
 
 The keys sent live in the app, in a JSON document in the chief's own
 notebook, `agent:<chief id>` / `conductor/notices`, not in the state
@@ -153,8 +160,9 @@ is sent again.
 
 ### The heartbeat and the wake cap
 
-When nothing has gone to the chief for `chief_heartbeat` (default `30m`),
-the tick sends a `factory-digest:` instead, so the chief runs its wake
+When nothing has gone to the chief for `chief_heartbeat` (default `30m`)
+and an item is still pending (sent and still current, or waiting on the
+cap), the tick sends a `factory-digest:` instead, so the chief runs its wake
 routine (its prompt) without waiting on the person: tasks by project, idle
 leads, open PRs from tasks, and open decision and plan docs. Overnight,
 22:00 to 07:00 Pacific, the wait is `chief_heartbeat_night` (default
@@ -165,16 +173,18 @@ Either is a duration of a minute or more, or `off`.
   resets the wait the same way.
 - **Never interrupt.** A busy chief (409) keeps everything for the next
   tick, which sends one message; a refused digest is just tried again.
-- **Counts for the retro.** Every message ends with what happened since the
-  chief's last wake: the sends it refused (409), turn starts retried (from
-  the `turn_retry` events of tasks touched since), and stalls in the
-  message, then `N/cap wakes today`.
+- **One line of what was handled.** Every message ends with one line of
+  what the conductor did since the chief's last wake: PRs auto-merged,
+  retries (`turn_retry` events and its infra answers, in tasks touched
+  since), messages to leads (`lead_told` and `lead_stalled` told), the
+  sends the chief refused (409), and `N/cap wakes today`.
 - **The cap.** `chief_wake_cap` (default 60) bounds the messages a Pacific
   day. At the cap, only `wait:` items and tick holds go; the rest stay
   unsent, and go in one message the next day, and no digest goes.
 
 The notices document keeps it: `wake` (the last message), `day` and `wakes`
-(the count that Pacific day), and `busy` (409s since `wake`). Seeding sets
+(the count that Pacific day), `busy` (409s since `wake`) and `auto`
+(auto-merges since `wake`). Seeding sets
 `wake`, so a fresh chief gets its first digest after one heartbeat.
 
 Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
@@ -453,8 +463,17 @@ When the attempts run out, or on a permanent error, the turn finishes as
 failed with `infra: true`, its detail the error and what was tried
 (`gave up after 4 attempts`, or `not retried`), and the run escalates at once
 as it does today, with the reason `<step>: infra failure: ...`. It is not
-also put through the retries of a failed turn. The question then goes to
-the project's lead (see [Questions go to the lead first](#questions-go-to-the-lead-first)).
+also put through the retries of a failed turn.
+
+The conductor then retries it itself: when the waiting state takes `go`,
+it answers `go` 10 minutes after the wait, then 20 and 30 minutes after
+the next ones, three in all (`infraBackoff`), with the note `conductor:
+retry after an infra failure`. It answers as `lead`, so the app doesn't
+count it as the person stepping in. A turn that starts resets the count.
+Until those run out, neither the lead nor the chief hears of the wait.
+Then the lead gets it once, as a `factory-infra: <task>/<wait_seq>`
+question (see [Questions go to the lead first](#questions-go-to-the-lead-first)),
+and the chief never does.
 
 The hand-off's first line, `factory-turn: <task>/<turn>/<nonce>`, marks it as
 the factory's. Any other message in the session since the factory's last turn
@@ -588,6 +607,38 @@ work" with why.
   wrote it.
 
 No factory PR requests reviewers, assigns or @-mentions anyone.
+
+## Auto-merge
+
+With `auto_merge: on` in factory.yaml (the template's default is `off`),
+each tick, after the PR check, merges the PRs of tasks that succeeded in a
+`vibe_repos` repo (`conductor/automerge.go`), never any other repo. For an
+open PR, in order:
+
+1. **Brakes.** A PR whose files touch `recipes/mandate/`, a `gate.sh`, a
+   `factory.yaml`, or anything named like a secret or grant is never
+   merged: it is an `automerge:` item for the chief, once per head.
+2. **Answered.** Every review thread is resolved and none ends on a Codex
+   (`chatgpt-codex-connector`) comment.
+3. **Conflicts.** A conflicting PR gets one merge of `origin/<base>` into
+   its branch as jpow-column[bot], with the run's `Factory-Run` trailer,
+   pushed only when it is clean; a later tick checks the new head.
+4. **Checks.** `recipes/build-review/vibe-check.sh` passes on the PR merged
+   onto its base, and the base's sha is the same after it as before.
+   When the base moved, a later tick checks again.
+5. **Merge.** `gh pr ready`, then `gh pr merge --merge --match-head-commit
+   <head>`: a real merge, never a squash. It is recorded as a `pr_merged`
+   event of kind `auto_merged`, with the head's sha and the base it was
+   checked on, so the PR check stops and the chief's next message counts it.
+
+Anything that stops it at 2 to 4 goes to the project's lead once per head,
+as `factory-automerge: <pr>`, with the reason and the last 20 lines of
+output, recorded as a `lead_stalled` event with reason `automerge` (the app
+folds both event kinds without moving the run). A failed check or an
+unclean conflict isn't looked at again until a push makes a new head;
+review threads are read again each tick, since resolving one pushes
+nothing. A lead pushes a fix or starts an integrate task. A PR already out
+of draft isn't marked ready again.
 
 ## The schedule
 
