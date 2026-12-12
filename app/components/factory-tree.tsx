@@ -6,15 +6,14 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { Bot, ChevronRight, FolderClosed, NotebookPen, UserRound } from 'lucide-react';
 
 import { PANELS } from '@/components/param-link';
-import { statusWord } from '@/components/run-status';
 import { ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { Status } from '@/lib/brief';
-import type { Dot, Tree, TreeProject, TreeTask } from '@/lib/view';
+import { taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/view';
 
 // FactoryTree is the person's factory as a hierarchy to explore: them and
 // their chief of staff at the root, then each project with its lead, its
-// tasks, and each task's agent and step. Every level folds; a dot shows
+// tasks; a task's agent shows when it is opened. Every level folds; a dot shows
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Each node reads in a line: its brief's
 // status, or why a task stopped. Clicking a node opens its side panel.
@@ -204,33 +203,27 @@ function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n
   });
 }
 
+// TaskNode is a task's row: its name, what it is doing and since when. The
+// agent on it, whose step the row already says, shows only when the row is
+// opened: a click opens its chat and unfolds it.
 function TaskNode({ task: t, node, now }: { task: TreeTask; node: (n: NodeProps) => React.ReactNode; now: Date }) {
   const a = t.agent;
+  const [name, word, age] = taskRow(t, now);
   return node({
     id: `t:${t.run_id}`,
     dot: t.dot,
-    byDefault: !!a,
-    open: { run: t.run_id },
+    open: a ? { turn: t.run_id } : { run: t.run_id },
     label: (
-      <span className="truncate" title={t.description}>
-        {t.name}
+      <span className="truncate" title={t.reason ? `${t.description}\n\n${t.reason}` : t.description}>
+        {name}
       </span>
     ),
-    status: t.reason && (t.status === 'waiting' || t.dot === 'failed') ? { text: t.reason, you: t.dot === 'you' } : undefined,
-    meta:
-      t.dot === 'lead'
-        ? 'with lead'
-        : t.status === 'running'
-          ? `at ${t.state}`
-          : t.status === 'waiting'
-            ? statusWord(t.status)
-            : `${statusWord(t.status)} ${ago(t.updated_at, now)} ago`,
+    meta: `${word} · ${age}`,
     metaTone: t.dot === 'you' ? 'text-primary' : t.dot === 'failed' ? 'text-destructive' : undefined,
     children: a
       ? [
           node({
             id: `a:${t.run_id}`,
-            open: { turn: t.run_id },
             label: (
               <>
                 <Bot className="size-3.5 shrink-0 text-muted-foreground" />

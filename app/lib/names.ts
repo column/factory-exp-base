@@ -18,14 +18,37 @@ const STOP = new Set(
     'being was were do does did done it its this that these those there here we you your our my me i us they them their ' +
     'he she his her can could should would will shall may might must please just also then than when where which who whom ' +
     'whose what why how all any each every some no not only very more most such own same other again new make sure use ' +
-    'using via per up out off if else let lets get gets etc'
+    'using via per up out off if else let lets get gets etc way factory app run daily view'
   ).split(' '),
 );
 
-// nameFromTask makes a name from a task's text: its first few meaningful
-// words, slugged. URLs and owner/repo paths are left out.
+// LEAD_VERBS open most tasks and say little, so a name leaves them off.
+const LEAD_VERBS = /^(?:make|add|fix|build|give|let|update|create|implement|improve|change|set|bring)\s+/i;
+
+// gist is the part of a task's text its name comes from: past a leading
+// "In column/<repo> (base <b>)," and any "Repo column/<repo>, base <b>.",
+// its first clause, less a leading verb such as make, add or fix.
+function gist(task: string): string {
+  const rest = task
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\brepo column\/[\w.-]+, base [\w./-]+\.\s*/gi, ' ')
+    .replace(/^\s*in column\/[\w.-]+(?: \([^)]*\))?,\s*/i, '')
+    .trim();
+  return rest.split(/[.,:;()!?]\s|[,:;()]| and | — /)[0].trim().replace(LEAD_VERBS, '');
+}
+
+// nameFromTask makes a name from a task's text. A task that opens with
+// "Task name: <x>." goes by x; else the name is the first few meaningful
+// words of its gist (see gist), slugged, or of its whole text when the gist
+// has none. URLs and owner/repo paths are left out.
 export function nameFromTask(task: string): string {
-  const words = task
+  const given = /^\s*[Tt]ask name:\s*([a-z0-9][a-z0-9-]*)(?=[\s.,;:(]|$)/.exec(task)?.[1];
+  if (given && taskNamePattern.test(given)) return given;
+  return slugFrom(gist(task)) ?? slugFrom(task) ?? 'task';
+}
+
+function slugFrom(text: string): string | undefined {
+  const words = text
     .toLowerCase()
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
@@ -35,15 +58,15 @@ export function nameFromTask(task: string): string {
     .filter(Boolean);
   const seen = new Set<string>();
   const meaningful = words.filter((w) => w.length > 1 && !STOP.has(w) && !seen.has(w) && seen.add(w));
-  let picked = meaningful.slice(0, 3);
-  if (picked.length < 2) picked = [...new Set([...picked, ...words])].slice(0, 2);
+  if (!words.length) return undefined;
+  const picked = meaningful.length ? meaningful.slice(0, 3) : words.slice(0, 2);
   let name = '';
   for (const w of picked) {
     const next = name ? `${name}-${w}` : w.slice(0, 40);
     if (next.length > 40) break;
     name = next;
   }
-  return taskNamePattern.test(name) ? name : 'task';
+  return taskNamePattern.test(name) ? name : undefined;
 }
 
 // uniqueName is name, or else name-2, name-3 and on: the first one not

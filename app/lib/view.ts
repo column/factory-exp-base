@@ -3,7 +3,7 @@
 import { agentName, CHIEF, LEAD, leadOf, outcomes, type Agent, type Ask, type BriefNote, type EventRow, type Heartbeat, type NoteWrite_, type Project, type RecipeInfo, type RequestRow, type Run } from './api';
 import { status, type Status } from './brief';
 import { agentLink, projectLink } from './names';
-import { span, time } from './time';
+import { ago, span, time } from './time';
 
 export { ago, span } from './time';
 
@@ -170,6 +170,30 @@ export type TreeProject = {
 // each project with its lead, its tasks, and each task's agent and step.
 // status is the factory's brief, which the chief keeps.
 export type Tree = { chief?: TreeAgent; projects: TreeProject[]; status?: Status; dot?: Dot };
+
+// STATUS_WORDS are the words a person reads for a task's status.
+const STATUS_WORDS: Record<string, string> = {
+  waiting: 'needs you',
+  succeeded: 'done',
+  exhausted: 'out of turns',
+};
+const STEP_WORDS: Record<string, string> = { build: 'building', review: 'reviewing', fix: 'fixing', plan: 'planning', merge: 'merging' };
+
+// taskRow is a task's row in the tree: its name, what it is doing and how
+// long since it last moved, such as ["pwa", "building", "1m"]. A running
+// task says its step, which stands in for the agent on it.
+export function taskRow(t: Pick<TreeTask, 'name' | 'status' | 'state' | 'updated_at' | 'dot'>, now: Date): [string, string, string] {
+  const word =
+    t.dot === 'lead'
+      ? 'with lead'
+      : t.status === 'running'
+        ? (STEP_WORDS[t.state] ?? `at ${t.state}`)
+        : (STATUS_WORDS[t.status] ?? t.status);
+  return [t.name, word, ago(t.updated_at, now)];
+}
+
+// taskLabel is a task's row in a line: pwa · building · 1m.
+export const taskLabel = (t: Parameters<typeof taskRow>[0], now: Date) => taskRow(t, now).join(' · ');
 
 export function tree(
   runs: Run[],

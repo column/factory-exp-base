@@ -63,8 +63,8 @@ import { status as briefStatus, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
 import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
-import { RECENT, activity, fromCommand, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
-import { agentLink, nameFromTask, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
+import { RECENT, activity, fromCommand, health, lanes, needsYou, span, taskLabel, tree, type Tree } from '../lib/view';
+import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import { NODE_H, NODE_W, layout } from '../lib/graph';
 import {
   type WorkflowStats,
@@ -1069,6 +1069,37 @@ test('a name made from a task is its first few meaningful words, slugged', () =>
   assert.equal(uniqueName(`${'a'.repeat(38)}-b`, new Set([`${'a'.repeat(38)}-b`])), `${'a'.repeat(38)}-2`, 'no double dash');
 });
 
+test('a name made from a real task skips its task-name, repo and verb boilerplate', () => {
+  const real: [string, string][] = [
+    ['Task name: pwa. In column/factory-exp-base (base main), make the factory app (app/) an installable PWA that opens standalone, with no browser top bar. Draft PR with tests; never merge or mark ready.', 'pwa'],
+    ['In column/factory-exp-base (base main), add a way to retire a project in the factory app (app/). Open a draft PR with tests; never merge or mark ready.', 'retire-project'],
+    ['In column/factory-exp-base (base main), build the daily mandate run from docs/plan.md (The mandate; build order step 8). Draft PR with tests; never merge or mark ready.', 'mandate'],
+    ['In column/factory-exp-base (base main), add a briefing view to the factory app: one place where Charles reviews status and decides.', 'briefing'],
+    ['Task name: slack-reach (part 1, waking the chief of staff). In column/factory-exp-base (base main), make the conductor message the chief of staff.', 'slack-reach'],
+    ['In column/factory-exp-cyu (repo column/factory-exp-cyu, base main), tighten one line of README.md: the sentence "The conductor reads a checkout".', 'tighten-one-line'],
+    ['Make the conductor retry a turn start that fails on a transient infrastructure error, and send infra failures to the project\'s lead. Repo column/factory-exp-base, base main.', 'conductor-retry-turn'],
+    ['Fix the installed factory PWA (from #48) so it opens with no bars. Repo column/factory-exp-base, base main. Draft PR; never merge or mark ready.', 'installed-pwa'],
+  ];
+  for (const [task, name] of real) {
+    assert.equal(nameFromTask(task), name, task);
+    assert.equal(nameFromTask(task), name, 'the same on every read');
+  }
+  const runs = nameRuns(real.map(([task], i) => ({ task: i < 2 ? real[0][0] : task, effort: 'factory-builder', name: '' }) as Run));
+  assert.deepEqual(runs.slice(0, 2).map((r) => r.name), ['pwa', 'pwa-2'], 'unique in its project');
+});
+
+test('a task row reads name, status and age', () => {
+  const now = new Date('2026-12-12T00:10:00Z');
+  const t = { name: 'pwa', status: 'running', state: 'build', updated_at: '2026-12-12T00:09:00Z' };
+  assert.equal(taskLabel(t, now), 'pwa · building · 1m');
+  assert.equal(taskLabel({ ...t, state: 'review' }, now), 'pwa · reviewing · 1m');
+  assert.equal(taskLabel({ ...t, state: 'beat' }, now), 'pwa · at beat · 1m');
+  assert.equal(taskLabel({ ...t, status: 'waiting', state: 'you' }, now), 'pwa · needs you · 1m');
+  assert.equal(taskLabel({ ...t, status: 'waiting', dot: 'lead' }, now), 'pwa · with lead · 1m');
+  assert.equal(taskLabel({ ...t, status: 'succeeded', state: 'done', updated_at: '2026-12-11T22:10:00Z' }, now), 'pwa · done · 2h');
+  assert.equal(taskLabel({ ...t, status: 'failed' }, now), 'pwa · failed · 1m');
+});
+
 test('starting a task: a given name must be free in its project, and a made one gets -2, -3', async () => {
   const repo = memRepo();
   await repo.putRecipes('ann', fixture, []);
@@ -1110,29 +1141,29 @@ test('runs and the tree carry each task\'s name, description and link; runs from
   const started = (run: string, data: Record<string, unknown>) =>
     repo.addEvent('ann', { run_id: run, seq: 1, type: 'run_started', data: { time: '2026-12-11T10:00:00Z', recipe: 'heartbeat', effort: 'Pay Ops', ...data } });
   await started('r-old', { task: 'Fix the R10 returns' });
-  await started('r-new', { task: 'Fix R10 returns again', name: 'fix-r10-returns' });
+  await started('r-new', { task: 'Fix R10 returns again', name: 'r10-returns' });
   await started('r-old2', { task: 'Fix R10 returns' });
   await started('r-bad', { task: 'Weird', name: 'Not A Slug' });
 
   const runs = async () => ((await getRuns(repo, 'ann')).body as { runs: Run[] }).runs;
   const want = [
-    ['r-old', 'fix-r10-returns-2'],
-    ['r-new', 'fix-r10-returns'],
-    ['r-old2', 'fix-r10-returns-3'],
+    ['r-old', 'r10-returns-2'],
+    ['r-new', 'r10-returns'],
+    ['r-old2', 'r10-returns-3'],
     ['r-bad', 'weird'],
   ];
   assert.deepEqual((await runs()).map((r) => [r.run_id, r.name]), want, 'a given name is kept; old runs take the next free one');
   assert.deepEqual((await runs()).map((r) => [r.run_id, r.name]), want, 'the same on every read');
   const [old] = await runs();
   assert.equal(old.description, 'Fix the R10 returns');
-  assert.equal(old.link, 'https://internalapps.column.com/factory-exp/?task=fix-r10-returns-2&project=Pay+Ops');
+  assert.equal(old.link, 'https://internalapps.column.com/factory-exp/?task=r10-returns-2&project=Pay+Ops');
 
   const t = (await getTree(repo, 'ann', now)).body as Tree;
   const pay = t.projects[0];
   assert.equal(pay.project?.link, 'https://internalapps.column.com/factory-exp/?project=Pay+Ops');
   assert.equal(pay.lead?.link, 'https://internalapps.column.com/factory-exp/?agent=1');
   const task = pay.tasks.find((x) => x.run_id === 'r-old')!;
-  assert.deepEqual([task.name, task.description, task.link], ['fix-r10-returns-2', 'Fix the R10 returns', old.link]);
+  assert.deepEqual([task.name, task.description, task.link], ['r10-returns-2', 'Fix the R10 returns', old.link]);
 
   const { projects } = (await getProjects(repo, 'ann')).body as { projects: { link: string; lead?: { link: string } }[] };
   assert.deepEqual([projects[0].link, projects[0].lead?.link], [pay.project?.link, pay.lead?.link]);
