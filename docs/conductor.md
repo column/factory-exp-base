@@ -25,6 +25,11 @@ few seconds (`-every`, default 3s, driving each run for 1s), so they take
 effect in seconds. It posts the recipes only when they change, and a
 heartbeat every 30 seconds, which the health dot shows as the watcher being alive.
 
+To read the conductor's health without the app, query its database:
+`internalappsproxy-client sql "SELECT * FROM factory_exp.heartbeats"` returns
+the owner's `tick` and `watch` rows, each with when it last ran and its last
+error. There's no GET route for heartbeats.
+
 The tick script supervises it. If `factory/state/watch.pid` names no live
 `conductor watch`, it starts one in the background with `nohup` (and
 `setsid`, where the box has it), logging to `factory/state/watch.log`, then
@@ -542,11 +547,19 @@ Merging to main is the only step. Each tick:
   and `state/deploy.json` remembers what went out. The platform keeps the
   running version until a new one is ready, so one that fails to build
   changes nothing; that `app/` isn't sent again.
-- **Holds an app that needs a migration.** Apps can't change their own
-  schema: only owners have DDL, and never from a deployed pod. When the
-  newest migration in `app/drizzle` is newer than what the running app
-  reports (`GET /api/schema`), the tick waits until the person runs
-  `npm run db:migrate` in `app/`, then deploys.
+- **Applies the app's migrations first.** Apps can't change their own
+  schema: only owners have DDL, and never from a deployed pod. So the tick
+  applies each migration in `app/drizzle` newer than what the running app
+  reports (`GET /api/schema`), oldest first, as the person: each statement
+  through `internalappsproxy-client sql`, its tables qualified with the
+  app's schema (the connection selects none), then a row in
+  `__drizzle_migrations` with the file's sha256 and the journal's `when`,
+  as `drizzle-kit migrate` writes. A statement that fails holds the upload
+  and puts the error, and how far the migration got, in the heartbeat; the
+  next tick goes on from that statement (`state/deploy.json` keeps the
+  count, since MySQL commits DDL statement by statement). It applies only
+  the DDL drizzle-kit writes (tables and indexes); a migration with
+  anything else holds the upload for the person to apply by hand.
 
 With `app_deploy: off` in factory.yaml, the tick does neither: something
 else deploys the app and runs its migrations, and they never show in the
@@ -582,6 +595,7 @@ is its old name, read for one release), the bot opens task PRs:
 - A script that passes with a last line `pr: <url>` sets the run's PR, as
   an agent's `pr` field does. `checks.sh` and `gate.sh` find the PR by
   `$LOOP_BRANCH` when the builder reported none.
+- factory.yaml's `pr_author: person` (default `bot`; scripts get `FACTORY_PR_AUTHOR`) keeps `vibe_repos` for the gates but has the builder open its own PR there, as in serious repos: `open-pr` passes, and builders see `{bot_pr_repos}` as no repo.
 
 ## Ready means green and conflict-free
 

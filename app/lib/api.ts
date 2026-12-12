@@ -289,6 +289,7 @@ export type Run = {
   pr?: string;
   pr_state?: 'merged' | 'closed'; // once the conductor saw its PR merge or close
   pr_check?: PrCheck; // its open PR's readiness, as the conductor last saw it change
+  pr_title?: string; // its open PR's title, when a pr_state carries one
   wait_seq?: number; // the waiting event's seq, when waiting
   started_at: string;
   updated_at: string;
@@ -619,6 +620,7 @@ type EventData = {
   by?: string;
   kind?: string; // an intervention's
   mergeable?: string; // a pr_state's
+  pr_title?: string;
   checks?: string;
   unresolved?: number;
   at?: string;
@@ -682,6 +684,7 @@ function fold(f: Folded, row: EventRow) {
   }
   if (row.type === PR_STATE) {
     if (ev.pr === r.pr) r.pr_check = { mergeable: ev.mergeable ?? '', checks: ev.checks ?? '', unresolved: ev.unresolved ?? 0, at: ev.at ?? at };
+    if (ev.pr === r.pr && ev.pr_title) r.pr_title = ev.pr_title;
     return;
   }
   if (row.type === LEAD_STALLED) return;
@@ -750,6 +753,7 @@ function fold(f: Folded, row: EventRow) {
         r.pr = res.fields.pr;
         delete r.pr_state; // a new PR, checked afresh
         delete r.pr_check;
+        delete r.pr_title;
       }
       break;
     }
@@ -1293,7 +1297,10 @@ export async function getTree(repo: Repo, owner: string, now = new Date()): Prom
 // runs don't come back as an effort of their own. GET /api/runs and
 // /api/events still have them.
 export function unretired(all: Project[], runs: Run[]): { projects: Project[]; runs: Run[] } {
-  const retired = new Set(all.filter((p) => p.retired_at).map((p) => p.name));
+  // By name, or by id unless a live project goes by it, so no retired
+  // project's run lands in another lane.
+  const live = new Set(all.filter((p) => !p.retired_at).map((p) => p.name));
+  const retired = new Set(all.filter((p) => p.retired_at).flatMap((p) => [p.name, String(p.id)]).filter((e) => !live.has(e)));
   return { projects: all.filter((p) => !p.retired_at), runs: runs.filter((r) => !retired.has(r.effort)) };
 }
 

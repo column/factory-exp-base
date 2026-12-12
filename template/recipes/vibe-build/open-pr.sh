@@ -4,15 +4,25 @@
 # pushes its branch and reports pr_title and pr_body, and this opens the
 # draft PR as the conductor's GitHub identity, or updates the open one's
 # body when the builder sent one. Its last line, "pr: <url>", records the
-# run's PR. It never falls back to the builder's identity: a gh failure
-# exits 2 and escalates. In other repos the builder opened the PR itself,
-# and this passes its $PR on to the next step.
+# run's PR. It never falls back to the builder's identity itself: when
+# create or edit fails, it prints one "open-pr:" line and exits 1, and the
+# fix turn opens the draft PR as the person. Only a failed read of GitHub
+# (gh pr list) exits 2 and escalates. In other repos, or everywhere when
+# factory.yaml's pr_author is person ($FACTORY_PR_AUTHOR), the builder
+# opened the PR itself, and this passes its $PR on to the next step.
 set -u
+# cant says why the bot couldn't open or update the PR, and sends the
+# builder back to open it as the person.
+cant() {
+	echo "open-pr: the bot couldn't open the PR ($(echo "$1" | tr '\n' ' ' | sed 's/ *$//')); open the draft PR yourself with gh as the person, using your pr_title and pr_body, then report the PR URL as pr and omit pr_title/pr_body"
+	exit 1
+}
+[ "${FACTORY_PR_AUTHOR:-bot}" != person ] &&
 case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
 *" ${LOOP_REPO:-} "*) [ -n "${LOOP_REPO:-}" ] ;;
 *) false ;;
 esac || {
-	echo "${LOOP_REPO:-the repo} is not in vibe_repos: the builder opens its own PR"
+	echo "${LOOP_REPO:-the repo} gets no bot PR (not in vibe_repos, or pr_author is person): the builder opens its own PR"
 	if [ -n "${PR:-}" ]; then
 		echo "pr: $PR"
 	fi
@@ -28,11 +38,11 @@ if [ -z "$pr" ]; then
 	if [ -n "${LOOP_BASE:-}" ]; then
 		set -- "$@" --base "$LOOP_BASE"
 	fi
-	out=$(gh pr create "$@") || exit 2
+	out=$(gh pr create "$@" 2>&1) || cant "$out"
 	pr=$(echo "$out" | tail -n 1)
 	echo "opened $pr"
 elif [ -n "${PR_BODY:-}" ]; then
-	gh pr edit "$pr" --repo "$LOOP_REPO" --body "$PR_BODY" >/dev/null || exit 2
+	out=$(gh pr edit "$pr" --repo "$LOOP_REPO" --body "$PR_BODY" 2>&1) || cant "$out"
 	echo "updated the body of $pr"
 fi
 echo "pr: $pr"

@@ -202,8 +202,9 @@ type JPow struct {
 	API    Sessions
 	Person string            // whose factory it is, as hand-offs name them
 	Vars   map[string]string // more of a role's prompt to fill in: {revert_window} for the mandate, {vibe_repos} for builders
-	// VibeRepos are factory.yaml's vibe_repos, where a recipe may have the
-	// factory's bot open the PR instead of the agent.
+	// VibeRepos are the repos where a recipe may have the factory's bot
+	// open the PR instead of the agent: factory.yaml's vibe_repos, or none
+	// when pr_author is person (Config.BotPRRepos).
 	VibeRepos []string
 	Poll      time.Duration // between reads of a session's events in Wait; default 2s
 

@@ -11,12 +11,18 @@ Read the factory notebook doc `working-with-charles` before you act (`internalap
   merged onto main on the factory's box (conflicts, unresolved threads,
   tests). Every other repo is serious. Ready means green and
   conflict-free; never mark a PR ready or merge it.
-- In {vibe_repos}, the factory's bot opens the PR, so {person} isn't
+- In {bot_pr_repos}, the factory's bot opens the PR, so {person} isn't
   pinged: commit with `git -c user.name='jpow-column[bot]' -c
   user.email='jpow-column[bot]@users.noreply.github.com' commit`, with
   `Co-authored-by: Charles Yu <cyu@column.com>` after the Factory-Run
   trailer. Push, but don't open the PR: report `pr_title` and `pr_body`
   fields instead of `pr` (pr_body again only when it should change).
+  Everywhere else, commit normally, keep the Factory-Run trailer, and
+  open the draft PR yourself.
+- If the open-pr step's output in your hand-off starts with `open-pr:`,
+  the bot couldn't open the PR: open the draft PR yourself with gh, using
+  your pr_title and pr_body, report its URL as `pr` without pr_title or
+  pr_body, and do nothing else this turn.
 - Never request reviewers, assign, or @-mention anyone on a PR.
 - Check only what you touch: run the one test file or type check that
   covers your change, if there is one. Skip full builds, full test suites
