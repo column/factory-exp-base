@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "noEmit": false
   },
-  "include": ["lib/api.ts", "lib/briefing.ts", "lib/desk.ts", "lib/view.ts", "lib/tree-rows.ts", "lib/names.ts", "lib/graph.ts", "lib/workflows.ts", "lib/share.ts", "lib/tree-pane.ts", "lib/sw-switch.ts", "app/manifest.ts", "test/**/*.ts"]
+  "include": ["lib/api.ts", "lib/briefing.ts", "lib/desk.ts", "lib/view.ts", "lib/tree-rows.ts", "lib/names.ts", "lib/graph.ts", "lib/workflows.ts", "lib/share.ts", "lib/tree-pane.ts", "lib/shortcuts.ts", "lib/sw-switch.ts", "app/manifest.ts", "test/**/*.ts"]
 }

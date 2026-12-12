@@ -39,6 +39,7 @@ export function SideSheet({
       }}
     >
       <SheetContent
+        data-side-panel
         side={overChat ? 'left' : 'right'}
         onOpenAutoFocus={(e) => e.preventDefault()}
         onInteractOutside={overChat ? (e) => e.preventDefault() : undefined}

@@ -17,7 +17,7 @@ import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTas
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Each node reads in a line: its brief's
 // status, or why a task stopped. Clicking a node opens its side panel.
-// Arrow keys move between nodes and fold them; Enter opens one. A node
+// Arrow keys, or j and k, move between nodes and fold them; Enter opens one. A node
 // opened from a link, such as ?turn=, is unfolded to and scrolled into
 // view. actions sit in the header, such as the pane's collapse.
 export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; actions?: React.ReactNode }) {
@@ -77,12 +77,7 @@ export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; act
     <div
       className="flex min-h-0 flex-1 flex-col"
       onKeyDown={(e) => {
-        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-        const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-node]')];
-        const i = rows.indexOf(document.activeElement as HTMLElement);
-        if (i < 0) return;
-        e.preventDefault();
-        rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && moveTreeFocus(e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault();
       }}
     >
       <header className="flex items-center gap-3 border-b px-4 py-2.5">
@@ -137,6 +132,24 @@ export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; act
 }
 
 const FOLDS = 'factory-tree-folds';
+
+// moveTreeFocus moves focus by delta among the tree's visible nodes, if
+// one has it; the arrow keys and j and k (Shortcuts) do.
+export function moveTreeFocus(delta: number): boolean {
+  const rows = [...document.querySelectorAll<HTMLElement>('[role=tree] [data-node]')];
+  const i = rows.indexOf(document.activeElement as HTMLElement);
+  if (i < 0) return false;
+  rows[Math.min(rows.length - 1, Math.max(0, i + delta))]?.focus();
+  return true;
+}
+
+// focusTree focuses the tree's selected node, or else its first.
+export function focusTree() {
+  (
+    document.querySelector<HTMLElement>('[role=tree] [aria-selected=true] [data-node]') ??
+    document.querySelector<HTMLElement>('[role=tree] [data-node]')
+  )?.focus();
+}
 
 // ancestors are the nodes to unfold to show what the params select: a
 // task's agent (?turn=) under its task, a task (?run=) under its project,
