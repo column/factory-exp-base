@@ -5,6 +5,7 @@ import { AgentFrame } from '@/components/agent-frame';
 import { AgentName } from '@/components/agent-name';
 import { FactoryTree } from '@/components/factory-tree';
 import { HealthDot } from '@/components/health-dot';
+import { ParamLink } from '@/components/param-link';
 import { Keys } from '@/components/keys';
 import { Panels } from '@/components/panels';
 import { PaneCollapse, TreePane } from '@/components/tree-pane';
@@ -81,6 +82,9 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
           <h1 className="flex min-w-0 flex-1 text-headline-sm">
             {chief ? <AgentName key={name} id={chief.id} name={name} /> : name}
           </h1>
+          <ParamLink set={{ notebook: 'factory' }} className="text-paragraph-sm text-muted-foreground hover:text-foreground">
+            Docs
+          </ParamLink>
           <HealthDot health={pulse} now={now} />
         </header>
         {pulse.failed ? (
@@ -92,7 +96,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
           </p>
         ) : null}
         {link && !('open' in link) ? <LinkNotice found={link} /> : null}
-        <div className="flex min-h-0 flex-1 flex-col p-4">
+        <div className="flex min-h-0 flex-1 flex-col">
           {url ? (
             <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
           ) : (
@@ -106,7 +110,6 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
       <TreePane dot={factory.dot}>
         <FactoryTree
           tree={factory}
-          person={session.displayName ?? owner.split('@')[0]}
           at={now.toISOString()}
           actions={<PaneCollapse />}
         />

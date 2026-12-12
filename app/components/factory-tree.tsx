@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { Bot, ChevronRight, FolderClosed, NotebookPen, UserRound } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 
 import { PANELS } from '@/components/param-link';
 import { ago } from '@/lib/time';
@@ -11,8 +11,8 @@ import { cn } from '@/lib/utils';
 import type { Status } from '@/lib/brief';
 import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/tree-rows';
 
-// FactoryTree is the person's factory as a hierarchy to explore: them and
-// their chief of staff at the root, then each project with its lead, its
+// FactoryTree is the person's factory as a hierarchy to explore: their
+// chief of staff at the root, then each project with its lead, its
 // tasks; a task's agent shows when it is opened. Every level folds; a dot shows
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Each node reads in a line: its brief's
@@ -20,7 +20,7 @@ import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTas
 // Arrow keys move between nodes and fold them; Enter opens one. A node
 // opened from a link, such as ?turn=, is unfolded to and scrolled into
 // view. actions sit in the header, such as the pane's collapse.
-export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person: string; at: string; actions?: React.ReactNode }) {
+export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; actions?: React.ReactNode }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const [folds, setFolds] = useState<Record<string, boolean>>({});
@@ -54,6 +54,10 @@ export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person:
     for (const [k, v] of Object.entries(set)) p.set(k, v);
     return `${pathname}?${p}`;
   };
+  // The root is the chief of staff's chat, the main page with no panel open.
+  const rest = new URLSearchParams(params);
+  for (const k of [...PANELS, 'project']) rest.delete(k);
+  const home = rest.size ? `/?${rest}` : '/';
   const current = (set: Record<string, string>) => Object.entries(set).every(([k, v]) => params.get(k) === v);
   // A node is open by default when something under it is moving or needs
   // the person; the person's own folds win, and are kept.
@@ -82,14 +86,13 @@ export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person:
       }}
     >
       <header className="flex items-center gap-3 border-b px-4 py-2.5">
-        <h2 className="text-paragraph font-medium">Your factory</h2>
-        <p className="flex min-w-0 flex-1 items-center gap-3 truncate text-paragraph-sm text-muted-foreground">
-          {counts.you ? <Count dot="you" n={counts.you} label="need you" /> : null}
-          {counts.failed ? <Count dot="failed" n={counts.failed} label="failed" /> : null}
-          {counts.lead ? <Count dot="lead" n={counts.lead} label="with leads" /> : null}
-          {counts.working ? <Count dot="working" n={counts.working} label="working" /> : null}
-          {!tree.dot ? <span>Quiet</span> : null}
-        </p>
+        <h2 className="min-w-0 flex-1 truncate text-paragraph-sm text-muted-foreground">
+          Your factory
+          {counts.you ? <Count n={counts.you} label="need you" /> : null}
+          {counts.failed ? <Count n={counts.failed} label="failed" /> : null}
+          {counts.lead ? <Count n={counts.lead} label="with leads" /> : null}
+          {counts.working ? <Count n={counts.working} label="working" /> : null}
+        </h2>
         {actions}
       </header>
       <ul role="tree" aria-label="Your factory" className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -113,32 +116,9 @@ export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person:
               <ChevronRight className={cn('size-3.5 transition-transform duration-150', rootOpen && 'rotate-90')} />
             </button>
             <DotMark dot={tree.dot} />
-            <Link
-              data-node
-              href={href({ notebook: 'factory' })}
-              scroll={false}
-              title="Your factory's notebook"
-              className={rowLink(current({ notebook: 'factory' }))}
-            >
-              <UserRound className="size-3.5 text-muted-foreground" />
-              <span className="font-medium">{person}</span>
-              <NotebookPen className="size-3 text-muted-foreground" />
+            <Link data-node href={home} scroll={false} className={rowLink(!PANELS.some((k) => params.get(k)))}>
+              <span className="font-medium">{tree.chief?.name ?? 'Factory'}</span>
             </Link>
-            {tree.chief ? (
-              <>
-                <span className="h-px w-3 bg-border" aria-hidden />
-                <Link
-                  data-node
-                  href={href({ agent: String(tree.chief.id) })}
-                  scroll={false}
-                  className={rowLink(current({ agent: String(tree.chief.id) }))}
-                >
-                  <Bot className="size-3.5 text-muted-foreground" />
-                  <span>{tree.chief.name}</span>
-                  {tree.chief.session_id ? null : <span className="text-muted-foreground">starting</span>}
-                </Link>
-              </>
-            ) : null}
             <StatusText status={tree.status} />
           </div>
           {!rootOpen ? null : tree.projects.length ? (
@@ -176,27 +156,16 @@ function ancestors(tree: Tree, params: URLSearchParams): string[] {
 function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n: NodeProps) => React.ReactNode; now: Date }) {
   const key = `p:${p.effort}`;
   const busy = p.tasks.some((t) => t.dot);
+  const running = p.tasks.filter((t) => t.dot === 'working').length;
   const { live, done } = foldTasks(p.tasks);
   return node({
     id: key,
     dot: p.dot,
     byDefault: busy,
     open: p.project ? { proj: String(p.project.id) } : undefined,
-    label: (
-      <>
-        <FolderClosed className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className={cn('truncate font-medium', !p.project && 'text-muted-foreground')}>{p.effort || 'Unfiled'}</span>
-      </>
-    ),
+    label: <span className={cn('truncate font-medium', !p.project && 'text-muted-foreground')}>{p.effort || 'Unfiled'}</span>,
     status: p.status,
-    extra: p.lead ? (
-      <Leaf set={{ agent: String(p.lead.id) }} title="Open its lead">
-        <Bot className="size-3.5 shrink-0" />
-        <span className="truncate">{p.lead.name}</span>
-        {p.lead.session_id ? null : <span>· starting</span>}
-      </Leaf>
-    ) : null,
-    meta: p.tasks.length ? `${p.tasks.length} ${p.tasks.length === 1 ? 'task' : 'tasks'}` : 'no tasks',
+    meta: running ? `${running} running` : undefined,
     children: p.tasks.length
       ? [
           ...live.map((t) => <TaskNode key={t.run_id} task={t} node={node} now={now} />),
@@ -204,8 +173,8 @@ function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n
             ? [
                 node({
                   id: `d:${p.effort}`,
-                  dot: done.some((t) => t.dot === 'failed') ? 'failed' : undefined,
-                  label: <span className="text-muted-foreground">done ({done.length})</span>,
+                  label: <span className="text-muted-foreground tabular-nums">done ({done.length})</span>,
+                  plain: true,
                   children: done.map((t) => <TaskNode key={t.run_id} task={t} node={node} now={now} />),
                 }),
               ]
@@ -236,14 +205,13 @@ function TaskNode({ task: t, node, now }: { task: TreeTask; node: (n: NodeProps)
       </span>
     ),
     meta: `${word} · ${age}`,
-    metaTone: t.dot === 'you' ? 'text-primary' : t.dot === 'failed' ? 'text-destructive' : undefined,
+    metaTone: t.dot === 'failed' ? 'text-destructive' : undefined,
     children: a
       ? [
           node({
             id: `a:${t.run_id}`,
             label: (
               <>
-                <Bot className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate">{a.role ?? 'script'}</span>
                 <span className="truncate text-muted-foreground">at {a.state}</span>
               </>
@@ -262,7 +230,7 @@ type NodeProps = {
   open?: Record<string, string>; // the side panel a click opens
   label: React.ReactNode;
   status?: Status; // the node in a line, beside its label
-  extra?: React.ReactNode;
+  plain?: boolean; // no line from its parent, such as the done fold
   meta?: string;
   metaTone?: string;
   children?: React.ReactNode[] | null;
@@ -278,7 +246,7 @@ function Node({
   open,
   label,
   status,
-  extra,
+  plain,
   meta,
   metaTone,
   children,
@@ -301,7 +269,11 @@ function Node({
       role="treeitem"
       aria-expanded={has ? expanded : undefined}
       aria-selected={selected}
-      className="relative pl-6 before:absolute before:top-0 before:left-3 before:h-full before:border-l before:border-border last:before:h-4 after:absolute after:top-4 after:left-3 after:w-3 after:border-t after:border-border"
+      className={cn(
+        'relative pl-6',
+        !plain &&
+          'before:absolute before:top-0 before:left-3 before:h-full before:border-l before:border-border last:before:h-4 after:absolute after:top-4 after:left-3 after:w-3 after:border-t after:border-border',
+      )}
     >
       <div
         className={cn('group flex h-8 items-center gap-1.5 rounded-md px-1', selected ? 'bg-muted' : 'hover:bg-muted/50')}
@@ -337,37 +309,11 @@ function Node({
             <StatusText status={status} />
           </span>
         )}
-        {extra}
         {meta ? <span className={`shrink-0 text-paragraph-sm tabular-nums ${metaTone ?? 'text-muted-foreground'}`}>{meta}</span> : null}
       </div>
       {expanded ? <ul role="group">{children}</ul> : null}
       {expanded || !has ? after : null}
     </li>
-  );
-}
-
-// Leaf is a link inside a row to a node of its own, such as a project's
-// lead.
-function Leaf({ set, title, children }: { set: Record<string, string>; title: string; children: React.ReactNode }) {
-  const pathname = usePathname();
-  const params = useSearchParams();
-  const p = new URLSearchParams(params);
-  for (const k of [...PANELS, 'project']) p.delete(k);
-  for (const [k, v] of Object.entries(set)) p.set(k, v);
-  const selected = Object.entries(set).every(([k, v]) => params.get(k) === v);
-  return (
-    <Link
-      data-node
-      href={`${pathname}?${p}`}
-      scroll={false}
-      title={title}
-      // Not cn: tailwind-merge takes the kit's text-paragraph-sm for a color.
-      className={`flex max-w-[45%] min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-paragraph-sm outline-none hover:bg-background hover:text-foreground focus-visible:ring-1 focus-visible:ring-primary ${
-        selected ? 'bg-background text-foreground ring-1 ring-border' : 'text-muted-foreground'
-      }`}
-    >
-      {children}
-    </Link>
   );
 }
 
@@ -393,28 +339,29 @@ function StatusText({ status }: { status?: Status }) {
 const DOT: Record<Dot, string> = {
   you: 'size-2 bg-primary',
   failed: 'size-2 bg-destructive',
-  lead: 'size-2 border border-primary',
+  lead: '',
   working: 'size-1.5 bg-success',
 };
 
 const DOT_WORDS: Record<Dot, string> = { you: 'needs you', failed: 'failed', lead: 'with the lead', working: 'working' };
 
-// DotMark is a node's status: color only where it matters.
+// DotMark is a node's status: color only where it matters, and an empty
+// column otherwise, so names stay aligned.
 function DotMark({ dot }: { dot?: Dot }) {
   return (
     <span className="grid size-3 shrink-0 place-items-center" title={dot ? DOT_WORDS[dot] : undefined}>
-      <span className={cn('rounded-full', dot ? DOT[dot] : 'size-1.5 bg-gray-300')} />
+      {dot && DOT[dot] ? <span className={cn('rounded-full', DOT[dot])} /> : null}
       {dot ? <span className="sr-only">{DOT_WORDS[dot]}</span> : null}
     </span>
   );
 }
 
-function Count({ dot, n, label }: { dot: Dot; n: number; label: string }) {
+function Count({ n, label }: { n: number; label: string }) {
   return (
-    <span className="flex items-center gap-1.5">
-      <DotMark dot={dot} />
-      {n} {label}
-    </span>
+    <>
+      {' · '}
+      <span className="tabular-nums">{n}</span> {label}
+    </>
   );
 }
 

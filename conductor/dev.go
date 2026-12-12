@@ -56,6 +56,7 @@ type devState struct {
 	Asks       []Ask                      `json:"asks,omitempty"`
 	Retired    []string                   `json:"retired,omitempty"` // the names of retired projects
 	Notes      []Note                     `json:"notes,omitempty"`
+	Desk       int                        `json:"desk,omitempty"` // GET /api/desk's count
 	// Interventions and merges seeded without their runs' events, which
 	// GET /api/interventions lists beside the ones it derives. Tests add
 	// them with AddIntervention and AddMerged.
@@ -226,6 +227,7 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		}
 		st.Notes[i].Body = text
 		st.Notes[i].Version++
+		st.Notes[i].Updated = time.Now().UTC()
 		out = map[string]any{"ok": true, "id": st.Notes[i].ID, "version": st.Notes[i].Version}
 	case route == "GET /api/agents":
 		// A retired project's agents are gone from the list, so none of
@@ -258,6 +260,10 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		out = map[string]bool{"ok": true}
 	case route == "GET /api/runs":
 		out = map[string]any{"runs": deriveRuns(st.Events)}
+	case route == "GET /api/tree":
+		out = devTree(st)
+	case route == "GET /api/desk":
+		out = map[string]any{"items": []any{}, "count": st.Desk}
 	case route == "GET /api/interventions":
 		now := time.Now().UTC()
 		since := now.Add(-24 * time.Hour)
@@ -417,6 +423,38 @@ func (d *DevApp) save(st devState) error {
 
 // deriveRuns folds events, in the order they were stored, into one line per
 // run, as GET /api/runs does.
+// devTree is GET /api/tree as the now doc reads it: each unretired project
+// with a lead, its lead, and its tasks, newest first.
+func devTree(st devState) map[string]any {
+	link := "https://internalapps.column.com/factory-exp/"
+	runs := deriveRuns(st.Events)
+	var projects []map[string]any
+	seen := map[string]bool{}
+	for i := len(st.Agents) - 1; i >= 0; i-- {
+		a := st.Agents[i]
+		if a.Role != "lead" || a.Project == nil || seen[a.Project.Name] || slices.Contains(st.Retired, a.Project.Name) {
+			continue
+		}
+		name := a.Project.Name
+		seen[name] = true
+		tasks := []treeTask{}
+		for j := len(runs) - 1; j >= 0; j-- {
+			if r := runs[j]; r.Effort == name {
+				tasks = append(tasks, treeTask{RunID: r.ID, Name: r.Name, Link: link + "?task=" + url.QueryEscape(r.Name) + "&project=" + url.QueryEscape(name),
+					Status: r.Status, State: r.State, PR: r.PR, Updated: r.Updated})
+			}
+		}
+		projects = append(projects, map[string]any{
+			"effort":  name,
+			"project": map[string]string{"name": name, "link": link + "?project=" + url.QueryEscape(name)},
+			"lead":    map[string]string{"name": name + " lead", "link": link + "?agent=" + strconv.FormatInt(a.ID, 10)},
+			"tasks":   tasks,
+		})
+	}
+	slices.SortFunc(projects, func(x, y map[string]any) int { return strings.Compare(x["effort"].(string), y["effort"].(string)) })
+	return map[string]any{"projects": projects}
+}
+
 func deriveRuns(events []devEvent) []Run {
 	runs := []Run{}
 	at := map[string]int{}

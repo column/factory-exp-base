@@ -180,6 +180,16 @@ The notices document keeps it: `wake` (the last message), `day` and `wakes`
 Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
 Dev mode has no JPow sessions, so it never sends.
 
+## The now doc
+
+Each tick also regenerates `factory/now`, the notebook's live view: the
+inbox count from GET /api/desk, then each project in GET /api/tree with its
+live tasks (state, age, PR) or `idle`, and its three latest finished tasks.
+It writes only when the doc changed beyond the ages and the `Last:` line, or
+when the last write is 30 minutes old, and skips a tick whose write gets a
+409. Errors are only logged. Turn it off with `now_doc: off` in factory.yaml;
+the default is `on`.
+
 ## The daily mandate
 
 `mandate:` in factory.yaml is when the conductor starts the person's daily
@@ -209,18 +219,60 @@ own answers, failures and stalls don't count against it either (its brief
 leaves out run ids starting `mandate-`), except a PR of its own that a
 person closes, which counts as a closed PR.
 
-The recipe (`template/recipes/mandate/`) is three steps:
+The recipe (`template/recipes/mandate/`) is a retro, then housekeeping, then
+at most one fix:
 
 - **brief** (`brief.sh`) reads `GET /api/interventions?since=` for the last
   day and prints the score: weighted interventions per merged PR, a closed
   PR weighing `closed_pr_weight`. It lists the interventions, and the
   mandate's own PRs from the last `revert_window` with the score over equal
-  spans before and after each merged. It stays under the 40 lines a script's
-  output keeps in the next hand-off.
+  spans before and after each merged. Then, a line each, what the retro
+  reads: each project's notebook `state` doc and its age, open PRs from
+  tasks, notebook docs untouched for 14 days,
+  projects idle for 14 days with nothing running, and yesterday's
+  `factory/retro/<date>` with the branch of its fix PR. A part it can't read
+  is left out or says so. It stays under the 40 lines a script's output
+  keeps in the next hand-off, so the agents fetch the rest themselves: the
+  retro reads the person's messages to the chief of staff (its session's
+  events, through the Sessions API) and `GET /api/workflows/stats`, and
+  housekeeping finds merged `factory/*` branches with `gh`.
+- **retro** (`retro.md`), a JPow agent, checks whether yesterday's fix
+  helped with the same counts before and after, then writes the notebook
+  doc `factory/retro/<date>` (today in the mandate's zone, YYYY-MM-DD): what
+  hurt, ranked by the person's attention, the root cause, one fix, and an
+  empty `## Housekeeping` log. "Nothing to fix" needs a one-line reason.
+- **housekeeping** (`housekeeping.md`), a JPow agent working only in
+  GitHub (the person's and the engine's repos) and the factory app, closes
+  stale or superseded task PRs with a note, deletes merged `factory/*`
+  branches, renames notebook docs older than 30 days and not linked from a
+  state doc or the briefing to `archive/<name>`, refreshes
+  `factory/roadmap`, `desk` and `briefing`, and retires projects idle for 14
+  days with nothing running (`DELETE /api/projects/:id`, which is
+  reversible). It logs each action under `## Housekeeping` in the retro doc,
+  one per line: `close-pr <url>`, `delete-branch <owner/repo> <branch>`,
+  `archive-doc <id> <name>`, `refresh-doc <scope>/<name>` or
+  `retire-project <id> <name>`.
+- **housekeeping-check** (`housekeeping-check.sh`) fails, sending the agent
+  back to housekeeping (at most three times, then to the person), when the
+  retro doc is missing, or when a log line names an action it doesn't know,
+  anything in column/column, a branch outside the two repos, not
+  `factory/*` or whose PR never merged (from `gh pr list --head`), a closed
+  PR that isn't closed, isn't on a `factory/*` branch or was approved (`gh pr
+  view`), or a retired project logged without its name or with a running or
+  waiting task (`GET /api/runs`). The person, once it escalates, can send it
+  back to housekeeping or on to propose. It
+  verifies only logged actions, so an action left out of the log gets past
+  it; housekeeping.md requires every action logged, and only the prompt
+  enforces that. A log line `- undone: <action>` is an action taken back,
+  checked in reverse: the PR is open again, the branch exists again, the
+  project is back in `GET /api/projects`. "Approved" means any approving
+  review in `latestReviews`, since `reviewDecision` stays empty on a branch
+  that doesn't require reviews. A retired project's logged id and name must
+  both be gone from `GET /api/projects`.
 - **propose**, one JPow agent with write access, whose prompt is the plan's
-  with `{person}` and `{revert_window}` filled in. It opens at most one draft
-  PR against the person's repo with the evidence, or changes nothing and
-  ends with no `pr`.
+  with `{person}` and `{revert_window}` filled in. It makes the retro's one
+  fix as at most one draft PR against the person's repo with the evidence,
+  or changes nothing and ends with no `pr`.
 - **gate** (`gate.sh`) fails, sending the agent back (at most three times,
   then to the person), when the run opened more than one PR (from its
   branch, or naming the run), when its PR isn't a draft or was merged, or
@@ -237,7 +289,7 @@ The recipe (`template/recipes/mandate/`) is three steps:
   and only the prompt forbids that.
 
 The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
-brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
+brief`, `housekeeping-check` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
 `FACTORY_REPO_DIR`, `FACTORY_STATE`, `FACTORY_DEV` and `FACTORY_VIBE_REPOS`
 (see "Factory PRs come from the bot"), and an agent's
 outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent

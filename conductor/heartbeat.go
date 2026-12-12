@@ -268,7 +268,7 @@ func (c *Conductor) sinceLines(ctx context.Context, doc notices, items []notice,
 }
 
 // digest is the heartbeat message: the factory at a glance.
-func (c *Conductor) digest(ctx context.Context, runs []Run, leads []lead, docs []notice, quiet time.Duration, states map[string]*prView) string {
+func (c *Conductor) digest(ctx context.Context, runs []Run, leads []lead, docs []notice, quiet time.Duration, states map[string]*prStatus) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	byProject, open, prs := map[string][]string{}, 0, []string{}

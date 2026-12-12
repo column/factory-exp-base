@@ -31,13 +31,13 @@ export function TurnPanel({ run, now }: { run: Run; now: Date }) {
           </ParamLink>
         </div>
       </SheetHeader>
-      <div className="flex min-h-0 flex-1 flex-col p-4">
+      <div className="flex min-h-0 flex-1 flex-col">
         {url ? (
           <AgentFrame key={url} href={url} title={`${t?.role ?? 'Agent'} on ${run.name}`} fill className="min-h-0 flex-1">
             {active(run) && live ? <span className="text-muted-foreground">Messages reach it between turns.</span> : null}
           </AgentFrame>
         ) : (
-          <p className="text-paragraph-sm text-muted-foreground">
+          <p className="p-4 text-paragraph-sm text-muted-foreground">
             {t ? 'This step runs a script, not an agent.' : 'No agent has worked on this task yet.'}
           </p>
         )}

@@ -138,7 +138,7 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	atCap := doc.Wakes >= c.Config.wakeCap()
 	var fresh []notice
 	kept := map[string]time.Time{} // the keys still current, so the document doesn't grow with every wait
-	states := map[string]*prView{} // each PR's state, asked of gh once a tick
+	states := map[string]*prStatus{} // each PR's state, asked of gh once a tick
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
 			kept[it.key] = at
@@ -304,7 +304,7 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 
 // prOf reads a PR's state and readiness through gh, once a tick through
 // states. It is nil without gh, or when gh fails.
-func (c *Conductor) prOf(ctx context.Context, pr string, states map[string]*prView) *prView {
+func (c *Conductor) prOf(ctx context.Context, pr string, states map[string]*prStatus) *prStatus {
 	v, ok := states[pr]
 	if !ok && c.GH != nil {
 		var p ghPR
@@ -313,7 +313,7 @@ func (c *Conductor) prOf(ctx context.Context, pr string, states map[string]*prVi
 			err = json.Unmarshal(out, &p)
 		}
 		if err == nil {
-			v = &prView{State: p.State}
+			v = &prStatus{State: p.State}
 			if p.State == "OPEN" {
 				v.gate, err = c.gate(ctx, pr, p)
 			}
@@ -327,15 +327,15 @@ func (c *Conductor) prOf(ctx context.Context, pr string, states map[string]*prVi
 	return v
 }
 
-// prView is a PR's state, and its readiness while it is open.
-type prView struct {
+// prStatus is a PR's state, and its readiness while it is open.
+type prStatus struct {
 	State string
 	gate  PRGate
 }
 
 // prSettled is whether gh says pr already merged or closed. Without gh, or
 // when gh fails, the item stays.
-func (c *Conductor) prSettled(ctx context.Context, pr string, states map[string]*prView) bool {
+func (c *Conductor) prSettled(ctx context.Context, pr string, states map[string]*prStatus) bool {
 	v := c.prOf(ctx, pr, states)
 	return v != nil && (v.State == "MERGED" || v.State == "CLOSED")
 }
@@ -343,7 +343,7 @@ func (c *Conductor) prSettled(ctx context.Context, pr string, states map[string]
 // prReady is whether pr may be told as ready: open, mergeable, every check
 // green and no unresolved review thread. When gh fails it isn't; without gh
 // there is nothing to ask, and it is.
-func (c *Conductor) prReady(ctx context.Context, pr string, states map[string]*prView) bool {
+func (c *Conductor) prReady(ctx context.Context, pr string, states map[string]*prStatus) bool {
 	v := c.prOf(ctx, pr, states)
 	return c.GH == nil || v != nil && v.State == "OPEN" && v.gate.ready()
 }
