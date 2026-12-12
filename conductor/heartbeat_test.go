@@ -143,87 +143,129 @@ func TestChiefWakeItems(t *testing.T) {
 	}
 }
 
-// After chief_heartbeat with nothing sent, the chief gets a digest; at night
-// the wait is chief_heartbeat_night, and an idle factory gets none.
+// unseededWorld is heartbeatWorld before its first notify, at `at`.
+func unseededWorld(t *testing.T, at time.Time) (*Conductor, *DevApp, *fakeSessions, *time.Time) {
+	t.Helper()
+	c, dev, f := chiefWorld(t)
+	addAgent(t, dev, f, "chief_of_staff", "", "chief-1")
+	addAgent(t, dev, f, "lead", "docs", "lead-1")
+	now := at
+	c.Now = func() time.Time { return now }
+	return c, dev, f, &now
+}
+
+// After chief_heartbeat with nothing sent, the chief gets a digest while a
+// judgment item it wasn't told of waits on it: here, what the first notify
+// seeded. Once told, by the digest or a notice, an unchanged item never
+// brings another.
 func TestChiefDigest(t *testing.T) {
-	c, dev, f, now := heartbeatWorld(t)
+	c, dev, f, now := unseededWorld(t, time.Date(2026, 12, 11, 12, 0, 0, 0, pacific))
 	addRun(t, dev, "r1", "tighten the README", "docs", runner.Event{Type: runner.StateEntered, State: "build"})
 	addRun(t, dev, "r2", "loose", "", waitAt("you")...)
 	addRun(t, dev, "shipped", "ship it", "docs",
 		runner.Event{Type: runner.TurnFinished, Turn: 1, Role: "builder", Result: &provider.Result{Status: provider.Completed, Fields: map[string]string{"pr": "https://github.com/o/r/pull/7"}}})
 	putNote(t, dev, "factory", "decisions/x", "---\nstatus: open\n---\n")
-	notifyNow(t, c) // the wait and the doc go now
-	f.reply("chief-1", "ok")
+	notifyNow(t, c) // seeded, not told
 
 	*now = now.Add(29 * time.Minute)
 	notifyNow(t, c)
-	if n := len(told(f, "chief-1")); n != 1 {
+	if n := len(told(f, "chief-1")); n != 0 {
 		t.Fatalf("a digest before 30m")
 	}
+	// A busy chief refuses the digest (409): its items stay untold.
 	*now = now.Add(time.Minute)
-	notifyNow(t, c)
-	got := told(f, "chief-1")
-	if len(got) != 2 {
-		t.Fatalf("no digest at 30m:\n%s", c.Out)
+	f.add("chief-1", SessionEvent{Type: "user_message_chunk", Text: "Charles: hi"})
+	if err := c.notify(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "busy or closed") {
+		t.Fatalf("busy: %v", err)
 	}
-	wantIn(t, got[1], "factory-digest: 3 tasks open, 1 open docs",
+	f.reply("chief-1", "hey")
+	notifyNow(t, c)
+	got := told(f, "chief-1")[1:] // past the person's hi
+	if len(got) != 1 {
+		t.Fatalf("no digest at 30m after the 409:\n%s", c.Out)
+	}
+	wantIn(t, got[0], "factory-digest: 3 tasks open, 1 open docs",
 		"nothing has gone to you for 30m", "Run your wake routine",
 		"## Tasks by project\n\n- docs: r1 (running at build), shipped (running at )\n- (no project): r2 (waiting at you)",
 		"## Idle leads\n\n- docs (agent 2)",
 		"## Open PRs from tasks\n\n- shipped: https://github.com/o/r/pull/7",
 		"## Open decisions and plans\n\n- Open: decisions/x (version 1) in factory",
-		"2/60 wakes today.")
-	if strings.Contains(got[1], "runs") {
-		t.Errorf("says runs:\n%s", got[1])
+		"1 refused (409); 1/60 wakes today.")
+	if strings.Contains(got[0], "runs") {
+		t.Errorf("says runs:\n%s", got[0])
 	}
 	f.reply("chief-1", "ok")
-	*now = now.Add(20 * time.Minute)
-	notifyNow(t, c)
-	if n := len(told(f, "chief-1")); n != 2 {
-		t.Fatal("a digest 20m after the last")
+
+	// Told, and unchanged: the decision and the desk item bring no digest.
+	for range 3 {
+		*now = now.Add(time.Hour)
+		notifyNow(t, c)
+	}
+	if got := told(f, "chief-1")[1:]; len(got) != 1 {
+		t.Fatalf("a digest with nothing new to judge: %q", got[len(got)-1])
 	}
 
-	// 22:30: the night's 2h applies.
-	*now = time.Date(2026, 12, 11, 22, 30, 0, 0, pacific)
+	// A new desk item wakes the chief; once told, it brings no digest either.
+	addRun(t, dev, "r3", "another", "", waitAt("you")...)
 	notifyNow(t, c)
-	if n := len(told(f, "chief-1")); n != 3 {
-		t.Fatalf("told %d by 22:30", n)
+	if got := told(f, "chief-1")[1:]; len(got) != 2 || !strings.Contains(got[1], "task r3 (another)") {
+		t.Fatalf("a new desk item: %q", got)
 	}
 	f.reply("chief-1", "ok")
 	*now = now.Add(time.Hour)
 	notifyNow(t, c)
-	if n := len(told(f, "chief-1")); n != 3 {
+	if got := told(f, "chief-1")[1:]; len(got) != 2 {
+		t.Fatalf("a digest for a desk item already told: %q", got[len(got)-1])
+	}
+}
+
+// Only idle leads, running tasks and PRs: no digest, however long.
+func TestChiefDigestIdleLeads(t *testing.T) {
+	c, dev, f, now := heartbeatWorld(t)
+	addAgent(t, dev, f, "lead", "pay", "lead-2")
+	addRun(t, dev, "r1", "tighten the README", "docs", runner.Event{Type: runner.StateEntered, State: "build"})
+	addRun(t, dev, "shipped", "ship it", "docs",
+		runner.Event{Type: runner.TurnFinished, Turn: 1, Role: "builder", Result: &provider.Result{Status: provider.Completed, Fields: map[string]string{"pr": "https://github.com/o/r/pull/7"}}})
+	for range 4 {
+		*now = now.Add(time.Hour)
+		notifyNow(t, c)
+	}
+	if got := told(f, "chief-1"); len(got) != 0 {
+		t.Fatalf("a digest for idle leads: %q", got)
+	}
+}
+
+// At night the wait is chief_heartbeat_night, and an idle factory gets no
+// digest until the day.
+func TestChiefDigestNight(t *testing.T) {
+	c, dev, f, now := unseededWorld(t, time.Date(2026, 12, 11, 22, 30, 0, 0, pacific))
+	addRun(t, dev, "r1", "tighten the README", "docs", runner.Event{Type: runner.StateEntered, State: "build"})
+	putNote(t, dev, "factory", "plans/x", "---\nstatus: open\n---\n")
+	notifyNow(t, c)
+	*now = now.Add(time.Hour)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 0 {
 		t.Fatal("a night digest after 1h")
 	}
 	*now = now.Add(time.Hour)
 	notifyNow(t, c)
-	if n := len(told(f, "chief-1")); n != 4 {
-		t.Fatalf("no night digest after 2h: %d", n)
+	if got := told(f, "chief-1"); len(got) != 1 || !strings.Contains(got[0], "plans/x") {
+		t.Fatalf("no night digest for the pending plan after 2h: %q", got)
 	}
-	f.reply("chief-1", "ok")
 
-	// Nothing running or waiting overnight: no digest at all.
-	for _, r := range []string{"r1", "r2", "shipped"} {
-		addRunEnd(t, dev, r)
-	}
-	*now = now.Add(4 * time.Hour) // 04:30
+	// Nothing running or waiting overnight: none until the day.
+	c, dev, f, now = unseededWorld(t, time.Date(2026, 12, 12, 1, 0, 0, 0, pacific))
+	putNote(t, dev, "factory", "plans/x", "---\nstatus: open\n---\n")
 	notifyNow(t, c)
-	if got := told(f, "chief-1"); len(got) != 4 {
-		t.Fatalf("an idle night digest: %q", got[len(got)-1])
+	*now = now.Add(3*time.Hour + 30*time.Minute) // 04:30
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 0 {
+		t.Fatalf("an idle night digest: %q", got)
 	}
-	// By day it goes, idle or not, while the decision waits on the chief.
 	*now = now.Add(3 * time.Hour) // 07:30
 	notifyNow(t, c)
-	if got := told(f, "chief-1"); len(got) != 5 || !strings.HasPrefix(got[4], "factory-digest: 0 tasks open") {
-		t.Fatalf("no day digest: %q", got[len(got)-1])
-	}
-	f.reply("chief-1", "ok")
-	// Decided: nothing waits on the chief, so no digest.
-	putNote(t, dev, "factory", "decisions/x", "---\nstatus: decided\n---\n")
-	*now = now.Add(2 * time.Hour)
-	notifyNow(t, c)
-	if got := told(f, "chief-1"); len(got) != 5 {
-		t.Fatalf("a digest with nothing to judge: %q", got[len(got)-1])
+	if got := told(f, "chief-1"); len(got) != 1 || !strings.HasPrefix(got[0], "factory-digest: 0 tasks open") {
+		t.Fatalf("no day digest: %q", got)
 	}
 }
 

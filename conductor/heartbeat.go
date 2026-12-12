@@ -19,8 +19,9 @@ import (
 // Beyond the notices, the chief of staff is woken for a stall its lead
 // didn't clear, an open decision or plan that needs its OK, and an idle lead
 // with messages queued for it; and when nothing went to it for
-// chief_heartbeat while one of those waits on it, it gets a factory-digest
-// so it can run its wake routine. Wakes are capped per Pacific day.
+// chief_heartbeat while a judgment item it wasn't told of waits on it, it
+// gets a factory-digest so it can run its wake routine. Wakes are capped per
+// Pacific day.
 
 const (
 	chiefHeartbeat      = 30 * time.Minute // chief_heartbeat's default
@@ -83,6 +84,19 @@ func (c Config) wakeCap() int {
 // the person, or what holds the tick back.
 func capExempt(n notice) bool {
 	return strings.HasPrefix(n.key, "wait:") || strings.HasPrefix(n.key, "tick:")
+}
+
+// judgment reports whether an item is the chief's to judge, so that it
+// may bring a digest: an open plan or decision, a stall its lead didn't
+// clear, a task waiting on the person (their desk), or a refused
+// auto-merge. Idle leads, PRs and holds of the tick never do.
+func judgment(n notice) bool {
+	for _, p := range []string{"doc:", "stalled:", "wait:", "automerge:"} {
+		if strings.HasPrefix(n.key, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // taskLine is an item's line about a task.
