@@ -201,7 +201,7 @@ const markerPrefix = "factory-turn: "
 type JPow struct {
 	API    Sessions
 	Person string            // whose factory it is, as hand-offs name them
-	Vars   map[string]string // more of a role's prompt to fill in: {revert_window} for the mandate
+	Vars   map[string]string // more of a role's prompt to fill in: {revert_window} for the mandate, {bot_repos} for builders
 	Poll   time.Duration     // between reads of a session's events in Wait; default 2s
 
 	mu    sync.Mutex

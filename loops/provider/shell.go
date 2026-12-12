@@ -11,7 +11,8 @@ import (
 
 // Shell runs a state's run: command in the run's worktree. Exit 0 is ok, 1 is
 // fail, and 2 or more is error. On exit 0 a last line of "outcome: <word>"
-// names another outcome.
+// names another outcome, and one of "pr: <url>" reports the run's PR, as an
+// agent's "pr" field does.
 type Shell struct {
 	Local
 	// Env is added to every turn's environment, such as what the runner
@@ -62,6 +63,9 @@ func (s Shell) Wait(ctx context.Context, h Handle) (Result, error) {
 	logPath := filepath.Join(p.Dir, "output.log")
 	out, _ := os.ReadFile(logPath)
 	res := Result{Status: Completed, Outcome: scriptOutcome(code, out), Tail: tail(out, 40), Log: s.ref(logPath)}
+	if pr := scriptPR(code, out); pr != "" {
+		res.Fields = map[string]string{"pr": pr}
+	}
 	if s.Workdir == "" {
 		if res.Head, err = git(p.Workdir, "rev-parse", "HEAD"); err != nil {
 			res.Detail = err.Error()
@@ -110,8 +114,7 @@ func fieldEnv(fields map[string]string) []string {
 func scriptOutcome(code int, out []byte) string {
 	switch code {
 	case 0:
-		lines := bytes.Split(bytes.TrimRight(out, "\n"), []byte("\n"))
-		if word, ok := strings.CutPrefix(string(lines[len(lines)-1]), "outcome: "); ok && word != "" && !strings.ContainsAny(word, " \t") {
+		if word := lastLine(out, "outcome: "); word != "" {
 			return word
 		}
 		return "ok"
@@ -120,4 +123,22 @@ func scriptOutcome(code int, out []byte) string {
 	default:
 		return "error"
 	}
+}
+
+// scriptPR is the PR a script that passed reported on its last line.
+func scriptPR(code int, out []byte) string {
+	if code != 0 {
+		return ""
+	}
+	return lastLine(out, "pr: ")
+}
+
+// lastLine is the word after prefix on out's last line, if it has one.
+func lastLine(out []byte, prefix string) string {
+	lines := bytes.Split(bytes.TrimRight(out, "\n"), []byte("\n"))
+	word, ok := strings.CutPrefix(string(lines[len(lines)-1]), prefix)
+	if !ok || strings.ContainsAny(word, " \t") {
+		return ""
+	}
+	return word
 }

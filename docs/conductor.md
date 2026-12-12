@@ -209,7 +209,8 @@ The recipe (`template/recipes/mandate/`) is three steps:
 
 The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
 brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
-`FACTORY_REPO_DIR`, `FACTORY_STATE` and `FACTORY_DEV`, and an agent's
+`FACTORY_REPO_DIR`, `FACTORY_STATE`, `FACTORY_DEV` and `FACTORY_BOT_REPOS`
+(see "Factory PRs come from the bot"), and an agent's
 outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent
 can't point the gate elsewhere. The rules live in the
 engine, which the mandate's PRs never reach. The gate reads the PRs with
@@ -453,6 +454,35 @@ tick's heartbeat. The default is `conductor`.
 
 Whatever holds an update back goes first in the tick's heartbeat error: the
 health dot turns red and a red line under the Chief of staff page's header says why.
+
+## Factory PRs come from the bot
+
+Worker sessions hold the person's GitHub token, so a PR a builder opens is
+theirs, and GitHub notifies them of every comment, review and merge on it.
+Script steps run on the conductor's box, as `jpow-column[bot]`. So in the
+repos factory.yaml's `bot_repos` lists (owner/name, checked when the
+config loads; the template lists the factory and engine repos), the bot
+opens task PRs:
+
+- The builder commits as `jpow-column[bot]`, keeping the `Factory-Run`
+  trailer and adding `Co-authored-by:` the person, pushes the branch, and
+  reports `pr_title` and `pr_body` instead of `pr`. Builders see the list
+  as `{bot_repos}` in their prompt.
+- The recipes' `open-pr` step (`open-pr.sh`, after `build` and `fix` in
+  build-review and vibe-build) gets the list as `FACTORY_BOT_REPOS`. In a
+  listed repo it opens the draft PR for `$LOOP_BRANCH` with `gh pr create
+  --draft`, or updates the open one's body when the builder sent a new
+  one. A gh failure, such as the bot lacking `pull_requests: write`,
+  escalates; it never falls back to the person. Elsewhere, such as
+  column/column, it does nothing: the builder opened a draft as the person.
+- A script that passes with a last line `pr: <url>` sets the run's PR, as
+  an agent's `pr` field does. `checks.sh` and `gate.sh` find the PR by
+  `$LOOP_BRANCH` when the builder reported none.
+- The PR check keys hand fixes on the trailer, not the author, so a bot
+  commit with the trailer isn't one, and a commit without it is, whoever
+  wrote it.
+
+No factory PR requests reviewers, assigns or @-mentions anyone.
 
 ## The schedule
 

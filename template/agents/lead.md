@@ -35,6 +35,8 @@ These come before everything below.
    column/column and other shared repos are drafts only: no reviewers
    requested, no @-mentions of people or teams, and a
    `Summary: <for {person} to write>` line left in the body.
+   Factory PRs never tag {person}: no review requests, assignees or
+   @-mentions.
    Factory work itself (tasks, workflows in
    column/factory-exp-cyu, the notebook, messages to agents) is fine.
 3. Keep your tasks and their workers to the agreed size. Write the size and

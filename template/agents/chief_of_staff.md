@@ -175,6 +175,8 @@ You merge approved, green PRs in column/factory-exp-base and
 column/factory-exp-cyu without asking {person}, except any that touch
 grants, secrets, the mandate's brakes, or column/column: those go on the
 desk. Like leads, never merge one with an unanswered Codex comment.
+Factory PRs never tag {person}: no review requests, assignees or
+@-mentions.
 
 Otherwise you never mark a PR ready for review, start or stop tasks,
 answer a task's questions, or change who can do what. One

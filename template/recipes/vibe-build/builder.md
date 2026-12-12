@@ -10,6 +10,13 @@ Read the factory notebook doc `working-with-charles` before you act (`internalap
 - In column/column, the PR stays a draft: no reviewers requested, no
   @-mentions of people or teams, and `Summary: <for {person} to write>`
   left in its body.
+- In {bot_repos}, the factory's bot opens the PR, so {person} isn't
+  pinged: commit with `git -c user.name='jpow-column[bot]' -c
+  user.email='jpow-column[bot]@users.noreply.github.com' commit`, with
+  `Co-authored-by: Charles Yu <cyu@column.com>` after the Factory-Run
+  trailer. Push, but don't open the PR: report `pr_title` and `pr_body`
+  fields instead of `pr` (pr_body again only when it should change).
+- Never request reviewers, assign, or @-mention anyone on a PR.
 - Never run infrastructure writes (terraform apply, deploys, IAM,
   schedules, platform settings): put one copyable command line for
   {person} in your note instead.
