@@ -59,9 +59,9 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
-import { status as briefStatus, glance, parseBrief } from '../lib/brief';
+import { status as briefStatus, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
-import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
+import { deskCount, deskItems, FACTORY_REPOS, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span, taskLabel, tree, type Tree, type TreeTask } from '../lib/view';
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
@@ -953,23 +953,6 @@ test('briefs: labelled lines, and a one-line status that leads with what the per
   assert.equal(briefStatus(''), undefined);
 });
 
-test('glance: what needs the person first, then what is going on', () => {
-  const runs = [
-    { run_id: 'a', name: 'fix-ach', status: 'running' },
-    { run_id: 'b', name: 'add-r10', status: 'waiting' },
-    { run_id: 'c', name: 'old', status: 'succeeded' },
-    { run_id: 'd', name: 'docs', status: 'running' },
-  ];
-  assert.deepEqual(glance('Now: backfilling\nNeeds you: a yes on R10s', runs), {
-    need: 'a yes on R10s',
-    waiting: [{ run_id: 'b', name: 'add-r10' }],
-    now: 'backfilling',
-    counts: '2 running · 1 waiting',
-  });
-  assert.deepEqual(glance('Needs you: nothing\nGoal: x', []), { need: undefined, waiting: [], now: undefined, counts: '' });
-  assert.equal(glance(undefined, runs.slice(0, 1)).counts, '1 running');
-});
-
 test('the tree shows each brief in a line, and a brief that needs the person marks its node', async () => {
   const repo = memRepo();
   await putRecipes(repo, 'ann', { ...recipeFixture, roles: ['lead', CHIEF] });
@@ -1522,6 +1505,13 @@ test('the desk: doc items, then tasks on the person, PRs once each, and decision
   const empty = deskItems({ doc: '## On the desk\n\n## What goes on the desk\n- merges\n', waiting: [], runs: [], decisions: [] });
   assert.deepEqual(empty, []);
   assert.equal(deskCount(empty), 0, 'no badge');
+});
+
+test('the desk leaves out PRs in the factory\'s own repos', () => {
+  const own = FACTORY_REPOS.map((r, i) => succeeded(`own${i}`, `https://${r}/pull/${i + 1}`));
+  const items = deskItems({ waiting: [], runs: [...own, succeeded('pay', pr(20)), { ...succeeded('m', pr(21)), pr_state: 'merged' }], decisions: [] });
+  assert.deepEqual(items.map((i) => i.kind === 'pr' && i.url), [pr(20)], 'only the open PR outside the factory');
+  assert.equal(deskCount(items), 1);
 });
 
 test('desk: read from the notebook and the runs, Done through the notebook with a 409 on a stale version, and only the owner\'s', async () => {

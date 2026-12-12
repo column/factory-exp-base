@@ -1,7 +1,7 @@
 'use client';
 
-import { useTransition } from 'react';
-import { Archive } from 'lucide-react';
+import { useRef, useState, useTransition } from 'react';
+import { Archive, Ellipsis } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { retireProject } from '@/app/actions';
@@ -14,23 +14,39 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
-// RetireProject retires a project once its tasks have all finished. The
-// action goes back to /command on success, or says what is still running.
+// RetireProject is a project's ... menu, whose Retire retires it, once
+// confirmed, when its tasks have all finished. The action goes back to the
+// Chief of staff page on success, or says what is still running.
 export function RetireProject({ id, name }: { id: number; name: string }) {
   const [pending, start] = useTransition();
+  const [confirm, setConfirm] = useState(false);
+  // The dialog has no trigger of its own, so focus goes back to the menu's.
+  const more = useRef<HTMLButtonElement>(null);
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button size="xs" variant="muted" className="text-destructive" disabled={pending}>
-          <Archive />
-          Retire
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent>
+    <AlertDialog open={confirm} onOpenChange={setConfirm}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button ref={more} size="xs" variant="muted" aria-label="More" disabled={pending}>
+            <Ellipsis />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem variant="destructive" onSelect={() => setConfirm(true)}>
+            <Archive />
+            Retire
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AlertDialogContent
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          more.current?.focus();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>Retire {name}?</AlertDialogTitle>
           <AlertDialogDescription>

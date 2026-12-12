@@ -35,14 +35,14 @@ export const viewport: Viewport = {
   themeColor: '#FFFFFF', // the kit's --color-background, as in manifest.ts
 };
 
-// deskCount is the nav's badge, worked out on the server on every page;
+// inboxCount is the nav's count, worked out on the server on every page;
 // none when there's no person or no database.
-async function deskCount(): Promise<number> {
+async function inboxCount(): Promise<number> {
   try {
     const session = await getCurrentSession();
     return session ? (await desk(dbRepo, session.user)).count : 0;
   } catch (err) {
-    logger.warn({ err }, 'failed to count the desk');
+    logger.warn({ err }, 'failed to count the inbox');
     return 0;
   }
 }
@@ -52,7 +52,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const count = await deskCount();
+  const count = await inboxCount();
   return (
     <html lang="en" className={inter.variable}>
       <head>
@@ -64,7 +64,7 @@ export default async function RootLayout({
         <link rel="manifest" href={`${BP}/manifest.webmanifest`} crossOrigin="use-credentials" />
       </head>
       <body className="flex min-h-svh bg-background text-foreground">
-        <Nav desk={count} />
+        <Nav inbox={count} />
         <main className="min-w-0 flex-1">{children}</main>
         <Toaster />
         <FileDropGuard />
