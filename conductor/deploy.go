@@ -3,6 +3,8 @@ package conductor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -59,8 +62,8 @@ type appVersion struct {
 // when it differs from what the app runs. Only the app's owner can upload,
 // so it does nothing for anyone else. A version that fails to build leaves
 // the running one alone; deploy reports it until a newer app/ goes out.
-// A migration the new app/ needs and the database lacks holds the upload:
-// apps can't change their own schema, so the person runs it.
+// A migration the new app/ needs and the database lacks is applied first,
+// as the person; one that fails holds the upload.
 func (c *Conductor) deploy(ctx context.Context) (err error) {
 	st, err := c.loadDeploy()
 	if err != nil {
@@ -153,9 +156,13 @@ func (c *Conductor) ownedApp(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// migrated is nil when the database has every migration in the engine's
-// app/, which the running app reports from its own migrations table. An app
-// too old to report one is trusted.
+// migrated applies the migrations in the engine's app/ that the database
+// lacks, oldest first, the way drizzle-kit migrate would: each statement
+// through `internalappsproxy-client sql` as the person (apps can't change
+// their own schema, and deployed pods have no DDL), then a row in the
+// schema's __drizzle_migrations with the file's sha256 and the journal's
+// when. The running app reports what it has (GET /api/schema); an app too
+// old to report it is trusted. A migration that fails holds the upload.
 func (c *Conductor) migrated(ctx context.Context) error {
 	raw, err := c.git(ctx, "show", "HEAD:app/drizzle/meta/_journal.json")
 	if err != nil {
@@ -173,7 +180,6 @@ func (c *Conductor) migrated(ctx context.Context) error {
 	if len(journal.Entries) == 0 {
 		return nil
 	}
-	newest := journal.Entries[len(journal.Entries)-1]
 	b, err := c.App.Do(ctx, "GET", "/api/schema", nil)
 	var se *StatusError
 	if errors.As(err, &se) && se.Status == 404 {
@@ -188,8 +194,96 @@ func (c *Conductor) migrated(ctx context.Context) error {
 	if err := json.Unmarshal(b, &schema); err != nil {
 		return fmt.Errorf("read the app's schema: %w", err)
 	}
-	if schema.Latest == nil || *schema.Latest < newest.When {
-		return fmt.Errorf("migration %s isn't applied yet; run `npm run db:migrate` in app/, and the next tick deploys it", newest.Tag)
+	var latest int64
+	if schema.Latest != nil {
+		latest = *schema.Latest
+	}
+	db := ""
+	for _, e := range journal.Entries {
+		if e.When <= latest {
+			continue
+		}
+		if !migrationTag.MatchString(e.Tag) {
+			return fmt.Errorf("migration %q: not a migration name", e.Tag)
+		}
+		if db == "" {
+			if db, err = c.appSchema(ctx); err != nil {
+				return err
+			}
+		}
+		if err := c.migrate(ctx, db, e.Tag, e.When); err != nil {
+			return fmt.Errorf("migration %s: %w; the running app stays until it applies", e.Tag, err)
+		}
+		fmt.Fprintf(c.Out, "%s applied migration %s\n", stamp(), e.Tag)
+	}
+	return nil
+}
+
+var (
+	migrationTag = regexp.MustCompile(`^[0-9]{4}_[a-z0-9_]+$`)
+	schemaName   = regexp.MustCompile(`APP_DB_SCHEMA = '([a-z0-9_]+)'`)
+	// A table name a statement acts on, which the proxy's connection needs
+	// qualified: it selects no database. One this misses fails with "No
+	// database selected" and changes nothing.
+	tableRef = regexp.MustCompile("(?i)\\b(TABLE(?:\\s+IF(?:\\s+NOT)?\\s+EXISTS)?|REFERENCES|ON|INTO)\\s+`([^`]+)`(\\.)?")
+)
+
+// appSchema is the app's database schema, as app/lib/app-schema.ts names it.
+func (c *Conductor) appSchema(ctx context.Context) (string, error) {
+	src, err := c.git(ctx, "show", "HEAD:app/lib/app-schema.ts")
+	if err != nil {
+		return "", err
+	}
+	m := schemaName.FindStringSubmatch(src)
+	if m == nil {
+		return "", errors.New("app/lib/app-schema.ts names no APP_DB_SCHEMA")
+	}
+	return m[1], nil
+}
+
+// migrate runs one migration's statements and records it.
+func (c *Conductor) migrate(ctx context.Context, db, tag string, when int64) error {
+	// Read untrimmed: drizzle hashes the file as written.
+	file, stderr, err := c.Exec(ctx, nil, "git", "-C", c.Engine, "show", "HEAD:app/drizzle/"+tag+".sql")
+	if err != nil {
+		return fmt.Errorf("git show: %w: %s", err, strings.TrimSpace(string(stderr)))
+	}
+	stmts := strings.Split(string(file), "--> statement-breakpoint")
+	for i, stmt := range stmts {
+		stmt = strings.TrimSpace(stmt)
+		if stmt == "" {
+			continue
+		}
+		if err := c.runSQL(ctx, qualify(stmt, db)); err != nil {
+			done := "none of it applied"
+			if i > 0 {
+				done = fmt.Sprintf("statements 1-%d applied; finish it by hand", i)
+			}
+			return fmt.Errorf("statement %d of %d (%s): %w", i+1, len(stmts), done, err)
+		}
+	}
+	sum := sha256.Sum256(file)
+	return c.runSQL(ctx, fmt.Sprintf("INSERT INTO `%s`.`__drizzle_migrations` (hash, created_at) VALUES ('%s', %d)", db, hex.EncodeToString(sum[:]), when))
+}
+
+// qualify puts db in front of every table a statement names.
+func qualify(stmt, db string) string {
+	return tableRef.ReplaceAllStringFunc(stmt, func(m string) string {
+		g := tableRef.FindStringSubmatch(m)
+		if g[3] != "" {
+			return m // already qualified
+		}
+		return strings.TrimSuffix(m, "`"+g[2]+"`") + "`" + db + "`.`" + g[2] + "`"
+	})
+}
+
+func (c *Conductor) runSQL(ctx context.Context, stmt string) error {
+	_, stderr, err := c.Exec(ctx, nil, "internalappsproxy-client", "sql", stmt)
+	if err != nil {
+		if msg := strings.TrimSpace(string(stderr)); msg != "" {
+			return errors.New(strings.TrimPrefix(msg, "error: "))
+		}
+		return err
 	}
 	return nil
 }

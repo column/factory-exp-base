@@ -297,7 +297,10 @@ npm run dev
 ```
 
 Schema changes: edit `lib/app-schema.ts`, then `npm run db:generate` and
-`npm run db:migrate` as `me`, which needs owner rights on `factory_exp`.
+commit the migration. After it merges, the conductor's tick applies it as
+the owner before it deploys the app (see `docs/conductor.md`); to apply it
+from a laptop instead, `npm run db:migrate` as `me`, which needs owner
+rights on `factory_exp`.
 
 ## Catalog entry
 
