@@ -180,6 +180,16 @@ The notices document keeps it: `wake` (the last message), `day` and `wakes`
 Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
 Dev mode has no JPow sessions, so it never sends.
 
+## The now doc
+
+Each tick also regenerates `factory/now`, the notebook's live view: the
+inbox count from GET /api/desk, then each project in GET /api/tree with its
+live tasks (state, age, PR) or `idle`, and its three latest finished tasks.
+It writes only when the doc changed beyond the ages and the `Last:` line, or
+when the last write is 30 minutes old, and skips a tick whose write gets a
+409. Errors are only logged. Turn it off with `now_doc: off` in factory.yaml;
+the default is `on`.
+
 ## The daily mandate
 
 `mandate:` in factory.yaml is when the conductor starts the person's daily
