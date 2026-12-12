@@ -35,7 +35,11 @@ type notice struct{ key, line string }
 // notices is the document's body: each item's key and when it was sent, or
 // seeded when the chief was first told anything.
 type notices struct {
-	Sent map[string]time.Time `json:"sent"`
+	Sent  map[string]time.Time `json:"sent"`
+	Wake  time.Time            `json:"wake,omitzero"`   // the chief's last message from the conductor
+	Day   string               `json:"day,omitempty"`   // the Pacific day Wakes counts
+	Wakes int                  `json:"wakes,omitempty"` // messages that day, for chief_wake_cap
+	Busy  int                  `json:"busy,omitempty"`  // sends refused (409) since Wake
 }
 
 // notifyChief sends the chief of staff's session one message listing the
@@ -70,10 +74,6 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	if chief == nil {
 		return nil
 	}
-	items, err := c.notices(ctx, agents, held)
-	if err != nil {
-		return err
-	}
 	scope := fmt.Sprintf("agent:%d", chief.ID)
 	list, err := c.App.Notes(ctx, scope)
 	if se := (*StatusError)(nil); errors.As(err, &se) && se.Status == 404 {
@@ -83,34 +83,86 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	if err != nil {
 		return fmt.Errorf("read the chief's notebook: %w", err)
 	}
-	doc, base := notices{Sent: map[string]time.Time{}}, 0
-	if i := slices.IndexFunc(list, func(n Note) bool { return n.Name == noticesDoc }); i >= 0 {
-		n, err := c.App.Note(ctx, list[i].ID)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", noticesDoc, err)
+	runs, err := c.App.Runs(ctx)
+	if err != nil {
+		return fmt.Errorf("read runs: %w", err)
+	}
+	items, err := c.notices(ctx, agents, runs, held)
+	if err != nil {
+		return err
+	}
+	items = append(items, c.stallItems(ctx, runs)...)
+	// The new sources never hold back the notices: their failures are logged.
+	docs, err := c.openDocs(ctx)
+	if err != nil {
+		fmt.Fprintf(c.Out, "%s tell the chief of staff about open docs: %v\n", stamp(), err)
+	}
+	items = append(items, docs...)
+	leads := c.leads(ctx, agents)
+	doc, base, old := notices{Sent: map[string]time.Time{}}, 0, ""
+	for _, n := range list {
+		if n.Name != noticesDoc && n.Name != chiefQueueDoc {
+			continue
 		}
-		if err := json.Unmarshal([]byte(n.Body), &doc); err != nil || doc.Sent == nil {
+		full, err := c.App.Note(ctx, n.ID)
+		if err != nil && n.Name == chiefQueueDoc {
+			fmt.Fprintf(c.Out, "%s read %s: %v\n", stamp(), n.Name, err)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", n.Name, err)
+		}
+		if n.Name == chiefQueueDoc {
+			q, err := queueItems(full.Body, leads)
+			if err != nil {
+				fmt.Fprintf(c.Out, "%s %s in %s: %v\n", stamp(), chiefQueueDoc, scope, err)
+			}
+			items = append(items, q...)
+			continue
+		}
+		if err := json.Unmarshal([]byte(full.Body), &doc); err != nil || doc.Sent == nil {
 			return fmt.Errorf("%s in %s is not {\"sent\": {...}}: %v", noticesDoc, scope, err)
 		}
-		base = n.Version
+		base = full.Version
+		b, _ := json.Marshal(doc)
+		old = string(b)
 	}
-	now := time.Now().UTC()
+	now := c.now().UTC()
+	if day := now.In(pacific).Format(time.DateOnly); doc.Day != day {
+		doc.Day, doc.Wakes = day, 0
+	}
+	if doc.Wake.IsZero() {
+		doc.Wake = now // seeded, or written before wakes were kept
+	}
+	atCap := doc.Wakes >= c.Config.wakeCap()
 	var fresh []notice
-	sent := map[string]time.Time{} // the keys still current, so the document doesn't grow with every wait
+	kept := map[string]time.Time{} // the keys still current, so the document doesn't grow with every wait
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
-			sent[it.key] = at
-		} else {
-			fresh = append(fresh, it)
-			sent[it.key] = now
+			kept[it.key] = at
+		} else if base == 0 || !atCap || capExempt(it) {
+			fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
 		}
 	}
-	if base > 0 && len(fresh) == 0 && len(sent) == len(doc.Sent) {
-		return nil // nothing new, and nothing cleared
+	for k, at := range doc.Sent {
+		if stallOpen(runs, k) {
+			kept[k] = at // a stall is told once per turn, even if it clears and comes back
+		}
 	}
-	if len(fresh) > 0 && base > 0 {
+	msg := ""
+	quiet := now.Sub(doc.Wake)
+	switch every := c.Config.heartbeat(now); {
+	case base == 0:
+	case len(fresh) > 0:
+		msg = c.noticeMessage(fresh)
+	case !atCap && every > 0 && quiet >= every && !(night(now) && !slices.ContainsFunc(runs, func(r Run) bool { return r.Status == "running" || r.Status == "waiting" })):
+		// A digest only when no event goes, and never overnight with nothing to report.
+		msg = c.digest(runs, leads, docs, quiet)
+	}
+	if msg != "" {
+		msg += c.sinceLines(ctx, doc, fresh, runs)
 		sctx, cancel := context.WithTimeout(ctx, sessionTimeout)
-		err := c.JPow.API.Send(sctx, chief.Session, c.noticeMessage(fresh))
+		err := c.JPow.API.Send(sctx, chief.Session, msg)
 		cancel()
 		if sessionStatus(err) == 409 {
 			if status, serr := c.JPow.API.Status(ctx, chief.Session); serr == nil && status == sessionClosed {
@@ -119,21 +171,43 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 				}
 				c.closed[chief.Session] = true
 			}
-			return fmt.Errorf("its session %s is busy or closed; the %d new items wait for the next tick", chief.Session, len(fresh))
+			// Never interrupt: the items wait, and the next tick folds them into one message.
+			doc.Busy++
+			doc.Sent = kept
+			err := fmt.Errorf("its session %s is busy or closed; the %d new items wait for the next tick", chief.Session, len(fresh))
+			return errors.Join(err, c.putNotices(ctx, scope, doc, base))
 		}
 		if err != nil {
 			return fmt.Errorf("send %d new items: %w", len(fresh), err)
 		}
+		doc.Wake, doc.Wakes, doc.Busy = now, doc.Wakes+1, 0
 	}
-	b, _ := json.MarshalIndent(notices{Sent: sent}, "", "  ")
-	if err := c.App.PutJSONNote(ctx, scope, noticesDoc, string(b), base); err != nil {
-		return fmt.Errorf("record what was sent in %s: %w", noticesDoc, err)
+	for _, it := range fresh {
+		kept[it.key] = now
+	}
+	doc.Sent = kept
+	if b, _ := json.Marshal(doc); string(b) == old {
+		return nil // nothing new, and nothing cleared
+	}
+	if err := c.putNotices(ctx, scope, doc, base); err != nil {
+		return err
 	}
 	switch {
 	case base == 0:
-		fmt.Fprintf(c.Out, "%s seeded %d items the chief of staff won't be told about\n", stamp(), len(sent))
+		fmt.Fprintf(c.Out, "%s seeded %d items the chief of staff won't be told about\n", stamp(), len(kept))
 	case len(fresh) > 0:
 		fmt.Fprintf(c.Out, "%s told the chief of staff (agent %d) about %d new items\n", stamp(), chief.ID, len(fresh))
+	case msg != "":
+		fmt.Fprintf(c.Out, "%s sent the chief of staff (agent %d) a digest\n", stamp(), chief.ID)
+	}
+	return nil
+}
+
+// putNotices writes the notices document on top of version base.
+func (c *Conductor) putNotices(ctx context.Context, scope string, doc notices, base int) error {
+	b, _ := json.MarshalIndent(doc, "", "  ")
+	if err := c.App.PutJSONNote(ctx, scope, noticesDoc, string(b), base); err != nil {
+		return fmt.Errorf("record what was sent in %s: %w", noticesDoc, err)
 	}
 	return nil
 }
@@ -152,11 +226,7 @@ func (c *Conductor) chiefOf(agents []Agent) *Agent {
 // notices lists everything that may need the person now, in a stable
 // order: runs as GET /api/runs lists them, then requests that couldn't
 // apply, then what held the tick back.
-func (c *Conductor) notices(ctx context.Context, agents []Agent, held error) ([]notice, error) {
-	runs, err := c.App.Runs(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read runs: %w", err)
-	}
+func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, held error) ([]notice, error) {
 	asks, err := c.App.Asks(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read asks: %w", err)
@@ -174,11 +244,7 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, held error) ([]
 	person := c.person()
 	var items []notice
 	add := func(key, what string, run Run, link string) {
-		line := fmt.Sprintf("%s: task %s (%s)", what, run.ID, summary(run.Task))
-		if run.Effort != "" {
-			line += ", project " + run.Effort
-		}
-		items = append(items, notice{key, line + ": " + link})
+		items = append(items, notice{key, taskLine(what, run, link)})
 	}
 	for _, r := range runs {
 		at := ""

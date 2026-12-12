@@ -127,6 +127,9 @@ task's page in the app, and has a key so it is sent once:
 | A task succeeded with a PR: approved, for the person to merge | `ready:<run>:<pr>` |
 | A request couldn't apply (from `GET /api/requests`, so the watcher's count too) | `request:<id>` |
 | What held the tick back: a failed engine commit, a deploy or migration hold | `tick:<hash of the reason>` |
+| A running turn stalled, by stall-watch's thresholds (past its step's limit, or its session quiet for 10m), whether or not its lead was told; its key stays while the turn runs, so a stall that clears and comes back isn't told twice | `stalled:<run>:<turn>` |
+| A `decisions/*` or `plans/*` document in a project's notebook whose front matter says `status: open`, each version | `doc:<id>:<version>` |
+| A lead whose session is idle, with messages queued for it in the chief's JSON doc `agent:<chief id>` / `queue` (`[{"to": <agent id>, "message", "since"}]`) | `queue:<agent>:<hash of its messages>` |
 
 The keys sent live in the app, in a JSON document in the chief's own
 notebook, `agent:<chief id>` / `conductor/notices`, not in the state
@@ -147,6 +150,32 @@ is sent again.
 - **An app with no notebook** (404) is logged and skipped. Nothing here
   turns the tick's heartbeat red: a chief that can't be told is logged in
   the tick's output.
+
+### The heartbeat and the wake cap
+
+When nothing has gone to the chief for `chief_heartbeat` (default `30m`),
+the tick sends a `factory-digest:` instead, so the chief runs its wake
+routine (its prompt) without waiting on the person: tasks by project, idle
+leads, open PRs from tasks, and open decision and plan docs. Overnight,
+22:00 to 07:00 Pacific, the wait is `chief_heartbeat_night` (default
+`2h`), and with nothing running or waiting there is no digest at all.
+Either is a duration of a minute or more, or `off`.
+
+- **Events first.** A digest goes only on a tick with no new item; a notice
+  resets the wait the same way.
+- **Never interrupt.** A busy chief (409) keeps everything for the next
+  tick, which sends one message; a refused digest is just tried again.
+- **Counts for the retro.** Every message ends with what happened since the
+  chief's last wake: the sends it refused (409), turn starts retried (from
+  the `turn_retry` events of tasks touched since), and stalls in the
+  message, then `N/cap wakes today`.
+- **The cap.** `chief_wake_cap` (default 60) bounds the messages a Pacific
+  day. At the cap, only `wait:` items and tick holds go; the rest stay
+  unsent, and go in one message the next day, and no digest goes.
+
+The notices document keeps it: `wake` (the last message), `day` and `wakes`
+(the count that Pacific day), and `busy` (409s since `wake`). Seeding sets
+`wake`, so a fresh chief gets its first digest after one heartbeat.
 
 Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
 Dev mode has no JPow sessions, so it never sends.

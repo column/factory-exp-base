@@ -1,0 +1,379 @@
+package conductor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"factory/loops/provider"
+	"factory/loops/runner"
+)
+
+// heartbeatWorld is the chief's world with a chief (agent 1), the docs
+// project's lead (agent 2), and a clock the test moves, starting at noon
+// Pacific. The first notify has seeded.
+func heartbeatWorld(t *testing.T) (*Conductor, *DevApp, *fakeSessions, *time.Time) {
+	t.Helper()
+	c, dev, f := chiefWorld(t)
+	addAgent(t, dev, f, "chief_of_staff", "", "chief-1")
+	addAgent(t, dev, f, "lead", "docs", "lead-1")
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, pacific)
+	c.Now = func() time.Time { return now }
+	notifyNow(t, c)
+	return c, dev, f, &now
+}
+
+func notifyNow(t *testing.T, c *Conductor) {
+	t.Helper()
+	if err := c.notify(context.Background(), nil); err != nil {
+		t.Fatalf("notify: %v\n%s", err, c.Out)
+	}
+}
+
+// putNote writes a notebook document as an agent would.
+func putNote(t *testing.T, dev *DevApp, scope, name, body string) {
+	t.Helper()
+	b, _ := json.Marshal(map[string]string{"scope": scope, "name": name, "body": body})
+	if _, err := dev.Do(context.Background(), "PUT", "/api/notebook", b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// noticesNow is the chief's notices document.
+func noticesNow(t *testing.T, dev *DevApp) notices {
+	t.Helper()
+	st, _ := dev.load()
+	for _, n := range st.Notes {
+		if n.Name == noticesDoc {
+			var doc notices
+			if err := json.Unmarshal([]byte(n.Body), &doc); err != nil {
+				t.Fatal(err)
+			}
+			return doc
+		}
+	}
+	t.Fatal("no notices document")
+	return notices{}
+}
+
+func wantIn(t *testing.T, msg string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(msg, w) {
+			t.Errorf("message lacks %q:\n%s", w, msg)
+		}
+	}
+}
+
+// A stalled turn, an open decision or plan, and an idle lead with messages
+// queued for it each wake the chief once.
+func TestChiefWakeItems(t *testing.T) {
+	c, dev, f, now := heartbeatWorld(t)
+	seedRunning(t, c, "slow", "docs", runner.Event{State: "checks", Provider: "shell", Command: "npm test"}, now.Add(-31*time.Minute))
+	seedRunning(t, c, "fresh", "docs", runner.Event{State: "checks", Provider: "shell", Command: "npm test"}, now.Add(-5*time.Minute))
+	f.sessions["worker"] = &fakeSession{status: "active"}
+	f.add("worker", SessionEvent{Type: "tool_call", Title: "go test", CreatedAtNS: now.Add(-11 * time.Minute).UnixNano()})
+	seedRunning(t, c, "hush", "docs", runner.Event{State: "build", Role: "builder", Provider: "jpow", Session: "worker"}, now.Add(-12*time.Minute))
+	addRun(t, dev, "flaky", "start it", "docs", runner.Event{Type: runner.TurnRetry, Turn: 1, Time: *now})
+	putNote(t, dev, "project:1", "plans/heartbeat", "---\nstatus: open\noptions: [a, b]\n---\n# Plan")
+	putNote(t, dev, "project:1", "decisions/done", "---\nstatus: decided\n---\n# Done")
+	putNote(t, dev, "project:1", "notes/open", "---\nstatus: open\n---\n")
+	putNote(t, dev, "agent:2", "plans/mine", "---\nstatus: open\n---\n")
+	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X", "since": "2026-12-11T19:00:00Z"}, {"to": "agent:9", "message": "gone"}]`)
+	addAgent(t, dev, f, "lead", "pay", "lead-2")
+	f.sessions["lead-2"].status = "active"
+	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X"}, {"to": 3, "message": "for the busy lead"}]`)
+
+	notifyNow(t, c)
+	got := told(f, "chief-1")
+	if len(got) != 1 {
+		t.Fatalf("told %d: %q\n%s", len(got), got, c.Out)
+	}
+	wantIn(t, got[0], "factory-notice: 4 new",
+		"- Stalled (has run 31m at checks, past its limit of 30m): task slow (seeded), project docs: https://internalapps.column.com/factory-exp/?run=slow",
+		"- Stalled (its session at build has shown nothing new for 11m): task hush (seeded), project docs:",
+		"- Open: plans/heartbeat (version 1) in project:1: https://internalapps.column.com/factory-exp/?proj=1&tab=notebook",
+		"- The lead of project docs (agent 2) is idle, with 1 messages queued for it in your queue doc: send them",
+		"Since your last wake: 0 refused (409), 1 retries, 2 stalls.",
+		"1/60 wakes today.")
+	for _, not := range []string{"fresh", "decisions/done", "notes/open", "plans/mine", "pay"} {
+		if strings.Contains(got[0], not) {
+			t.Errorf("message names %s:\n%s", not, got[0])
+		}
+	}
+	f.reply("chief-1", "ok")
+
+	// Deduped: nothing new, nothing sent.
+	*now = now.Add(time.Minute)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 1 {
+		t.Fatalf("told again: %q", told(f, "chief-1")[1:])
+	}
+
+	// The quiet turn wakes up, then goes quiet again: its stall is told once per turn.
+	f.add("worker", SessionEvent{Type: "tool_call", Title: "codex review", CreatedAtNS: now.UnixNano()})
+	notifyNow(t, c)
+	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "stalled:hush:1") {
+		t.Fatalf("an active turn's stall key went: %s", keys)
+	}
+	*now = now.Add(11 * time.Minute)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 1 {
+		t.Fatalf("the stall went again: %q", told(f, "chief-1")[1:])
+	}
+
+	// A new version of the plan, and a changed queue, are new.
+	putNote(t, dev, "project:1", "plans/heartbeat", "---\nstatus: open\n---\n# Plan, rev 2")
+	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X"}, {"to": "2", "message": "and Y"}, {"to": 3, "message": "for the busy lead"}]`)
+	f.sessions["lead-2"].status = "idle"
+	notifyNow(t, c)
+	got = told(f, "chief-1")
+	if len(got) != 2 {
+		t.Fatalf("told %d", len(got))
+	}
+	wantIn(t, got[1], "factory-notice: 3 new", "plans/heartbeat (version 2)", "(agent 2) is idle, with 2 messages queued",
+		"The lead of project pay (agent 3) is idle, with 1 messages queued", "2/60 wakes today.")
+	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "stalled:slow:1") || strings.Contains(keys, "doc:1:1") {
+		t.Fatalf("kept = %s", keys)
+	}
+}
+
+// After chief_heartbeat with nothing sent, the chief gets a digest; at night
+// the wait is chief_heartbeat_night, and an idle factory gets none.
+func TestChiefDigest(t *testing.T) {
+	c, dev, f, now := heartbeatWorld(t)
+	addRun(t, dev, "r1", "tighten the README", "docs", runner.Event{Type: runner.StateEntered, State: "build"})
+	addRun(t, dev, "r2", "loose", "", waitAt("you")...)
+	addRun(t, dev, "shipped", "ship it", "docs",
+		runner.Event{Type: runner.TurnFinished, Turn: 1, Role: "builder", Result: &provider.Result{Status: provider.Completed, Fields: map[string]string{"pr": "https://github.com/o/r/pull/7"}}})
+	putNote(t, dev, "project:1", "decisions/x", "---\nstatus: open\n---\n")
+	notifyNow(t, c) // the wait and the doc go now
+	f.reply("chief-1", "ok")
+
+	*now = now.Add(29 * time.Minute)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 1 {
+		t.Fatalf("a digest before 30m")
+	}
+	*now = now.Add(time.Minute)
+	notifyNow(t, c)
+	got := told(f, "chief-1")
+	if len(got) != 2 {
+		t.Fatalf("no digest at 30m:\n%s", c.Out)
+	}
+	wantIn(t, got[1], "factory-digest: 3 tasks open, 1 open docs",
+		"nothing has gone to you for 30m", "Run your wake routine",
+		"## Tasks by project\n\n- docs: r1 (running at build), shipped (running at )\n- (no project): r2 (waiting at you)",
+		"## Idle leads\n\n- docs (agent 2)",
+		"## Open PRs from tasks\n\n- shipped: https://github.com/o/r/pull/7",
+		"## Open decisions and plans\n\n- Open: decisions/x (version 1) in project:1",
+		"2/60 wakes today.")
+	if strings.Contains(got[1], "runs") {
+		t.Errorf("says runs:\n%s", got[1])
+	}
+	f.reply("chief-1", "ok")
+	*now = now.Add(20 * time.Minute)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 2 {
+		t.Fatal("a digest 20m after the last")
+	}
+
+	// 22:30: the night's 2h applies.
+	*now = time.Date(2026, 12, 11, 22, 30, 0, 0, pacific)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 3 {
+		t.Fatalf("told %d by 22:30", n)
+	}
+	f.reply("chief-1", "ok")
+	*now = now.Add(time.Hour)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 3 {
+		t.Fatal("a night digest after 1h")
+	}
+	*now = now.Add(time.Hour)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 4 {
+		t.Fatalf("no night digest after 2h: %d", n)
+	}
+	f.reply("chief-1", "ok")
+
+	// Nothing running or waiting overnight: no digest at all.
+	for _, r := range []string{"r1", "r2", "shipped"} {
+		addRunEnd(t, dev, r)
+	}
+	*now = now.Add(4 * time.Hour) // 04:30
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 4 {
+		t.Fatalf("an idle night digest: %q", got[len(got)-1])
+	}
+	// By day it goes, idle or not.
+	*now = now.Add(3 * time.Hour) // 07:30
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 5 || !strings.HasPrefix(got[4], "factory-digest: 0 tasks open") {
+		t.Fatalf("no day digest: %q", got[len(got)-1])
+	}
+}
+
+// addRunEnd ends a run that addRun wrote, as failed by the person stopping it.
+func addRunEnd(t *testing.T, dev *DevApp, run string) {
+	t.Helper()
+	events, err := App{Do: dev.Do}.Events(context.Background(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (App{Do: dev.Do}).Append(context.Background(), run, runner.Event{Seq: len(events) + 1, Type: runner.RunEnded, End: "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A busy chief is never interrupted: the items wait, the refusal is
+// counted, and the next tick sends everything as one message, with no
+// digest beside it.
+func TestChiefFoldsAfter409(t *testing.T) {
+	c, dev, f, now := heartbeatWorld(t)
+	addRun(t, dev, "a", "first", "", waitAt("you")...)
+	f.add("chief-1", SessionEvent{Type: "user_message_chunk", Text: "Charles: hi"}) // busy
+	if err := c.notify(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "busy or closed") {
+		t.Fatalf("busy: %v", err)
+	}
+	if doc := noticesNow(t, dev); doc.Busy != 1 || len(doc.Sent) != 0 || doc.Wakes != 0 {
+		t.Fatalf("after the 409: %+v", doc)
+	}
+	f.reply("chief-1", "hey")
+	addRun(t, dev, "b", "second", "", waitAt("you")...)
+	*now = now.Add(time.Hour) // a digest is due too
+	notifyNow(t, c)
+	got := told(f, "chief-1")
+	if len(got) != 2 {
+		t.Fatalf("told %q", got)
+	}
+	wantIn(t, got[1], "factory-notice: 2 new", "task a (first)", "task b (second)", "1 refused (409)", "1/60 wakes today.")
+	if strings.Contains(got[1], "factory-digest") {
+		t.Errorf("a digest beside events:\n%s", got[1])
+	}
+	if doc := noticesNow(t, dev); doc.Busy != 0 || doc.Wakes != 1 || !doc.Wake.Equal(*now) {
+		t.Fatalf("after the send: %+v", doc)
+	}
+}
+
+// Past chief_wake_cap a Pacific day, only waits and tick holds go; the
+// rest go the next day.
+func TestChiefWakeCap(t *testing.T) {
+	c, dev, f, now := heartbeatWorld(t)
+	two := 2
+	c.Config.ChiefWakeCap = &two
+	send := func(run string, evs ...runner.Event) {
+		addRun(t, dev, run, run, "", evs...)
+		notifyNow(t, c)
+		f.reply("chief-1", "ok")
+	}
+	send("w1", waitAt("you")...)
+	send("w2", waitAt("you")...)
+	send("broke", runner.Event{Type: runner.RunEnded, End: "failed"})
+	if got := told(f, "chief-1"); len(got) != 2 {
+		t.Fatalf("past the cap: %q", got[2:])
+	}
+	*now = now.Add(time.Hour)
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 2 {
+		t.Fatalf("a digest past the cap: %q", got[2:])
+	}
+	send("w3", waitAt("you")...)
+	os.WriteFile(filepath.Join(c.State, engineFailed), []byte("abc\ndef\ntests failed\n"), 0o644)
+	held := c.updates(context.Background())
+	if err := c.notify(context.Background(), held); err != nil {
+		t.Fatal(err)
+	}
+	got := told(f, "chief-1")
+	if len(got) != 4 || !strings.Contains(got[2], "task w3") || strings.Contains(got[2], "broke") || !strings.Contains(got[3], "The tick is held back") {
+		t.Fatalf("at the cap: %q", got[2:])
+	}
+	f.reply("chief-1", "ok")
+
+	*now = time.Date(2026, 12, 12, 8, 0, 0, 0, pacific)
+	if err := c.notify(context.Background(), held); err != nil {
+		t.Fatal(err)
+	}
+	got = told(f, "chief-1")
+	if len(got) != 5 || !strings.Contains(got[4], "factory-notice: 1 new") || !strings.Contains(got[4], "task broke") || !strings.Contains(got[4], "1/2 wakes today") {
+		t.Fatalf("the next day: %q", got[4:])
+	}
+}
+
+func TestChiefHeartbeatSettings(t *testing.T) {
+	noon := time.Date(2026, 12, 11, 12, 0, 0, 0, pacific)
+	midnight := time.Date(2026, 12, 11, 23, 59, 0, 0, pacific)
+	for _, tc := range []struct {
+		lines      string
+		day, night time.Duration
+		cap        int
+		err        string
+	}{
+		{"", 30 * time.Minute, 2 * time.Hour, 60, ""},
+		{"chief_heartbeat: 45m\nchief_heartbeat_night: 3h\nchief_wake_cap: 10\n", 45 * time.Minute, 3 * time.Hour, 10, ""},
+		{"chief_heartbeat: off\nchief_heartbeat_night: off\n", 0, 0, 60, ""},
+		{"chief_heartbeat: 30\n", 0, 0, 0, "chief_heartbeat is \"30\""},
+		{"chief_heartbeat: 10s\n", 0, 0, 0, "a minute or more"},
+		{"chief_heartbeat_night: never\n", 0, 0, 0, "chief_heartbeat_night is \"never\""},
+		{"chief_wake_cap: 0\n", 0, 0, 0, "chief_wake_cap is 0"},
+		{"chief_wake_cap: lots\n", 0, 0, 0, "cannot unmarshal"},
+		{"chief_wake: 5\n", 0, 0, 0, "field chief_wake not found"},
+	} {
+		repo := t.TempDir()
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+tc.lines), 0o644)
+		cfg, err := LoadConfig(repo)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: err = %v", tc.lines, err)
+			}
+			continue
+		}
+		if err != nil || cfg.heartbeat(noon) != tc.day || cfg.heartbeat(midnight) != tc.night || cfg.wakeCap() != tc.cap {
+			t.Errorf("%q: %v %v %d, %v", tc.lines, cfg.heartbeat(noon), cfg.heartbeat(midnight), cfg.wakeCap(), err)
+		}
+	}
+	cfg, err := LoadConfig("../template")
+	if err != nil || cfg.heartbeat(noon) != 30*time.Minute || cfg.heartbeat(midnight) != 2*time.Hour || cfg.wakeCap() != 60 {
+		t.Fatalf("template: %+v, %v", cfg, err)
+	}
+	for at, want := range map[time.Time]bool{
+		time.Date(2026, 12, 11, 21, 59, 0, 0, pacific): false, time.Date(2026, 12, 11, 22, 0, 0, 0, pacific): true,
+		time.Date(2026, 12, 12, 6, 59, 0, 0, pacific): true, time.Date(2026, 12, 12, 7, 0, 0, 0, pacific): false,
+		time.Date(2026, 12, 12, 6, 30, 0, 0, time.UTC): true, // 22:30 PST
+	} {
+		if night(at) != want {
+			t.Errorf("night(%v) = %v", at, !want)
+		}
+	}
+}
+
+func TestDocStatus(t *testing.T) {
+	for body, want := range map[string]string{
+		"---\nstatus: open\n---\n# x":              "open",
+		"---\r\nstatus: open # for now\r\n---\r\n": "open",
+		"---\nstatus: \"decided\"\n---\n":          "decided",
+		"---\nnested:\n  status: open\n---\n":      "",
+		"# x\nstatus: open\n":                      "",
+		"---\nstatus: open\n":                      "",
+	} {
+		if got := docStatus(body); got != want {
+			t.Errorf("docStatus(%q) = %q, want %q", body, got, want)
+		}
+	}
+}
+
+// A queue doc that doesn't parse is logged, and the rest still goes.
+func TestChiefBadQueue(t *testing.T) {
+	c, dev, f, _ := heartbeatWorld(t)
+	putNote(t, dev, "agent:1", chiefQueueDoc, `{"not": "a list"}`)
+	addRun(t, dev, "a", "first", "", waitAt("you")...)
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 1 || !strings.Contains(got[0], "task a (first)") || !strings.Contains(fmt.Sprint(c.Out), "queue in agent:1") {
+		t.Fatalf("told %q\n%s", got, c.Out)
+	}
+}
