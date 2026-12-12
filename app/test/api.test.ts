@@ -59,13 +59,14 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
-import { status as briefStatus, parseBrief } from '../lib/brief';
+import { status as briefStatus, glance, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
 import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, activity, fromCommand, health, lanes, needsYou, span, taskLabel, tree, type Tree } from '../lib/view';
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import { NODE_H, NODE_W, layout } from '../lib/graph';
+import { taskSummary } from '../lib/summary';
 import {
   type WorkflowStats,
   getWorkflowStats,
@@ -749,6 +750,56 @@ test('a lead starts a task in its project through the API', async () => {
   assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', name: 'say-hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
 });
 
+test('a start may name its own repo and base, in the column org only', async () => {
+  const repo = memRepo();
+  await repo.putRecipes('ann', fixture, []);
+  await repo.addProject('ann', 'docs', '', 'column/factory-exp-cyu');
+  const start = { kind: 'start', recipe: 'heartbeat', task: 'x', project: 'docs', by: 'lead' };
+  const data = async (body: object) => {
+    const r = await postRequest(repo, 'ann', { ...start, ...body });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    const { run_id } = r.body as { run_id: string };
+    return (await repo.pendingRequests('ann')).find((q) => q.run_id === run_id)!.data as Record<string, string>;
+  };
+
+  // Another repo and base, stored on the request; a GitHub URL is trimmed.
+  const other = await data({ repo: 'column/column', base: 'release/2026-12' });
+  assert.deepEqual([other.repo, other.base, other.effort], ['column/column', 'release/2026-12', 'docs']);
+  assert.equal((await data({ repo: ' https://github.com/column/factory-exp-base/ ' })).repo, 'column/factory-exp-base');
+  // Without them, the project's repo and its default branch.
+  const plain = await data({});
+  assert.deepEqual([plain.repo, plain.base], ['column/factory-exp-cyu', undefined]);
+  assert.deepEqual([(await data({ base: 'dev' })).repo, (await data({ base: 'feature/x.y_1' })).base], ['column/factory-exp-cyu', 'feature/x.y_1']);
+  // Without a project, only the repo named.
+  const bare = await data({ project: undefined, repo: 'Column/column' });
+  assert.deepEqual([bare.repo, bare.effort], ['Column/column', '']);
+
+  const refused = async (body: object, want: RegExp) => {
+    const r = await postRequest(repo, 'ann', { ...start, ...body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.match(JSON.stringify(r.body), want);
+  };
+  await refused({ repo: 'someone/column' }, /only work in a repo in the column org/);
+  await refused({ repo: 'column' }, /owner\/name/);
+  await refused({ repo: 'column/a/b' }, /owner\/name/);
+  for (const r of ['https://github.com/', '/']) await refused({ repo: r }, /owner\/name/); // not the project's repo, nor none
+  for (const base of ['-x', 'main..evil', 'a b', '../main', 'main/', 'main.', 'a//b', 'a/.b', 'x.lock', 'x.lock/y']) await refused({ base }, /a base is a branch name/);
+  await refused({ project: undefined, base: 'main' }, /a base needs a repo/);
+  // A project outside the org can't start tasks in its own repo either.
+  await repo.addProject('ann', 'elsewhere', '', 'someone/thing');
+  await refused({ project: 'elsewhere' }, /only work in a repo in the column org/);
+  assert.equal((await postRequest(repo, 'ann', { ...start, project: 'elsewhere', repo: 'column/column' })).status, 202);
+
+  // A name, a repo and a base together; the name is still unique in the
+  // project, and a retired project still takes no task, whatever its repo.
+  const named = await postRequest(repo, 'ann', { ...start, name: 'any-repo', repo: 'column/column', base: 'dev' });
+  assert.equal(named.status, 202);
+  assert.deepEqual([(named.body as { name: string }).name, (await data({ name: 'any-repo-2', repo: 'column/column' })).name], ['any-repo', 'any-repo-2']);
+  assert.equal((await postRequest(repo, 'ann', { ...start, name: 'any-repo', repo: 'column/column' })).status, 409);
+  await repo.retireProject('ann', (await repo.projects('ann')).find((x) => x.name === 'docs')!.id, new Date());
+  assert.equal((await postRequest(repo, 'ann', { ...start, repo: 'column/column', base: 'dev' })).status, 409);
+});
+
 test('the notebook: named documents under a scope, written by name or id, each version kept', async () => {
   const repo = memRepo();
   await repo.addProject('ann', 'Pay', 'Move ACH', null);
@@ -882,6 +933,23 @@ test('briefs: labelled lines, and a one-line status that leads with what the per
   assert.deepEqual(briefStatus('Needs you: nothing\nNeeds you: a call on Ops'), { text: 'a call on Ops', you: true }, 'any of several lines');
   assert.deepEqual(briefStatus('just a line'), { text: 'just a line', you: false });
   assert.equal(briefStatus(''), undefined);
+});
+
+test('glance: what needs the person first, then what is going on', () => {
+  const runs = [
+    { run_id: 'a', name: 'fix-ach', status: 'running' },
+    { run_id: 'b', name: 'add-r10', status: 'waiting' },
+    { run_id: 'c', name: 'old', status: 'succeeded' },
+    { run_id: 'd', name: 'docs', status: 'running' },
+  ];
+  assert.deepEqual(glance('Now: backfilling\nNeeds you: a yes on R10s', runs), {
+    need: 'a yes on R10s',
+    waiting: [{ run_id: 'b', name: 'add-r10' }],
+    now: 'backfilling',
+    counts: '2 running · 1 waiting',
+  });
+  assert.deepEqual(glance('Needs you: nothing\nGoal: x', []), { need: undefined, waiting: [], now: undefined, counts: '' });
+  assert.equal(glance(undefined, runs.slice(0, 1)).counts, '1 running');
 });
 
 test('the tree shows each brief in a line, and a brief that needs the person marks its node', async () => {
@@ -1781,4 +1849,20 @@ test('telling the lead a turn stalled neither moves the run nor adds a step', ()
   const told = { run_id: run, seq: last.seq + 1, type: 'lead_stalled', data: { time: '2099-01-01T00:00:00Z', turn: 1, reason: 'time', outcome: 'told' } };
   assert.deepEqual(history([...running, told]), history(running));
   assert.deepEqual(deriveRuns([...running, told]), deriveRuns(running));
+});
+
+test('taskSummary is the first sentence of a task, its boilerplate left out', () => {
+  assert.equal(
+    taskSummary('Make the task panel usable. Repo column/factory-exp-base, base main. Draft PR; never merge or mark ready.'),
+    'Make the task panel usable.',
+  );
+  assert.equal(
+    taskSummary('Task name: tree-names. In column/factory-exp-base (base main), give the tree\'s nodes short names. Keep it small.'),
+    'Give the tree\'s nodes short names.',
+  );
+  assert.equal(taskSummary('In column/api (base main): fix the flaky\nretry test in pkg/x/y.go.\n\nThen open a PR.'), 'Fix the flaky retry test in pkg/x/y.go.');
+  assert.equal(taskSummary('Task name: bump.'), '');
+  assert.equal(taskSummary('Bump zod to 4.6.7 in app/package.json'), 'Bump zod to 4.6.7 in app/package.json');
+  const long = taskSummary(`Task name: x. ${'word '.repeat(60)}end.`);
+  assert.ok(long.length <= 120 && long.endsWith('word…'), long);
 });

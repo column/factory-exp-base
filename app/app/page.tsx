@@ -14,13 +14,14 @@ import { NewAgent } from '@/components/new-agent';
 import { NewProject } from '@/components/new-project';
 import { Panels } from '@/components/panels';
 import { ParamLink } from '@/components/param-link';
+import { PaneCollapse, TreePane } from '@/components/tree-pane';
 import { NoDatabase, NoUser } from '@/components/unavailable';
 import { agentName, briefing, CHIEF, deriveRuns, homeSession, LEAD, unretired } from '@/lib/api';
 import logger from '@/lib/logger';
 import { dbRepo } from '@/lib/repo';
 import { resolveLink, type Found } from '@/lib/names';
-import { TREE_WIDTH } from '@/lib/panes';
 import { getCurrentSession } from '@/lib/session';
+import { paneScript } from '@/lib/tree-pane';
 import { health, tree } from '@/lib/view';
 
 // The Chief of staff page, the app's top: on the left, the factory's brief,
@@ -154,7 +155,8 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
           }
         />
       </section>
-      <section className={`flex shrink-0 flex-col ${TREE_WIDTH}`}>
+      <script dangerouslySetInnerHTML={{ __html: paneScript() }} />
+      <TreePane dot={factory.dot}>
         <FactoryTree
           tree={factory}
           person={session.displayName ?? owner.split('@')[0]}
@@ -163,10 +165,11 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
             <>
               <NewProject canLead={roles.includes(LEAD)} />
               <NewAgent roles={roles} projects={projects} />
+              <PaneCollapse />
             </>
           }
         />
-      </section>
+      </TreePane>
       <Panels owner={owner} open={open} runs={runs} agents={agents} projects={projects} recipes={recipes} pending={pending} now={now} overChat />
     </div>
   );

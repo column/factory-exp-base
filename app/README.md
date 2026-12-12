@@ -195,7 +195,7 @@ API, for the conductor (`internalappsproxy-client --app factory-exp <path>`):
 | `POST /api/requests/:id/applied` | Marks one applied; `{"error": "..."}` when it can never apply |
 | `PUT /api/recipes`, `GET /api/recipes` | The recipes in your repo, with each state's kind, max, transitions and `actor`, and each recipe's `roles` (`name`, and optional `provider`, `access`, `agent`, `model`, `effort`, `model_provider`, `fast`), as your conductor last posted them; the PUT also takes the agent roles in `agents/` |
 | `GET /api/workflows/stats?recipe=&since=` | How a workflow's runs went since `since` (`7d`, `30d`, the default, `all`, or an RFC 3339 time), your runs only: `{runs, running, succeeded, failed, success_rate, wall_ms: {median, p90}, steps: [{state, runs, median_ms}], interventions: {count, merged_prs, per_pr} or null, latest}`. Without `recipe`, every workflow you have; 404 for one you have neither posted nor run |
-| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, name?, project?, by?: "lead"}`, which returns the task's `run_id`, `name` and `link`, and works in the project's repo. `name` is the task's short name; 409 when the project has a task by it, and one is made from the task without it. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way, or a start names a retired project. A decide: `{kind: "decide", project, note_id, note_version, choice, note?}` marks a decision doc decided; 409 when it already is or has moved past `note_version` |
+| `POST /api/requests` | A request from outside the pages, such as a lead's. A start: `{kind: "start", recipe, task, name?, project?, repo?, base?, by?: "lead"}`, which returns the task's `run_id`, `name` and `link`, and works in `repo` (owner/name) from `base` (a branch; default the repo's default branch), or else in the project's repo; 400 for a repo outside the `column` org. `name` is the task's short name; 409 when the project has a task by it, and one is made from the task without it. An answer: `{kind: "answer", run_id, wait_seq, outcome, note, by?: "lead"}`; 409 when the task moved on or already has an answer on its way, or a start names a retired project. A decide: `{kind: "decide", project, note_id, note_version, choice, note?}` marks a decision doc decided; 409 when it already is or has moved past `note_version` |
 | `GET /api/asks`, `PUT /api/asks` | The questions the conductor put to leads, one per wait |
 | `POST /api/asks/leave` | A lead leaves a question for you: `{run_id, wait_seq, why}` |
 | `GET /api/desk` | Your desk as `/desk` shows it: `{doc?, items, count}`, where items are the desk doc's numbered items (`doc`), tasks waiting on you (`task`), PRs ready to merge (`pr`) and open decisions (`decision`), and count is the nav's badge |
@@ -243,7 +243,8 @@ migrations in `drizzle/`):
   one row per owner.
 - `heartbeats`: the last tick and the last watcher pass, for health.
 - `projects`: name, brief and repo. A run's `effort` is its project's name,
-  and a task started in it works in its repo. `retired_at` is set when it
+  and a task started in it works in its repo unless the start names
+  another. `retired_at` is set when it
   is retired: the row stays, rather than being deleted, because runs name
   it by name and notebooks by `project:<id>` and its agents' `agent:<id>`,
   and so it can be undone. `lead_session_id` is from before agents and

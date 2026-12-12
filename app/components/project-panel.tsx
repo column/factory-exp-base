@@ -4,9 +4,11 @@ import { AgentFrame } from '@/components/agent-frame';
 import { BriefCard } from '@/components/brief-card';
 import { Notebook } from '@/components/notebook';
 import { PanelModes } from '@/components/panel-modes';
+import { RunRow } from '@/components/run-row';
 import { RetireProject } from '@/components/retire-project';
 import { TaskList } from '@/components/task-list';
 import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { glance } from '@/lib/brief';
 import { homeSession, type Agent, type BriefNote, type NoteInfo, type Project, type Run } from '@/lib/api';
 
 // ProjectPanel is a project opened beside the page: what it's for, its lead
@@ -62,6 +64,7 @@ export function ProjectPanel({
           </span>
         </div>
       </SheetHeader>
+      <StatusStrip body={brief?.body} runs={runs} />
       <PanelModes
         storageKey={`project:${project.id}`}
         initial={tab}
@@ -105,5 +108,33 @@ export function ProjectPanel({
         ]}
       />
     </>
+  );
+}
+
+// StatusStrip leads the panel: what needs the person, marked, then what's
+// going on. Each row shows only when it has something.
+function StatusStrip({ body, runs }: { body?: string; runs: Run[] }) {
+  const g = glance(body, runs);
+  const going = [g.now, g.counts].filter(Boolean).join(' · ');
+  if (!g.need && !g.waiting.length && !going) return null;
+  return (
+    <div className="flex flex-col gap-0.5 px-4 pb-2 text-paragraph-sm">
+      {g.need || g.waiting.length ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label="Needs you" />
+          {g.need ? <span className="truncate" title={g.need}>{g.need}</span> : null}
+          {g.waiting.map((r) => (
+            <RunRow key={r.run_id} run={r.run_id} className="px-1 text-primary hover:underline">
+              {r.name}
+            </RunRow>
+          ))}
+        </div>
+      ) : null}
+      {going ? (
+        <p className="truncate text-muted-foreground" title={going}>
+          {going}
+        </p>
+      ) : null}
+    </div>
   );
 }
