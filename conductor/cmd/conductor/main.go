@@ -26,7 +26,7 @@ const usage = `usage:
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor check [-repo DIR]
   conductor mandate brief|gate
-  conductor request [-state DIR] start <recipe> <task>
+  conductor request [-state DIR] [-task-repo OWNER/NAME] [-task-base BRANCH] start <recipe> <task>
   conductor request [-state DIR] answer <run> <outcome> [note]
   conductor request [-state DIR] stop <run> [note]
 
@@ -34,6 +34,8 @@ const usage = `usage:
 -dev the conductor reaches the app through internalappsproxy-client, which
 exists only in a JPow session. With -dev the app is a file, <state>/app.json,
 -repo defaults to template/, and request stands in for the board and inbox.
+-task-repo and -task-base name the repo a started task works in and the
+branch it starts from, as a lead's start does.
 
 check loads every recipe and agent role in -repo the way a tick reads them,
 lists them, and fails when one doesn't load.
@@ -83,6 +85,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	state := fs.String("state", "", "local state directory (default: ~/.factory, or ~/.factory-dev with -dev)")
 	drive := fs.Duration("drive", 0, "how long a pass drives each run (default 5s, or 1s for watch)")
 	every := fs.Duration("every", 3*time.Second, "how often watch does a pass")
+	taskRepo := fs.String("task-repo", "", "request start: the repo the task works in (owner/name)")
+	taskBase := fs.String("task-base", "", "request start: the branch the task starts from (default: the repo's default branch)")
 	engine := fs.String("engine", "", "tick: the engine checkout; when factory.yaml's engine_ref is main, the tick deploys the app from its app/")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -164,7 +168,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return err
 	case "request":
-		return request(ctx, devApp, app, fs.Args(), out)
+		return request(ctx, devApp, app, fs.Args(), *taskRepo, *taskBase, out)
 	case "mandate":
 		return mandate(ctx, app, cfg, fs.Args(), out)
 	}
@@ -267,7 +271,7 @@ func defaults(dev bool, repo, state *string) error {
 }
 
 // request records a request in the dev app, as the board or inbox would.
-func request(ctx context.Context, dev *conductor.DevApp, app conductor.App, args []string, out io.Writer) error {
+func request(ctx context.Context, dev *conductor.DevApp, app conductor.App, args []string, repo, base string, out io.Writer) error {
 	if len(args) < 2 {
 		return errors.New(usage)
 	}
@@ -276,7 +280,7 @@ func request(ctx context.Context, dev *conductor.DevApp, app conductor.App, args
 	var err error
 	switch kind := args[0]; {
 	case kind == "start" && len(args) >= 3:
-		r, err = dev.AddRequest("start", "", map[string]string{"recipe": args[1], "task": note(2)})
+		r, err = dev.AddRequest("start", "", map[string]string{"recipe": args[1], "task": note(2), "repo": repo, "base": base})
 	case kind == "answer" && len(args) >= 3:
 		// Answer the wait the run is in now, as the inbox does.
 		waitSeq := 0
