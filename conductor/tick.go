@@ -125,6 +125,9 @@ type Conductor struct {
 	Exec    Exec
 	// GH runs gh for the PR check each tick; nil skips the check.
 	GH Exec
+	// StartBackoff is the wait before each retry of an agent turn whose
+	// start failed on a transient error (retry.go); nil is startBackoff.
+	StartBackoff []time.Duration
 
 	// NotifyChief has each tick message the chief of staff's session about
 	// what may need the person (see notify.go).
@@ -146,6 +149,8 @@ type Conductor struct {
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
 	told   map[string]bool // ended runs settled: their lead was told, or they need no telling
 	since  time.Time       // when this box's conductor first told leads of ends
+
+	stalls stallCache // what checkStalls knows of turns and steps (stalls.go)
 
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
@@ -333,6 +338,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	if err := c.tellLeads(ctx, runs); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.checkStalls(ctx, runs); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -426,6 +434,9 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		drive = func(ctx context.Context) (string, error) { return r.AnswerAs(ctx, d.By, d.Outcome, d.Note) }
 	case "stop":
 		reason := "stopped from the factory app"
+		if d.By == "lead" {
+			reason = leadStop
+		}
 		if d.Note != "" {
 			reason += ": " + d.Note
 		}
@@ -636,9 +647,13 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 	if c.JPow != nil {
 		providers["jpow"] = c.JPow
 	}
+	backoff := c.StartBackoff
+	if backoff == nil {
+		backoff = startBackoff
+	}
 	return &runner.Runner{
 		ID: run, Dir: dir, Store: AppStore{App: c.App, Run: run, Dir: dir}, Recipe: rec, Out: c.Out,
-		Providers: providers,
+		Providers: providers, RetryStart: retryStart(backoff),
 	}, nil
 }
 

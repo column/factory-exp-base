@@ -32,6 +32,9 @@ Size and scope come first:
   and end your turn.
 - When you return after a review or failed checks, read the reviewer's
   findings or the check output in your hand-off, and fix those first.
+- On a fix turn, also answer every comment Codex (chatgpt-codex-connector)
+  left on the PR, in its thread: what you fixed and the commit, or why it
+  isn't a problem. Then post a PR comment `@codex review` so it looks again.
 
 Tasks go by short names, such as `screenshot-paste`: yours is its `name`
 in `/api/runs` (`internalappsproxy-client --app factory-exp /api/runs`).

@@ -426,7 +426,7 @@ func deriveRuns(events []devEvent) []Run {
 			Kind string `json:"kind"`
 			PR   string `json:"pr"`
 		}
-		if row.Type == leadTold || json.Unmarshal(row.Data, &ev) != nil {
+		if row.Type == leadTold || row.Type == leadStalled || json.Unmarshal(row.Data, &ev) != nil {
 			continue // a note on the run, not a step of it
 		}
 		i, ok := at[row.RunID]
@@ -458,12 +458,25 @@ func deriveRuns(events []devEvent) []Run {
 			r.State, r.Reason = ev.State, ev.Reason
 		case runner.Waiting:
 			r.Status, r.WaitSeq, r.Reason = "waiting", ev.Seq, ev.Reason
+		case runner.TurnStarted:
+			r.Turn = &RunTurn{Turn: ev.Turn, State: ev.State, Role: ev.Role, Provider: ev.Provider, Command: ev.Command,
+				Started: ev.Time.UTC().Format(time.RFC3339Nano), Status: "starting"}
+		case runner.TurnHandle:
+			if t := r.Turn; t != nil && t.Turn == ev.Turn {
+				t.Status, t.Session = "running", ev.Session
+				if ev.Handle != nil {
+					t.Session, t.URL = cmp.Or(t.Session, ev.Handle.Session), ev.Handle.URL
+				}
+			}
 		case runner.TurnFinished:
+			if r.Turn != nil && r.Turn.Turn == ev.Turn {
+				r.Turn = nil
+			}
 			if ev.Result != nil && ev.Result.Fields["pr"] != "" && ev.Result.Fields["pr"] != r.PR {
 				r.PR, r.PRState = ev.Result.Fields["pr"], "" // a new PR, checked afresh
 			}
 		case runner.RunEnded:
-			r.Status, r.Reason = ev.End, ev.Reason
+			r.Status, r.Reason, r.Turn = ev.End, ev.Reason, nil
 		}
 	}
 	return runs
@@ -527,7 +540,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 			if json.Unmarshal(row.Data, &ev) != nil {
 				continue
 			}
-			if !prCheckEvent(ev.Type) && row.Type != leadTold && !ev.Time.IsZero() {
+			if !prCheckEvent(ev.Type) && row.Type != leadTold && ev.Type != leadStalled && !ev.Time.IsZero() {
 				updated = ev.Time
 			}
 			switch ev.Type {
@@ -555,7 +568,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 			case runner.RunEnded:
 				ended = true
 				switch {
-				case ev.End == "cancelled" && ev.Reason != "":
+				case ev.End == "cancelled" && ev.Reason != "" && !strings.HasPrefix(ev.Reason, leadStop):
 					add("interrupt", ev.Time, ev.Reason, run.PR)
 				case ev.End == "failed" || ev.End == "exhausted":
 					add("failed", ev.Time, strings.TrimSuffix(ev.End+": "+ev.Reason, ": "), run.PR)

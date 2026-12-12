@@ -15,7 +15,7 @@ A tick:
 4. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
 5. tells the chief of staff what may need the person (see below);
 6. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
-6. exits.
+7. exits.
 
 ## The watcher
 
@@ -96,7 +96,17 @@ theirs, but marked `by: lead`: the runner records who answered, the next
 agent's hand-off says the note is the lead's, and the answer doesn't count
 as the person stepping in. When the lead is busy (its session refuses the
 message), the next pass asks again; a lead whose session has closed isn't
-asked. `PUT /api/asks` records each question, so it is asked once. Until
+asked: the next pass asks the project's next newest lead, if it has one.
+A lead's session that is gone (a 404) counts as closed. `PUT /api/asks`
+records each question, so it is asked once.
+
+When the task escalated because its turn could not start (an infra
+failure, see [Failed starts are retried](#failed-starts-are-retried)), the
+question says so: it is not a question about the work, the lead can answer
+`go` to try the step again, and an `Infra failure` section gives the error
+and each attempt with its time and error. The question goes to the person
+only when the lead leaves it for them, or when the task has no project or
+its project has no lead. Until
 the lead answers, Needs you shows the task "with lead"; the person can
 answer at any time, and the first answer wins: the app refuses an answer
 while another is pending or once the task moved on.
@@ -238,6 +248,47 @@ So that the first pass doesn't tell leads about every task that ever ended,
 only ends after the box first told leads (`<state>/tell-leads-since`), or in
 the last hour, are told.
 
+## Stalled turns go to the lead
+
+Nothing else wakes a lead for a task stuck inside a turn, so each pass
+looks at every running turn of a task with a project (`conductor/stalls.go`).
+A turn is stalled when either:
+
+- **time**: it has run past `max(15m, 2 × p90)` of its recipe step's turns
+  that completed in the last 30 days, or past 30m when the step has fewer
+  than 5 of them. The finished turns of ended runs are cached in
+  `stall-samples.json` in the state directory, and a step's limit for 10
+  minutes, so only the runs still open are read again.
+- **quiet**: its session's newest event (Sessions API, `created_at_ns`) is
+  10 minutes old while the turn still runs. Only sessions of running agent
+  turns are read, at most once a minute each; script steps stall only by
+  time.
+
+The project's lead gets one message per turn and kind, starting
+`factory-stalled: <task>/<turn>`: the task (id and name), the step and role
+(or the script), how long it has run against the step's normal, the session
+link and its last 5 events one line each, and what the lead can do: message
+the worker's session to nudge it (a session mid-turn refuses that with a
+409), or stop the task and start it again with a better one:
+
+```sh
+internalappsproxy-client --app factory-exp --data @- /api/requests <<'EOF'
+{"kind": "stop", "run_id": "...", "note": "why", "by": "lead"}
+EOF
+```
+
+A lead's stop ends the run with "stopped by the project's lead", which
+doesn't count as the person stepping in.
+
+Each stall is recorded in the run's events as `lead_stalled`: under the
+run's `drive.lock`, a pass appends it with outcome `telling` before it
+sends, so the app's unique (run, seq) lets one pass claim it across a tick,
+a watcher and a restart; then `told`, or `not_told` when the lead's session
+refused the message, and the next pass tries again. A busy lead is told on
+a later pass; a closed one isn't. The runner, the app's runs and the
+interventions skip these events. Runs with no project or no lead are left
+alone, and so are runs waiting on a person: only a running turn can stall.
+
 ## Agent turns
 
 A role with `provider: jpow` takes its turns in JPow sessions owned by the
@@ -277,8 +328,9 @@ runner logs `turn_started`, hands the provider call to a goroutine, and the
 drive returns `starting`; the rest of the pass (other runs' turns and
 hand-offs, requests, questions to leads) goes on at once. When the call
 returns, the goroutine records the turn the same way an inline start does:
-`turn_handle`, or a failed turn (`start: ...`) that the runner retries. Script
-turns still start inline: their start is a fork.
+`turn_handle`, a retry of the start (see
+[Failed starts are retried](#failed-starts-are-retried)), or a failed turn.
+Script turns still start inline: their start is a fork.
 
 Until then the goroutine holds the run's `runs/<run>/drive.lock`, and every
 pass on the box, the watcher's or a tick's, skips the run and leaves its
@@ -292,6 +344,35 @@ ends or restarts into a new binary, so a start never outlives its process
 with its turn unrecorded. If the process is killed anyway, the kernel drops
 the lock, and the next pass finds the turn without a handle, calls it lost
 and runs it again as a new turn, as it always has.
+
+### Failed starts are retried
+
+A start fails when creating the session or sending it the hand-off fails.
+`conductor/retry.go` sorts the error (`Transient`):
+
+- **Transient**: HTTP 5xx, 408 and 429 from the Sessions API or the proxy, a
+  timeout (including the 5-minute deadline on creating a session or sending
+  its first message), and connections reset or refused. The proxy client
+  reports what it met only as text, so its wording counts too (`bad
+  gateway`, `connection reset`, ...).
+- **Permanent**: any other 4xx, and anything else, such as bad config.
+
+A transient failure is tried again as the same turn, up to four attempts,
+after about 15s, 45s and 2m (each with up to a fifth of jitter). Each retry
+is an event on the run, `turn_retry`, with the attempt, its error and
+`retry_at`, so `GET /api/events` shows it. The wait never blocks a pass:
+the start that failed records `turn_retry` and ends, and the first pass
+after `retry_at` makes the next attempt, in the background like any start.
+Since the schedule lives in the run's events, a restarted watcher or a tick
+picks it up where it was. The run's `drive.lock` keeps one live start per
+turn on the box, whether the tick's pass or the watcher's gets there first.
+
+When the attempts run out, or on a permanent error, the turn finishes as
+failed with `infra: true`, its detail the error and what was tried
+(`gave up after 4 attempts`, or `not retried`), and the run escalates at once
+as it does today, with the reason `<step>: infra failure: ...`. It is not
+also put through the retries of a failed turn. The question then goes to
+the project's lead (see [Questions go to the lead first](#questions-go-to-the-lead-first)).
 
 The hand-off's first line, `factory-turn: <task>/<turn>/<nonce>`, marks it as
 the factory's. Any other message in the session since the factory's last turn

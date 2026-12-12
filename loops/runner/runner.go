@@ -45,10 +45,20 @@ type Runner struct {
 	// keep other drives off the run until then: one that read the run
 	// meanwhile would call the turn lost.
 	Go func(provider string, start func(out io.Writer) error) bool
+	// RetryStart, when set, decides what follows an agent turn's failed
+	// start, the attempt-th: try the same turn again after a wait, or give
+	// up, and the run escalates at once as an infrastructure failure. Each
+	// retry is logged as turn_retry, and a later drive makes it once its
+	// time comes, so the wait never blocks a drive. Without RetryStart, a
+	// failed start is a failed turn, which decide retries.
+	RetryStart func(err error, attempt int) (after time.Duration, retry bool)
 }
 
 // errStarting ends a drive whose turn is starting in the background.
 var errStarting = errors.New("the turn is starting")
+
+// errRetryLater ends a drive whose turn's start is retried later.
+var errRetryLater = errors.New("the turn's start is retried later")
 
 // Begin records a new run and drives it.
 func (r *Runner) Begin(ctx context.Context, task string, ws provider.Workspace) (string, error) {
@@ -236,6 +246,9 @@ func (d *drive) run(ctx context.Context) (string, error) {
 		if errors.Is(err, errStarting) {
 			return "starting", nil
 		}
+		if errors.Is(err, errRetryLater) {
+			return "retrying", nil
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return "running", ctx.Err()
@@ -287,15 +300,10 @@ func (d *drive) ready(ctx context.Context) error {
 func (d *drive) start(ctx context.Context, st recipe.State) error {
 	turn := d.s.lastTurn + 1
 	ev := &Event{Type: TurnStarted, Turn: turn, State: d.s.cur, Provider: "shell", Command: st.Run}
-	timeout := scriptTimeout
-	var role recipe.Role
 	if st.Actor != "" {
-		role = d.Recipe.Roles[st.Actor]
-		ev.Role, ev.Provider, timeout = st.Actor, role.Provider, agentTimeout
+		ev.Role, ev.Provider = st.Actor, d.Recipe.Roles[st.Actor].Provider
 	}
-	if st.Timeout > 0 {
-		timeout = st.Timeout
-	}
+	timeout := turnTimeout(st)
 	in := d.handoff(turn, st, timeout)
 	if err := d.saveTurnFile(turn, "handoff.json", in); err != nil {
 		return err
@@ -307,26 +315,45 @@ func (d *drive) start(ctx context.Context, st recipe.State) error {
 	if err := d.emit(ev); err != nil {
 		return err
 	}
+	return d.spawn(ctx, d.s.pending, in, 1)
+}
+
+// turnTimeout is how long a turn in st may run.
+func turnTimeout(st recipe.State) time.Duration {
+	switch {
+	case st.Timeout > 0:
+		return st.Timeout
+	case st.Actor != "":
+		return agentTimeout
+	}
+	return scriptTimeout
+}
+
+// spawn makes the attempt-th start of the logged turn t, in the background
+// when Go takes it.
+func (d *drive) spawn(ctx context.Context, t *Event, in provider.Handoff, attempt int) error {
 	// Once logged, the turn must start and get its handle logged even if
 	// the drive's deadline passes meanwhile.
 	sctx := context.WithoutCancel(ctx)
-	sess, ok := d.s.sessions[ev.Role]
-	resume := ok && role.Resume && sess.provider == ev.Provider
-	if d.Go != nil && d.Go(ev.Provider, func(out io.Writer) error {
+	sess, ok := d.s.sessions[t.Role]
+	resume := ok && t.Role != "" && d.Recipe.Roles[t.Role].Resume && sess.provider == t.Provider
+	turn, prov := t.Turn, t.Provider
+	if d.Go != nil && d.Go(prov, func(out io.Writer) error {
 		defer d.log.Close()
 		d.out = out
-		return d.launch(sctx, turn, ev.Provider, resume, sess.id, in)
+		return d.launch(sctx, turn, prov, resume, sess.id, in, attempt)
 	}) {
 		// The start now owns d: this drive must not touch the run again.
 		d.detached = true
 		return errStarting
 	}
-	return d.launch(sctx, turn, ev.Provider, resume, sess.id, in)
+	return d.launch(sctx, turn, prov, resume, sess.id, in, attempt)
 }
 
 // launch starts a logged turn, resuming the role's session when it can, and
-// records the turn's handle, or its failure the way a finished turn is.
-func (d *drive) launch(ctx context.Context, turn int, prov string, resume bool, session string, in provider.Handoff) error {
+// records the turn's handle, a retry of its start, or its failure the way a
+// finished turn is.
+func (d *drive) launch(ctx context.Context, turn int, prov string, resume bool, session string, in provider.Handoff, attempt int) error {
 	p := d.Providers[prov]
 	var h provider.Handle
 	resumed := false
@@ -337,6 +364,16 @@ func (d *drive) launch(ctx context.Context, turn int, prov string, resume bool, 
 	}
 	if err != nil {
 		h, err = p.Start(ctx, in)
+	}
+	if err != nil && d.RetryStart != nil && d.s.pending.Role != "" {
+		if after, retry := d.RetryStart(err, attempt); retry {
+			return d.emit(&Event{Type: TurnRetry, Turn: turn, Attempt: attempt, Error: err.Error(), RetryAt: time.Now().Add(after).UTC()})
+		}
+		tried := "not retried"
+		if attempt > 1 {
+			tried = fmt.Sprintf("gave up after %d attempts", attempt)
+		}
+		return d.record(provider.Result{Status: provider.Failed, Detail: fmt.Sprintf("start: %v (%s)", err, tried)}, true)
 	}
 	if err != nil {
 		return d.finish(provider.Result{Status: provider.Failed, Detail: "start: " + err.Error()})
@@ -356,6 +393,18 @@ func (d *drive) launch(ctx context.Context, turn int, prov string, resume bool, 
 // wait waits for the pending turn, from this runner or an earlier one.
 func (d *drive) wait(ctx context.Context) error {
 	t := d.s.pending
+	if t.Handle == nil && t.Attempt > 0 {
+		// Its start failed and is tried again; nothing else is starting it,
+		// as the caller keeps drives off a run while a start runs.
+		if time.Now().Before(t.RetryAt) {
+			return errRetryLater
+		}
+		if time.Now().After(t.Deadline) {
+			return d.record(provider.Result{Status: provider.Failed, Detail: fmt.Sprintf("start: %s (gave up after %d attempts: the turn's deadline passed before the next)", t.Error, t.Attempt)}, true)
+		}
+		st := d.Recipe.States[t.State]
+		return d.spawn(ctx, t, d.handoff(t.Turn, st, turnTimeout(st)), t.Attempt+1)
+	}
 	if t.Handle == nil {
 		return d.finish(provider.Result{Status: provider.Lost, Detail: "the runner stopped while the turn was starting"})
 	}
@@ -387,12 +436,15 @@ func (d *drive) wait(ctx context.Context) error {
 	return d.finish(res)
 }
 
-func (d *drive) finish(res provider.Result) error {
+func (d *drive) finish(res provider.Result) error { return d.record(res, false) }
+
+// record finishes the pending turn; infra marks a turn that never started.
+func (d *drive) record(res provider.Result, infra bool) error {
 	t := d.s.pending
 	if err := d.saveTurnFile(t.Turn, "result.json", res); err != nil {
 		return err
 	}
-	return d.emit(&Event{Type: TurnFinished, Turn: t.Turn, State: t.State, Role: t.Role, Provider: t.Provider, Result: &res})
+	return d.emit(&Event{Type: TurnFinished, Turn: t.Turn, State: t.State, Role: t.Role, Provider: t.Provider, Result: &res, Infra: infra})
 }
 
 // decide picks what follows the last finished turn or answer.
@@ -405,6 +457,10 @@ func (d *drive) decide(ctx context.Context) error {
 	}
 	switch res.Status {
 	case provider.Lost, provider.Failed:
+		if last.Infra {
+			// RetryStart already retried what was worth retrying.
+			return d.escalate(fmt.Sprintf("%s: infra failure: %s", last.State, res.Detail), "failed")
+		}
 		if st.Once {
 			return fail(fmt.Sprintf("turn %d %s in a once state; check whether its side effect happened: %s", last.Turn, res.Status, res.Detail))
 		}
@@ -519,6 +575,8 @@ func (d *drive) report(ev *Event) {
 			what = "outcome " + r.Outcome
 		}
 		fmt.Fprintf(d.out, "   turn %d: %s%s\n", ev.Turn, what, suffix(firstLine(r.Note+r.Detail)))
+	case TurnRetry:
+		fmt.Fprintf(d.out, "   turn %d: start failed (attempt %d), retrying at %s (%s)\n", ev.Turn, ev.Attempt, ev.RetryAt.Format(time.RFC3339), firstLine(ev.Error))
 	case LimitSpent:
 		fmt.Fprintf(d.out, "   limit spent: %s %s\n", ev.State, ev.Reason)
 	case Waiting:

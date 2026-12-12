@@ -30,8 +30,11 @@ func SessionsAPI(run Exec) Sessions {
 // SessionEvent is one event of a session, as the API lists it.
 type SessionEvent struct {
 	ID           string `json:"event_id"`
+	CreatedAtNS  int64  `json:"created_at_ns,omitempty"`
 	Type         string `json:"type"`
 	Text         string `json:"text,omitempty"`
+	Title        string `json:"title,omitempty"`  // a tool call's
+	Status       string `json:"status,omitempty"` // a tool call's
 	StopReason   string `json:"stop_reason,omitempty"`
 	CancelReason string `json:"cancel_reason,omitempty"`
 }
@@ -220,9 +223,19 @@ func (j *JPow) Start(ctx context.Context, in provider.Handoff) (provider.Handle,
 	defer cancel()
 	id, err := j.API.Create(sctx, in.Agent)
 	if err != nil {
-		return provider.Handle{}, fmt.Errorf("create a session: %w", err)
+		return provider.Handle{}, fmt.Errorf("create a session: %w", timedOut(sctx, err))
 	}
-	return j.send(sctx, id, "", in)
+	h, err := j.send(sctx, id, "", in)
+	return h, timedOut(sctx, err)
+}
+
+// timedOut adds the deadline to an error a call met once ctx ran out, which
+// the proxy client reports only as being killed, so Transient sees it.
+func timedOut(ctx context.Context, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w (%w)", err, ctx.Err())
+	}
+	return err
 }
 
 // Resume sends the hand-off to the role's earlier session, which keeps the

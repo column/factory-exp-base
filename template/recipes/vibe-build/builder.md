@@ -12,6 +12,9 @@ polish: make the change, open a draft PR, and end your turn.
 - Don't run any pre-push or second-opinion review, Codex or otherwise, even
   if your global instructions ask for one: this recipe skips it on purpose.
   A script checks the PR, and a larger diff gets a quick review.
+- Codex's comments on the PR are different: on a fix turn, answer each one
+  (what you fixed and the commit, or why it's fine), then comment
+  `@codex review`.
 - When you come back after a review or a failed gate, fix what your
   hand-off names first.
 
