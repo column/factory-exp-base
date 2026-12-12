@@ -78,6 +78,10 @@ func TestOpenPRScript(t *testing.T) {
 		{name: "updates the body", list: open, env: []string{bots, "PR_BODY=New"}, pr: open,
 			calls: list + "|pr edit " + open + " --repo column/factory-exp-base --body New"},
 		{name: "leaves the body", list: open, env: []string{bots, "PR_TITLE=Add x"}, pr: open, calls: list},
+		{name: "person opens it", env: []string{bots, "FACTORY_PR_AUTHOR=person", "PR_TITLE=Add x", "PR=" + open}, pr: open},
+		{name: "person with no PR yet", env: []string{bots, "FACTORY_PR_AUTHOR=person", "PR_TITLE=Add x"}},
+		{name: "bot opens it", env: []string{bots, "FACTORY_PR_AUTHOR=bot", "PR_TITLE=Add x", "PR_BODY=Why x"},
+			pr: "https://github.com/column/factory-exp-base/pull/9", calls: list + "|" + create},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, out, calls := runScript(t, "build-review/open-pr.sh", c.list, c.deny, c.env...)
@@ -138,5 +142,37 @@ func TestHandoffInBotRepo(t *testing.T) {
 	in.Workspace.Repo = "column/column"
 	if got := Handoff(in, "m", "Charles Yu", nil, bots); !strings.Contains(got, "- Open the pull request in column/column") {
 		t.Fatalf("column/column hand-off:\n%s", got)
+	}
+}
+
+// With pr_author person, a vibe repo's hand-off and builder prompt read as
+// a serious repo's: the builder opens the PR.
+func TestHandoffPRAuthor(t *testing.T) {
+	prompt, err := os.ReadFile("../template/recipes/vibe-build/builder.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := provider.Handoff{Run: "r1", Role: "builder", Access: "write", Outcomes: []string{"done"}, Prompt: string(prompt),
+		Workspace: provider.Workspace{Repo: "column/factory-exp-base", Branch: "factory/r1"}}
+	render := func(author string) string {
+		cfg := Config{VibeRepos: []string{"column/factory-exp-base"}, PRAuthor: author}
+		botPR := strings.Join(cfg.BotPRRepos(), ", ")
+		if botPR == "" {
+			botPR = "no repo"
+		}
+		vars := map[string]string{"vibe_repos": "column/factory-exp-base", "bot_pr_repos": botPR}
+		return Handoff(in, "m", "Charles Yu", vars, cfg.BotPRRepos())
+	}
+	bot, person := render("bot"), render("person")
+	if bot == person {
+		t.Fatal("hand-off is the same for bot and person")
+	}
+	if !strings.Contains(bot, "In column/factory-exp-base, the factory's bot opens the PR") || !strings.Contains(bot, "don't open it yourself") {
+		t.Fatalf("bot hand-off:\n%s", bot)
+	}
+	if !strings.Contains(person, "In no repo, the factory's bot opens the PR") || strings.Contains(person, "don't open it yourself") ||
+		!strings.Contains(person, "- Open the pull request in column/factory-exp-base") ||
+		!strings.Contains(person, "keep the Factory-Run trailer, and\n  open the draft PR yourself") {
+		t.Fatalf("person hand-off:\n%s", person)
 	}
 }

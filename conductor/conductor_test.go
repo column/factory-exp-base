@@ -539,6 +539,38 @@ func TestVibeReposSetting(t *testing.T) {
 	}
 }
 
+// pr_author: bot unless set, strictly bot or person.
+func TestPRAuthorSetting(t *testing.T) {
+	for _, tc := range []struct{ line, want, err string }{
+		{"", "bot", ""},
+		{"pr_author: bot\n", "bot", ""},
+		{"pr_author: person\n", "person", ""},
+		{"pr_author: Person\n", "", "pr_author is \"Person\"; want bot or person"},
+		{"pr_author: me\n", "", "want bot or person"},
+	} {
+		repo := t.TempDir()
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\nbot_repos: [column/a]\n"+tc.line), 0o644)
+		cfg, err := LoadConfig(repo)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: err = %v", tc.line, err)
+			}
+			continue
+		}
+		if err != nil || cfg.PRAuthor != tc.want {
+			t.Errorf("%q: %q, %v", tc.line, cfg.PRAuthor, err)
+		}
+		// bot_repos still names the vibe repos; person only stops the bot opening PRs there.
+		wantBot := []string{"column/a"}
+		if tc.want == "person" {
+			wantBot = nil
+		}
+		if !slices.Equal(cfg.VibeRepos, []string{"column/a"}) || !slices.Equal(cfg.BotPRRepos(), wantBot) {
+			t.Errorf("%q: vibe %v, bot PR %v", tc.line, cfg.VibeRepos, cfg.BotPRRepos())
+		}
+	}
+}
+
 // With app_deploy off there is no engine to deploy from, but an engine
 // commit that failed its checks still holds the factory back.
 func TestEngineFailedWithoutDeploys(t *testing.T) {
