@@ -37,6 +37,13 @@ export function ignored(active: Focus, otherDialog: boolean): boolean {
   return active.isContentEditable === true || /^(INPUT|TEXTAREA|SELECT|IFRAME)$/i.test(active.tagName);
 }
 
+// dialogs selects an open dialog that holds the keys: any but the side
+// panel (SideSheet) and those the except selectors match.
+export function dialogs(...except: string[]): string {
+  const not = ['[data-side-panel]', ...except].map((s) => `:not(${s})`).join('');
+  return `[role=dialog]${not}, [role=alertdialog]`;
+}
+
 // Seq is a sequence under way: when its g was pressed.
 export type Seq = { g?: number };
 
