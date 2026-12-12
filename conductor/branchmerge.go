@@ -157,7 +157,7 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 			}
 			return c.integrate(ctx, r, len(events)+1, head)
 		}
-		if out, stderr, err := c.GH(ctx, nil, "env", "FACTORY_VIBE_MERGE=branch", "CHECK_DIR="+dir, "LOOP_REPO="+r.Repo, "LOOP_BRANCH="+r.Branch, "sh", check); err != nil {
+		if out, stderr, err := c.GH(ctx, nil, "env", slices.Concat(c.ScriptEnv, []string{"FACTORY_VIBE_MERGE=branch", "CHECK_DIR=" + dir, "LOOP_REPO=" + r.Repo, "LOOP_BRANCH=" + r.Branch, "sh", check})...); err != nil {
 			return tell(head+" checks: vibe-check.sh failed on it merged into main", string(out)+string(stderr))
 		}
 		out, err := git("push", "--quiet", "origin", "HEAD:main")

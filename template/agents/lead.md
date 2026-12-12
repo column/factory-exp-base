@@ -280,6 +280,7 @@ git clone -q https://github.com/column/factory-exp-base.git /tmp/engine
 (cd /tmp/engine && go run ./conductor/cmd/conductor check -repo /tmp/factory-repo)
 ```
 
+`vibe-check.sh` also runs `conductor canary` on it, one real turn per changed role; a failure there is the recipe's to fix, not a flake.
 Merge its pull request under Merging once `check` passes too; the
 conductor pulls the repo and picks it up at its next tick. Note what you
 added and why in your project's notebook.

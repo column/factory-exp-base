@@ -9,9 +9,12 @@
 # The app's run only when the PR touches app/, go test when it touches
 # anything else but docs, and all do when that can't be told; when none
 # apply it passes and says so. Without go or node it escalates: it never
-# passes without checking. With vibe_merge: branch and no $PR, it checks
-# $LOOP_BRANCH merged onto origin/main the same way, with no threads to
-# read; auto-merge has it check its own merge, in $CHECK_DIR, as it is.
+# passes without checking. A change to recipes/, agents/ or template/'s
+# runs $FACTORY_CONDUCTOR canary on the recipes it touches, and fails with
+# its output when a role can't take a turn. With vibe_merge: branch and no
+# $PR, it checks $LOOP_BRANCH merged onto origin/main the same way, with no
+# threads to read; auto-merge has it check its own merge, in $CHECK_DIR, as
+# it is.
 set -u
 if [ -z "${PR:-}" ] && [ "${FACTORY_VIBE_MERGE:-pr}" = branch ] && [ -n "${LOOP_REPO:-}" ] && [ -n "${LOOP_BRANCH:-}" ]; then
 	repo=$LOOP_REPO base=${LOOP_BASE:-main} what=$LOOP_BRANCH
@@ -94,6 +97,32 @@ if [ -f go.mod ] && echo "$files" | grep -Evq '^app/|\.md$'; then
 	run go test ./...
 	checked=1
 fi
+# canary DIR PREFIX: a change to $PREFIX/recipes/<name>/ or to an agents/
+# prompt (canarying the recipes with a role of that name) runs conductor
+# canary on those recipes in DIR: each role takes one real turn.
+canary() {
+	names=
+	for n in $(echo "$files" | sed -n "s#^$2recipes/\([^/]*\)/.*#\1#p") \
+		$(echo "$files" | sed -n "s#^$2agents/\([^/]*\)\.md\$#\1#p" | while read -r role; do
+			grep -l "^  $role:" "$1"/recipes/*/recipe.yaml 2>/dev/null | sed 's#.*/recipes/\([^/]*\)/recipe.yaml$#\1#'
+		done); do
+		[ -f "$1/recipes/$n/recipe.yaml" ] || continue
+		case ",$names," in *",$n,"*) ;; *) names=${names:+$names,}$n ;; esac
+	done
+	[ -n "$names" ] || return 0
+	[ -n "${FACTORY_CONDUCTOR:-}" ] || {
+		echo "FACTORY_CONDUCTOR isn't set, so the recipe change in $what can't be canaried"
+		exit 2
+	}
+	echo "\$ conductor canary -repo $1 -recipes $names"
+	"$FACTORY_CONDUCTOR" canary -repo "$1" -recipes "$names" 2>&1 || {
+		echo "the canary failed on $what merged onto origin/$base: each changed role must take one real turn"
+		exit 1
+	}
+	checked=1
+}
+canary template template/
+canary . ''
 if [ -f app/package.json ] && echo "$files" | grep -q '^app/'; then
 	need node
 	need npm

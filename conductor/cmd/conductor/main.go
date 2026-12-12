@@ -25,6 +25,7 @@ const usage = `usage:
   conductor watch [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-every DURATION]
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor check [-repo DIR]
+  conductor canary [-repo DIR] [-recipes a,b]
   conductor mandate brief|housekeeping-check|gate
   conductor merge-ok
   conductor request [-state DIR] [-task-repo OWNER/NAME] [-task-base BRANCH] start <recipe> <task>
@@ -40,6 +41,11 @@ branch it starts from, as a lead's start does.
 
 check loads every recipe and agent role in -repo the way a tick reads them,
 lists them, and fails when one doesn't load.
+
+canary checks the recipes in -recipes (all without it) before a change to
+them merges: each jpow role runs one real turn with its agent config, every
+outcome a run: script can produce must be routed, and no run: script may
+write to GitHub unless the line says # bot-write-ok: <reason>.
 
 mandate runs a step of the daily mandate recipe, as its scripts do: brief
 prints the last day's interventions, the mandate's own recent PRs and what the
@@ -92,6 +98,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	every := fs.Duration("every", 3*time.Second, "how often watch does a pass")
 	taskRepo := fs.String("task-repo", "", "request start: the repo the task works in (owner/name)")
 	taskBase := fs.String("task-base", "", "request start: the branch the task starts from (default: the repo's default branch)")
+	recipes := fs.String("recipes", "", "canary: the recipes to check, comma-separated (default: all)")
 	engine := fs.String("engine", "", "tick: the engine checkout; when factory.yaml's engine_ref is main, the tick deploys the app from its app/")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -117,6 +124,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			*repo = "."
 		}
 		return (&conductor.Conductor{Repo: *repo, Out: out}).Check(out)
+	}
+	if cmd == "canary" {
+		var names []string
+		if *recipes != "" {
+			names = strings.Split(*recipes, ",")
+		}
+		c := conductor.Canary{Repo: cmp.Or(*repo, "."), API: conductor.SessionsAPI(conductor.RunCommand)}
+		return c.Run(ctx, names, out)
 	}
 	if err := defaults(*dev, repo, state); err != nil {
 		return err

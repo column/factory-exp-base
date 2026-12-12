@@ -138,7 +138,7 @@ func (c *Conductor) mergeOne(ctx context.Context, r Run) error {
 		return err
 	}
 	check := filepath.Join(c.Repo, "recipes", "build-review", "vibe-check.sh")
-	if stdout, stderr, err := c.GH(ctx, nil, "env", "PR="+r.PR, "sh", check); err != nil {
+	if stdout, stderr, err := c.GH(ctx, nil, "env", slices.Concat(c.ScriptEnv, []string{"PR=" + r.PR, "sh", check})...); err != nil {
 		return tell("checks", "vibe-check.sh failed on it merged onto "+pr.BaseRefName, string(stdout)+string(stderr))
 	}
 	if after, err := base(); err != nil || after != before {
