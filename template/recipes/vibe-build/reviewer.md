@@ -9,4 +9,6 @@ dependencies, build or run tests.
   broken. Style and small nits don't block.
 - changes: something is clearly wrong: a bug, a broken caller, a security
   hole, or it doesn't do the task. List each with the file and line, and
-  what would fix it.
+  what would fix it. A Codex comment on the PR with no answer, or one that
+  doesn't hold up, counts (`gh api repos/<owner>/<repo>/pulls/<n>/comments`
+  and `.../issues/<n>/comments`).
