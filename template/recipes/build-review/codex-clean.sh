@@ -3,10 +3,11 @@
 # every comment Codex left on $PR needs a later reply, and then Codex's
 # review of the head must find no major issue: no P0 or P1 badge and no
 # "major" finding in its latest review's body or inline comments alike.
-# With no fresh review it posts "@codex review" once per head, as this
-# box's gh, and waits up to CODEX_WAIT seconds for the review, a clean
-# comment, or Codex's thumbs-up on the tag; a Codex that never answers
-# passes, saying so. Exit 0 passes, 1 sends it to fix, 2 escalates. Vibe repos
+# It never writes to GitHub: with no "@codex review" tag of the head yet,
+# it ends with "outcome: tag", and the builder posts the tag as the person
+# and comes back here. Once tagged, it waits up to CODEX_WAIT seconds for
+# the review, a clean comment, or Codex's thumbs-up on the tag; a Codex
+# that never answers passes, saying so. Exit 0 passes, 1 sends it to fix, 2 escalates. Vibe repos
 # skip it with "outcome: skip".
 set -u
 delay=${CHECKS_DELAY:-30}
@@ -76,14 +77,12 @@ while :; do
 		echo "Codex reviewed $head: every comment answered, no major issues"
 		exit 0
 	fi
-	case "$out" in
-	untagged)
-		gh pr comment "$PR" --body "@codex review
-
-<!-- factory: head $head -->" >/dev/null || exit 2
-		echo "asked Codex to review $head"
-		;;
-	esac
+	if [ "$out" = untagged ]; then
+		echo "nobody asked Codex to review $head yet: the builder tags it, and this step waits for the review"
+		echo "factory-do: gh pr comment $PR --body '@codex review <!-- factory: head $head -->'"
+		echo "outcome: tag"
+		exit 0
+	fi
 	if [ "$(date +%s)" -ge "$deadline" ]; then
 		echo "Codex didn't review $head in ${wait}s: passing without it"
 		exit 0

@@ -14,15 +14,16 @@ import (
 	"factory/loops/runner"
 )
 
-// With auto_merge on, each tick merges, as the bot, the PR of each task in
-// a vibe repo that succeeded, once every review thread is resolved and none
-// ends on Codex, it merges, and vibe-check.sh passes on it merged onto a
-// base that didn't move meanwhile. A conflict gets one clean merge of the
-// base into the branch; anything else goes to the project's lead once per
-// head, as factory-automerge:. A PR touching the mandate's brakes, secrets
-// or grants goes to the chief, as judgment. The merge is a pr_merged event
-// of kind auto_merged, the lead's message a lead_stalled event with reason
-// automerge: the app folds both without moving the run.
+// With auto_merge on, each tick checks the PR of each task in a vibe repo
+// that succeeded: once every review thread is resolved and none ends on
+// Codex, and vibe-check.sh passes on it merged onto a base that didn't move
+// meanwhile, its lead hears that it's ready to merge. The bot never marks a
+// PR ready or merges it: it may only push. A conflict gets one clean merge
+// of the base into the branch; anything else goes to the project's lead
+// once per head, as factory-automerge:. A PR touching the mandate's brakes,
+// secrets or grants goes to the chief, as judgment. The lead's message is a
+// lead_stalled event with reason automerge, which the app folds without
+// moving the run.
 const (
 	autoMerged  = "auto_merged"
 	mergeReason = "automerge"
@@ -137,22 +138,14 @@ func (c *Conductor) mergeOne(ctx context.Context, r Run) error {
 	if after, err := base(); err != nil || after != before {
 		return err // the base moved: a later tick checks again
 	}
-	// The bot may lack the right to edit or merge, as with pr_author:
-	// person: its lead hears once per head, and this doesn't retry.
+	// jpow-column[bot] may only push: it never marks a PR ready or merges
+	// it. Its lead hears once per head that it's ready, and this doesn't
+	// retry.
+	how := "gh pr merge " + r.PR + " --merge --match-head-commit " + pr.HeadRefOid
 	if pr.IsDraft {
-		if _, err := c.gh(ctx, "pr", "ready", r.PR); err != nil {
-			return tell("merge", "the bot can't mark it ready for review", err.Error())
-		}
+		how = "gh pr ready " + r.PR + " && " + how
 	}
-	if _, err := c.gh(ctx, "pr", "merge", r.PR, "--merge", "--match-head-commit", pr.HeadRefOid); err != nil {
-		return tell("merge", "the bot can't merge it", err.Error())
-	}
-	d := prEvent{Seq: len(events) + 1, Time: c.now().UTC(), Type: evPRMerged, Kind: autoMerged, SHA: pr.HeadRefOid, PR: r.PR,
-		Detail: fmt.Sprintf("vibe-check.sh green on %s at %.7s", pr.BaseRefName, before)}
-	data, _ := json.Marshal(d)
-	fmt.Fprintf(c.Out, "run %s: auto-merged %s: %s\n", r.ID, r.PR, d.Detail)
-	c.merged++
-	return c.App.appendRow(ctx, eventRow{RunID: r.ID, Seq: d.Seq, Type: d.Type, Data: data})
+	return tell("merge", "it's green and answered; the bot doesn't merge, so merge it as the person: "+how, "")
 }
 
 // mergeBase merges the PR's base into its branch as the bot, only when

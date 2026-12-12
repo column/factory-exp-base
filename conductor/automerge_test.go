@@ -107,8 +107,27 @@ func merged(t *testing.T, c *Conductor, run string) []prEvent {
 	return out
 }
 
-// A green, answered, mergeable PR is checked on main, marked ready and
-// merged for real, and the merge is recorded; a serious repo's PR is left
+// readyTold checks that the lead heard once that the PR is ready to merge
+// at head, with the command to merge it as the person, and that the bot
+// never marked it ready or merged it.
+func readyTold(t *testing.T, f *fakeSessions, gh *mergeGH, c *Conductor, head string, draft bool) {
+	t.Helper()
+	how := "gh pr merge " + vibePR + " --merge --match-head-commit " + head
+	if draft {
+		how = "gh pr ready " + vibePR + " && " + how
+	}
+	got := told(f, "lead-1")
+	if len(got) == 0 || !strings.HasPrefix(got[len(got)-1], "factory-automerge: "+vibePR) || !strings.Contains(got[len(got)-1], "merge it as the person: "+how+".") {
+		t.Fatalf("lead told %q", got)
+	}
+	if gh.did("gh pr ready") || gh.did("gh pr merge") || len(merged(t, c, "r1")) != 0 {
+		t.Fatalf("the bot marked it ready or merged it:\n%s", strings.Join(gh.calls, "\n"))
+	}
+}
+
+// A green, answered, mergeable PR is checked on main, and its lead hears
+// once that it's ready, with the command to merge it as the person: the
+// bot never marks it ready or merges it. A serious repo's PR is left
 // alone, and so is everything with auto_merge off.
 func TestAutoMergeOnGreen(t *testing.T) {
 	c, dev, f, gh := mergeWorld(t)
@@ -120,27 +139,18 @@ func TestAutoMergeOnGreen(t *testing.T) {
 		"gh api repos/column/factory-exp-base/commits/main --jq .sha",
 		"env PR=" + vibePR + " sh ../template/recipes/build-review/vibe-check.sh",
 		"gh api repos/column/factory-exp-base/commits/main --jq .sha",
-		"gh pr ready " + vibePR,
-		"gh pr merge " + vibePR + " --merge --match-head-commit head1",
 	}
 	if !slices.Equal(gh.calls, want) {
 		t.Fatalf("calls:\n%s", strings.Join(gh.calls, "\n"))
 	}
-	if m := merged(t, c, "r1"); len(m) != 1 || m[0].SHA != "head1" || m[0].PR != vibePR || !strings.Contains(m[0].Detail, "vibe-check.sh green on main at base1") {
-		t.Fatalf("merged = %+v", m)
-	}
-	if r := runOf(t, c, "r1"); r.PRState != "merged" || r.Status != "succeeded" {
-		t.Fatalf("run = %+v", r)
-	}
-	if len(told(f, "lead-1")) != 0 {
-		t.Fatalf("told the lead %q", told(f, "lead-1"))
-	}
-	// Merged: never looked at again.
+	readyTold(t, f, gh, c, "head1", true)
+	// Told for this head: only its view is read again, and nobody is told.
 	gh.calls = nil
 	autoMergeNow(t, c)
-	if len(gh.calls) != 0 {
-		t.Fatalf("calls after the merge: %q", gh.calls)
+	if len(gh.calls) != 1 || len(told(f, "lead-1")) != 1 {
+		t.Fatalf("calls after telling the lead: %q", gh.calls)
 	}
+	gh.calls = nil
 
 	shipTo(t, dev, "r2", "https://github.com/column/factory-exp-base/pull/2")
 	c.Config.AutoMerge = "off"
@@ -165,13 +175,12 @@ func TestAutoMergeRefusesUnanswered(t *testing.T) {
 		!strings.Contains(got[0], "2 review threads unresolved or ending on an unanswered Codex comment") {
 		t.Fatalf("lead told %q", got)
 	}
-	// Answered and resolved, with no new push: it merges, and a PR that
-	// isn't a draft isn't marked ready again.
+	// Answered and resolved, with no new push: the lead hears it's ready,
+	// and a PR that isn't a draft needs no gh pr ready.
 	gh.threads, gh.view.IsDraft = "0", false
+	f.reply("lead-1", "ok")
 	autoMergeNow(t, c)
-	if m := merged(t, c, "r1"); len(m) != 1 || m[0].SHA != "head1" || gh.did("gh pr ready") {
-		t.Fatalf("merged = %+v\n%s", m, strings.Join(gh.calls, "\n"))
-	}
+	readyTold(t, f, gh, c, "head1", false)
 }
 
 // A conflict gets one clean merge of main into the branch, as the bot, and
@@ -196,9 +205,7 @@ func TestAutoMergeConflict(t *testing.T) {
 	}
 	gh.view.Mergeable, gh.view.HeadRefOid = "MERGEABLE", "head2"
 	autoMergeNow(t, c)
-	if m := merged(t, c, "r1"); len(m) != 1 || m[0].SHA != "head2" {
-		t.Fatalf("merged = %+v", m)
-	}
+	readyTold(t, f, gh, c, "head2", true)
 
 	c2, _, f2, gh2 := mergeWorld(t)
 	gh2.view.Mergeable = "CONFLICTING"
@@ -235,27 +242,19 @@ func TestAutoMergeRedAndMovedBase(t *testing.T) {
 		t.Fatalf("merged on a moved base:\n%s", strings.Join(gh.calls, "\n"))
 	}
 	autoMergeNow(t, c)
-	if m := merged(t, c, "r1"); len(m) != 1 || !strings.Contains(m[0].Detail, "base2") {
-		t.Fatalf("merged = %+v", m)
-	}
+	readyTold(t, f, gh, c, "head1", true)
 }
 
-// A bot that can't mark the PR ready or merge it, as with pr_author:
-// person, tells the lead once per head, and later ticks stay quiet.
-func TestAutoMergeNoPermission(t *testing.T) {
-	for _, verb := range []string{"ready", "merge"} {
-		c, _, f, gh := mergeWorld(t)
-		gh.ghFails = map[string]string{verb: "GraphQL: Resource not accessible by integration"}
-		for range 3 {
-			autoMergeNow(t, c)
-		}
-		got := told(f, "lead-1")
-		if len(got) != 1 || !strings.HasPrefix(got[0], "factory-automerge: "+vibePR) || !strings.Contains(got[0], "Resource not accessible by integration") {
-			t.Fatalf("%s: lead told %q", verb, got)
-		}
-		if n := len(slices.DeleteFunc(slices.Clone(gh.calls), func(c string) bool { return !strings.HasPrefix(c, "gh pr "+verb) })); n != 1 || len(merged(t, c, "r1")) != 0 {
-			t.Fatalf("%s: tried %d times:\n%s", verb, n, strings.Join(gh.calls, "\n"))
-		}
+// The bot never tries to mark the PR ready or merge it, even when gh would
+// let it: the lead hears once per head, and later ticks stay quiet.
+func TestAutoMergeNeverWrites(t *testing.T) {
+	c, _, f, gh := mergeWorld(t)
+	for range 3 {
+		autoMergeNow(t, c)
+	}
+	readyTold(t, f, gh, c, "head1", true)
+	if got := told(f, "lead-1"); len(got) != 1 {
+		t.Fatalf("lead told %d times: %q", len(got), got)
 	}
 }
 
@@ -290,8 +289,8 @@ func TestAutoMergeBrakes(t *testing.T) {
 	}
 }
 
-// With auto-merge on, a vibe repo's approved PR doesn't wake the chief: the
-// conductor merges it, and the next message counts it.
+// With auto-merge on, a vibe repo's approved PR doesn't wake the chief: its
+// lead hears it's ready to merge.
 func TestChiefQuietOnAutoMerge(t *testing.T) {
 	c, dev, f, gh := mergeWorld(t)
 	addAgent(t, dev, f, "chief_of_staff", "", "chief-1")
@@ -311,7 +310,7 @@ func TestChiefQuietOnAutoMerge(t *testing.T) {
 	putNote(t, dev, "factory", "plans/x", "---\nstatus: open\n---\n")
 	notifyNow(t, c)
 	if got := told(f, "chief-1"); len(got) != 1 || !strings.Contains(got[0], "factory-notice: 1 new") ||
-		!strings.Contains(got[0], "Handled since your last wake: 2 merged, 0 retried, 0 sent to leads") {
+		!strings.Contains(got[0], "Handled since your last wake: 0 merged, 0 retried, 0 sent to leads") {
 		t.Fatalf("chief told %q", got)
 	}
 }

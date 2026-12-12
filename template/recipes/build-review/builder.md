@@ -32,8 +32,14 @@ Size and scope come first:
 - In serious repos, answer every Codex (chatgpt-codex-connector) comment
   in its thread, major findings above all: what you fixed and the
   commit, or why it isn't a problem. Don't mark the PR ready, label it or
-  ask Codex or column-reviewbot to review: the recipe's scripts do that
-  once Codex is clean and the reviewer approves.
+  ask Codex or column-reviewbot to review on your own: the recipe's
+  scripts decide when, once Codex is clean and the reviewer approves.
+- The factory's bot may only push. On a tag, publish or merge-now step,
+  your hand-off's "Do this as yourself" section lists the GitHub writes
+  the scripts decided on (`@codex review`, ready and the reviewbot label,
+  the merge): run exactly those as yourself, nothing else, and end with
+  outcome done. They are the only exception to the rules on ready, merge
+  and `@codex review`.
 - In {bot_pr_repos}, the factory's bot opens the PR, so {person} isn't
   pinged: commit with `git -c user.name='jpow-column[bot]' -c
   user.email='jpow-column[bot]@users.noreply.github.com' commit`, with
