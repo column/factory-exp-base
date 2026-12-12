@@ -66,6 +66,7 @@ import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svg
 import { RECENT, activity, fromCommand, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
 import { agentLink, nameFromTask, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import { NODE_H, NODE_W, layout } from '../lib/graph';
+import { taskSummary } from '../lib/summary';
 import {
   type WorkflowStats,
   getWorkflowStats,
@@ -1750,4 +1751,20 @@ test('telling the lead a turn stalled neither moves the run nor adds a step', ()
   const told = { run_id: run, seq: last.seq + 1, type: 'lead_stalled', data: { time: '2099-01-01T00:00:00Z', turn: 1, reason: 'time', outcome: 'told' } };
   assert.deepEqual(history([...running, told]), history(running));
   assert.deepEqual(deriveRuns([...running, told]), deriveRuns(running));
+});
+
+test('taskSummary is the first sentence of a task, its boilerplate left out', () => {
+  assert.equal(
+    taskSummary('Make the task panel usable. Repo column/factory-exp-base, base main. Draft PR; never merge or mark ready.'),
+    'Make the task panel usable.',
+  );
+  assert.equal(
+    taskSummary('Task name: tree-names. In column/factory-exp-base (base main), give the tree\'s nodes short names. Keep it small.'),
+    'Give the tree\'s nodes short names.',
+  );
+  assert.equal(taskSummary('In column/api (base main): fix the flaky\nretry test in pkg/x/y.go.\n\nThen open a PR.'), 'Fix the flaky retry test in pkg/x/y.go.');
+  assert.equal(taskSummary('Task name: bump.'), '');
+  assert.equal(taskSummary('Bump zod to 4.6.7 in app/package.json'), 'Bump zod to 4.6.7 in app/package.json');
+  const long = taskSummary(`Task name: x. ${'word '.repeat(60)}end.`);
+  assert.ok(long.length <= 120 && long.endsWith('word…'), long);
 });
