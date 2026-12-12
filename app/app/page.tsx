@@ -96,7 +96,7 @@ export default async function ChiefOfStaff({ searchParams }: { searchParams: Pro
           </p>
         ) : null}
         {link && !('open' in link) ? <LinkNotice found={link} /> : null}
-        <div className="flex min-h-0 flex-1 flex-col p-4">
+        <div className="flex min-h-0 flex-1 flex-col">
           {url ? (
             <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
           ) : (

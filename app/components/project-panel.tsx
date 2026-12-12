@@ -1,5 +1,3 @@
-import { ArrowUpRight } from 'lucide-react';
-
 import { AgentFrame } from '@/components/agent-frame';
 import { BriefCard } from '@/components/brief-card';
 import { Notebook } from '@/components/notebook';
@@ -40,26 +38,27 @@ export function ProjectPanel({
   const url = homeSession(lead?.session_id);
   return (
     <>
-      <SheetHeader className="gap-1 pr-12 pb-2">
-        <SheetTitle className="text-headline-sm">{project.name}</SheetTitle>
-        {project.brief ? <SheetDescription className="line-clamp-2">{project.brief}</SheetDescription> : null}
-        <div className="flex flex-wrap items-center gap-3 text-paragraph-sm text-muted-foreground">
-          {leadName ? <span className="flex items-center gap-1">Lead: {leadName}</span> : <span>No lead</span>}
-          {project.repo ? (
-            <a
-              href={`https://github.com/${project.repo}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-0.5 text-primary hover:underline"
-            >
-              {project.repo}
-              <ArrowUpRight className="size-3.5" />
-            </a>
-          ) : null}
-          <span className="ml-auto">
-            <RetireProject id={project.id} name={project.name} />
-          </span>
+      <SheetHeader className="gap-0.5 pr-11 pb-1">
+        <div className="flex items-center gap-2">
+          <SheetTitle className="min-w-0 flex-1 truncate text-headline-sm">{project.name}</SheetTitle>
+          <RetireProject id={project.id} name={project.name} />
         </div>
+        {project.brief ? (
+          <SheetDescription className="truncate" title={project.brief}>
+            {project.brief}
+          </SheetDescription>
+        ) : null}
+        <p className="flex min-w-0 items-center gap-1 truncate text-paragraph-sm text-muted-foreground">
+          {leadName ?? 'No lead'}
+          {project.repo ? (
+            <>
+              <span>·</span>
+              <a href={`https://github.com/${project.repo}`} target="_blank" rel="noreferrer" className="truncate hover:text-foreground">
+                {project.repo}
+              </a>
+            </>
+          ) : null}
+        </p>
       </SheetHeader>
       <PanelModes
         storageKey={`project:${project.id}`}
@@ -84,7 +83,7 @@ export function ProjectPanel({
             value: 'lead',
             label: 'Lead chat',
             body: url ? (
-              <AgentFrame key={url} href={url} title={`${project.name} lead`} fill className="min-h-0 flex-1 p-4" />
+              <AgentFrame key={url} href={url} title={`${project.name} lead`} fill className="min-h-0 flex-1" />
             ) : (
               <p className="p-4 text-paragraph-sm text-muted-foreground">
                 {lead ? 'Its lead is starting. Its chat shows here once it has a session.' : 'This project has no lead.'}
