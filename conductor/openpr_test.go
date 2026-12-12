@@ -77,8 +77,9 @@ func TestOpenPRScript(t *testing.T) {
 			pr: "https://github.com/column/factory-exp-base/pull/9", calls: list + "|" + create},
 		{name: "no title", env: []string{bots}, code: 1, calls: list},
 		{name: "no grant", env: []string{bots, "PR_TITLE=Add x", "PR_BODY=Why x"}, deny: true, code: 1, calls: list + "|" + create},
-		// The fix turn opened the PR as the person and dropped pr_title and pr_body.
-		{name: "finds the person's PR", list: open, env: []string{bots, "PR=" + open}, deny: true, pr: open, calls: list},
+		// The fix turn opened the PR as the person and dropped pr_title and pr_body:
+		// no gh call at all.
+		{name: "passes the person's PR on", list: open, env: []string{bots, "PR=" + open}, deny: true, pr: open},
 		{name: "no grant to edit", list: open, env: []string{bots, "PR_BODY=New"}, deny: true, code: 1,
 			calls: list + "|pr edit " + open + " --repo column/factory-exp-base --body New"},
 		{name: "updates the body", list: open, env: []string{bots, "PR_BODY=New"}, pr: open,
@@ -206,5 +207,23 @@ func TestHandoffOpenPRFailed(t *testing.T) {
 	in.Scripts[0].Tail = "no open PR for factory/r1, and the builder reported no pr_title"
 	if got := Handoff(in, "m", "Charles Yu", nil, nil); strings.Contains(got, "## Open the PR yourself") {
 		t.Fatalf("hand-off after another failure:\n%s", got)
+	}
+}
+
+// A script that decided on GitHub writes leaves them, as factory-do:
+// lines, to the next builder turn, which makes them as the person.
+func TestHandoffActions(t *testing.T) {
+	in := provider.Handoff{Run: "r1", Role: "builder", Access: "write", Outcomes: []string{"done"},
+		Workspace: provider.Workspace{Repo: "column/column", Branch: "factory/r1"},
+		Scripts: []provider.ScriptRun{{State: "merge", Outcome: "merge-now",
+			Tail: "cyu labeled it factory-merge-ok: the builder merges\nfactory-do: gh pr merge " + seriousPR + " --squash --match-head-commit abc123\noutcome: merge-now"}}}
+	got := Handoff(in, "m", "Charles Yu", nil, nil)
+	if !strings.Contains(got, "## Do this as yourself") || !strings.Contains(got, "```sh\ngh pr merge "+seriousPR+" --squash --match-head-commit abc123\n```") ||
+		strings.Contains(got, "never merge anything") {
+		t.Fatalf("hand-off after merge-now:\n%s", got)
+	}
+	in.Scripts[0].Tail = "column-reviewbot approved abc123\noutcome: awaiting-merge"
+	if got := Handoff(in, "m", "Charles Yu", nil, nil); strings.Contains(got, "Do this as yourself") || !strings.Contains(got, "never merge anything") {
+		t.Fatalf("hand-off with nothing to do:\n%s", got)
 	}
 }

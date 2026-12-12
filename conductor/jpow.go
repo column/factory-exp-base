@@ -1,6 +1,7 @@
 package conductor
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -212,6 +213,19 @@ type JPow struct {
 	scans map[string]*scan // by handle id: how far Wait has read, kept between passes
 }
 
+// SetConfig fills in the hand-offs' vibe repos and revert window from
+// factory.yaml. Each pass calls it, while earlier passes' starts may still
+// be sending.
+func (j *JPow) SetConfig(cfg Config) {
+	vibe := cmp.Or(strings.Join(cfg.VibeRepos, ", "), "no repo")
+	botPR := cmp.Or(strings.Join(cfg.BotPRRepos(), ", "), "no repo")
+	vars := map[string]string{"revert_window": RevertWindowText(cfg), "vibe_repos": vibe,
+		"bot_pr_repos": botPR, "bot_repos": vibe} // the old name, in recipes from before vibe_repos
+	j.mu.Lock()
+	j.Vars, j.VibeRepos = vars, cfg.BotPRRepos()
+	j.mu.Unlock()
+}
+
 // jpowTurn is a jpow handle's data.
 type jpowTurn struct {
 	Session  string   `json:"session"`
@@ -265,7 +279,10 @@ func (j *JPow) Resume(ctx context.Context, session string, in provider.Handoff) 
 func (j *JPow) send(ctx context.Context, session, since string, in provider.Handoff) (provider.Handle, error) {
 	t := jpowTurn{Session: session, Since: since, Outcomes: in.Outcomes,
 		Marker: fmt.Sprintf("%s%s/%d/%s", markerPrefix, in.Run, in.Turn, nonce())}
-	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, j.Vars, j.VibeRepos)); err != nil {
+	j.mu.Lock()
+	vars, vibe := j.Vars, j.VibeRepos
+	j.mu.Unlock()
+	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, vars, vibe)); err != nil {
 		return provider.Handle{}, fmt.Errorf("send the hand-off to %s: %w", session, err)
 	}
 	data, _ := json.Marshal(t)

@@ -9,7 +9,9 @@
 # fix turn opens the draft PR as the person. Only a failed read of GitHub
 # (gh pr list) exits 2 and escalates. In other repos, or everywhere when
 # factory.yaml's pr_author is person ($FACTORY_PR_AUTHOR), the builder
-# opened the PR itself, and this passes its $PR on to the next step.
+# opened the PR itself, and this passes its $PR on to the next step. So
+# does a run with a PR and no pr_title or pr_body from the builder, as after an
+# open-pr: fallback: the bot never edits a PR the person opened.
 set -u
 # cant says why the bot couldn't open or update the PR, and sends the
 # builder back to open it as the person.
@@ -17,12 +19,12 @@ cant() {
 	echo "open-pr: the bot couldn't open the PR ($(echo "$1" | tr '\n' ' ' | sed 's/ *$//')); open the draft PR yourself with gh as the person, using your pr_title and pr_body, then report the PR URL as pr and omit pr_title/pr_body"
 	exit 1
 }
-[ "${FACTORY_PR_AUTHOR:-bot}" != person ] &&
+[ "${FACTORY_PR_AUTHOR:-bot}" != person ] && { [ -z "${PR:-}" ] || [ -n "${PR_TITLE:-}${PR_BODY:-}" ]; } &&
 case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
 *" ${LOOP_REPO:-} "*) [ -n "${LOOP_REPO:-}" ] ;;
 *) false ;;
 esac || {
-	echo "${LOOP_REPO:-the repo} gets no bot PR (not in vibe_repos, or pr_author is person): the builder opens its own PR"
+	echo "${LOOP_REPO:-the repo} gets no bot PR (not in vibe_repos, pr_author is person, or the builder opened it): the builder opens its own PR"
 	if [ -n "${PR:-}" ]; then
 		echo "pr: $PR"
 	fi

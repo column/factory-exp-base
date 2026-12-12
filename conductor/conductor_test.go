@@ -583,3 +583,49 @@ func TestEngineFailedWithoutDeploys(t *testing.T) {
 		t.Fatalf("updates = %v", err)
 	}
 }
+
+// A watcher lives for days: a change to factory.yaml's vibe_repos or
+// pr_author reaches script turns and hand-offs on the next pass, with no
+// restart. Here codex-clean.sh treats column/factory-exp-base as serious
+// until vibe_repos lists it, and then skips.
+func TestConfigAppliesNextPass(t *testing.T) {
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"gh $* as the bot\" >&2\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	codex, _ := filepath.Abs("../template/recipes/build-review/codex-clean.sh")
+	repo := slowRepo(t, "echo author=$FACTORY_PR_AUTHOR; PR="+vibePR+" sh "+codex+" 2>&1 || true")
+	yaml := func(s string) { os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+s), 0o644) }
+	c, dev, out := newConductor(t, repo)
+	c.JPow = &JPow{}
+	tail := func(run string) string {
+		events, err := c.App.Events(context.Background(), run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			if ev.Type == runner.TurnFinished && ev.Result != nil {
+				return ev.Result.Tail
+			}
+		}
+		t.Fatalf("no script turn in %s\n%s", run, out)
+		return ""
+	}
+
+	yaml("vibe_repos: [column/factory-exp-cyu]\n")
+	first, _ := dev.AddRequest("start", "", map[string]string{"recipe": "slow", "task": "x"})
+	tick(t, c)
+	if got := tail(first.RunID); !strings.Contains(got, "author=bot") || !strings.Contains(got, "gh pr view") {
+		t.Fatalf("before the change:\n%s", got)
+	}
+
+	yaml("vibe_repos: [column/factory-exp-base, column/factory-exp-cyu]\npr_author: person\n")
+	second, _ := dev.AddRequest("start", "", map[string]string{"recipe": "slow", "task": "y"})
+	tick(t, c)
+	if got := tail(second.RunID); !strings.Contains(got, "author=person") || !strings.Contains(got, "column/factory-exp-base is a vibe repo: no Codex stage") ||
+		strings.Contains(got, "gh ") {
+		t.Fatalf("after the change:\n%s", got)
+	}
+	if c.JPow.Vars["vibe_repos"] != "column/factory-exp-base, column/factory-exp-cyu" || c.JPow.Vars["bot_pr_repos"] != "no repo" || c.JPow.VibeRepos != nil {
+		t.Fatalf("hand-offs: %v, %v", c.JPow.Vars, c.JPow.VibeRepos)
+	}
+}

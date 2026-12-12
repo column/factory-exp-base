@@ -40,7 +40,8 @@
           "on": {
             "fail": "fix",
             "ok": "review",
-            "skip": "review"
+            "skip": "review",
+            "tag": "tag"
           }
         },
         {
@@ -63,8 +64,18 @@
           "on": {
             "awaiting-merge": "awaiting-merge",
             "fail": "checks",
+            "merge-now": "merge-now",
             "merged": "done"
           }
+        },
+        {
+          "name": "merge-now",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "done": "merge"
+          },
+          "actor": "builder"
         },
         {
           "name": "open-pr",
@@ -76,11 +87,20 @@
           }
         },
         {
+          "name": "publish",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "done": "reviewbot"
+          },
+          "actor": "builder"
+        },
+        {
           "name": "ready",
           "kind": "script",
           "max": 3,
           "on": {
-            "ok": "reviewbot",
+            "publish": "publish",
             "skip": "done"
           }
         },
@@ -102,6 +122,15 @@
             "fail": "fix",
             "ok": "merge"
           }
+        },
+        {
+          "name": "tag",
+          "kind": "agent",
+          "max": 5,
+          "on": {
+            "done": "codex-clean"
+          },
+          "actor": "builder"
         },
         {
           "name": "you",
