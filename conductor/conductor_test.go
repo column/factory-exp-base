@@ -594,7 +594,9 @@ func TestConfigAppliesNextPass(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	codex, _ := filepath.Abs("../template/recipes/build-review/codex-clean.sh")
 	repo := slowRepo(t, "echo author=$FACTORY_PR_AUTHOR merge=$FACTORY_VIBE_MERGE; PR="+vibePR+" sh "+codex+" 2>&1 || true")
-	yaml := func(s string) { os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+s), 0o644) }
+	yaml := func(s string) {
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+s), 0o644)
+	}
 	c, dev, out := newConductor(t, repo)
 	c.JPow = &JPow{}
 	tail := func(run string) string {
