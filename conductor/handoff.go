@@ -72,6 +72,13 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 	if n := len(in.Scripts); n > 0 && openPRFailed(in.Scripts[n-1].Tail) {
 		p("## Open the PR yourself\n\nThe factory's bot couldn't open the pull request. Open it as a draft yourself with gh, using your pr_title and pr_body, then report its URL as \"pr\" and leave out pr_title and pr_body. Do nothing else this turn: the next open-pr pass finds your PR.\n\n")
 	}
+	var do []string
+	if n := len(in.Scripts); n > 0 {
+		do = actions(in.Scripts[n-1].Tail)
+	}
+	if len(do) > 0 {
+		p("## Do this as yourself\n\nThe factory's bot may only push, so the last check left these GitHub writes to you. Run them with your gh, as %s, exactly as written, and nothing else this turn: no commits, no other comments. They are the one exception to the rules below. If one fails, end the turn as stuck with its error; otherwise end it with outcome done.\n\n```sh\n%s\n```\n\n", person, strings.Join(do, "\n"))
+	}
 	if in.Note != "" {
 		from := person
 		if in.NoteBy != "" {
@@ -86,7 +93,7 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 		p("- Push %s. Never push to any other branch.\n", ws.Branch)
 		if slices.Contains(branchRepos, ws.Repo) {
 			p("- Open no pull request, and never push to main or merge anything.\n")
-		} else {
+		} else if len(do) == 0 {
 			p("- Open draft pull requests only. Never mark one ready for review, and never merge anything.\n")
 		}
 	} else {
@@ -113,6 +120,21 @@ func openPRFailed(tail string) bool {
 		}
 	}
 	return false
+}
+
+// actionPrefix starts each line of a script's output that is a GitHub write
+// for the next agent turn to make as the person: the bot only decides.
+const actionPrefix = "factory-do: "
+
+// actions are the factory-do: commands in a script's output.
+func actions(tail string) []string {
+	var do []string
+	for _, l := range strings.Split(tail, "\n") {
+		if c, ok := strings.CutPrefix(strings.TrimSpace(l), actionPrefix); ok {
+			do = append(do, c)
+		}
+	}
+	return do
 }
 
 func fields(f map[string]string) string {

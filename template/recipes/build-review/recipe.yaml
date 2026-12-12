@@ -5,7 +5,9 @@
 # Codex must be clean first, and once approved the scripts mark the PR
 # ready, label it for column-reviewbot, wait for its approval, and merge
 # only with the person's OK for this PR; without it the task ends at
-# awaiting-merge. Vibe repos skip codex-clean and ready.
+# awaiting-merge. Vibe repos skip codex-clean and ready. The bot only
+# pushes: the scripts decide, and each GitHub write (the @codex review tag,
+# ready and the label, the merge) is a builder turn, as the person.
 name: build-review
 description: >-
   Make one code change and get it reviewed: a builder opens a draft PR on the
@@ -21,11 +23,14 @@ states:
   build:     {actor: builder, next: open-pr}
   open-pr:   {run: 'sh recipe/open-pr.sh', timeout: 5m, on: {ok: checks, fail: fix}, max: 7}
   checks:    {run: 'sh recipe/checks.sh', timeout: 60m, on: {ok: codex-clean, fail: fix}, max: 5}
-  codex-clean: {run: 'sh recipe/codex-clean.sh', timeout: 30m, on: {ok: review, skip: review, fail: fix}, max: 5}
+  codex-clean: {run: 'sh recipe/codex-clean.sh', timeout: 30m, on: {ok: review, skip: review, tag: tag, fail: fix}, max: 5}
   review:    {actor: reviewer, on: {approve: ready, changes: fix}, max: 3}
-  ready:     {run: 'sh recipe/ready.sh', timeout: 5m, on: {ok: reviewbot, skip: done}, max: 3}
+  ready:     {run: 'sh recipe/ready.sh', timeout: 5m, on: {publish: publish, skip: done}, max: 3}
   reviewbot: {run: 'sh recipe/reviewbot.sh', timeout: 40m, on: {ok: merge, fail: fix}, max: 3}
-  merge:     {run: 'sh recipe/merge.sh', timeout: 5m, on: {merged: done, awaiting-merge: awaiting-merge, fail: checks}, max: 3}
+  merge:     {run: 'sh recipe/merge.sh', timeout: 5m, on: {merged: done, merge-now: merge-now, awaiting-merge: awaiting-merge, fail: checks}, max: 3}
+  tag:       {actor: builder, next: codex-clean, max: 5}
+  publish:   {actor: builder, next: reviewbot, max: 3}
+  merge-now: {actor: builder, next: merge, max: 3}
   fix:       {actor: builder, next: open-pr}
   you:       {actor: human, on: {go: build, drop: cancelled}}
   done:      {final: succeeded}

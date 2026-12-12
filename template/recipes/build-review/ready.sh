@@ -1,8 +1,10 @@
 #!/bin/sh
-# The ready step, for serious repos: marks $PR ready for review and labels
-# it reviewbot, which column-reviewbot approves on. A reviewbot label left
-# from an earlier round comes off first, so the bot looks again. Vibe repos
-# are done once reviewed, so they skip it with "outcome: skip".
+# The ready step, for serious repos: decides how $PR gets marked ready for
+# review and labeled reviewbot, which column-reviewbot approves on, and
+# ends with "outcome: publish": the builder runs its factory-do: lines as
+# the person, since the bot may only push. A reviewbot label left from an
+# earlier round comes off first, so the bot looks again. Vibe repos are
+# done once reviewed, so they skip it with "outcome: skip".
 set -u
 repo=$(echo "${PR:-}" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')
 case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
@@ -14,11 +16,12 @@ case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
 esac
 now=$(gh pr view "$PR" --json isDraft,labels --jq '"\(.isDraft) \(any(.labels[]; .name == "reviewbot"))"') || exit 2
 set -- $now
+echo "$PR is approved: the builder marks it ready for review and labels it reviewbot"
 if [ "$1" = true ]; then
-	gh pr ready "$PR" >/dev/null || exit 2
+	echo "factory-do: gh pr ready $PR"
 fi
 if [ "$2" = true ]; then
-	gh pr edit "$PR" --remove-label reviewbot >/dev/null || exit 2
+	echo "factory-do: gh pr edit $PR --remove-label reviewbot"
 fi
-gh pr edit "$PR" --add-label reviewbot >/dev/null || exit 2
-echo "$PR: ready for review, labeled reviewbot"
+echo "factory-do: gh pr edit $PR --add-label reviewbot"
+echo "outcome: publish"

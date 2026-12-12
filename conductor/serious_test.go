@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,18 @@ const (
 	headView  = `{"headRefOid":"` + headSHA + `"}`
 )
 
-// tagged is the conductor's @codex review comment for sha.
+// ghWrites are the gh calls that write to GitHub: the bot may only push.
+func ghWrites(calls string) []string {
+	var w []string
+	for _, l := range strings.Split(calls, "\n") {
+		if regexp.MustCompile(`^pr (comment|ready|edit|merge|create|review|close)\b|^api .*(-X|--method) *(POST|PATCH|PUT|DELETE)|^label `).MatchString(l) {
+			w = append(w, l)
+		}
+	}
+	return w
+}
+
+// tagged is the builder's @codex review comment for sha.
 func tagged(sha string) string {
 	return `{"id":50,"user":` + jpowUser + `,"created_at":"2026-12-12T02:00:00Z","body":"@codex review\n\n<!-- factory: head ` + sha + ` -->","html_url":"t"}`
 }
@@ -39,7 +51,7 @@ func TestCodexCleanScript(t *testing.T) {
 		env      []string
 		code     int
 		want     string
-		tags     int // @codex review comments posted
+		tags     int // factory-do: lines asking the builder to tag Codex
 	}{
 		{"an unanswered inline comment", map[string]string{"comments": `[]`, "rcomments": `[` + inline + `]`, "reviews": `[` + oldReview + `]`},
 			nil, 1, "unanswered: u1", 0},
@@ -57,20 +69,20 @@ func TestCodexCleanScript(t *testing.T) {
 			nil, 1, "major: r9", 0},
 		{"a later clean review of the same head", map[string]string{"comments": `[]`, "rcomments": `[` + p1 + `,` + p1reply + `]`,
 			"reviews": `[` + majorReview + `,` + strings.Replace(cleanReview, `"id":9`, `"id":10`, 1) + `]`}, nil, 0, "no major issues", 0},
-		{"tagged, then a clean comment", map[string]string{"comments.1": `[]`, "comments": `[` + tagged(headSHA) + `,` + topLevel + `]`, "rcomments": `[]`, "reviews": `[]`},
-			[]string{"CODEX_WAIT=30"}, 0, "no major issues", 1},
+		{"tagged, then a clean comment", map[string]string{"comments.1": `[` + tagged(headSHA) + `]`, "comments": `[` + tagged(headSHA) + `,` + topLevel + `]`,
+			"reactions": `[]`, "rcomments": `[]`, "reviews": `[]`}, []string{"CODEX_WAIT=30"}, 0, "no major issues", 0},
 		{"Codex's thumbs-up on the tag", map[string]string{"comments": `[` + tagged(headSHA) + `]`, "rcomments": `[]`, "reviews": `[]`,
 			"reactions": `[{"content":"+1","user":` + codexUser + `}]`}, nil, 0, "no major issues", 0},
 		{"someone else's thumbs-up", map[string]string{"comments": `[` + tagged(headSHA) + `]`, "rcomments": `[]`, "reviews": `[]`,
 			"reactions": `[{"content":"+1","user":` + jpowUser + `}]`}, nil, 0, "Codex didn't review " + headSHA, 0},
 		{"the head moves", map[string]string{"view.2": `{"headRefOid":"def456"}`, "comments": `[]`, "rcomments": `[]`, "reviews": `[` + cleanReview + `]`},
 			nil, 0, "the head moved from " + headSHA + " to def456: checking again", 0},
-		{"no answer: tags once and passes", map[string]string{"comments": `[]`, "rcomments": `[]`, "reviews": `[]`},
-			nil, 0, "Codex didn't review " + headSHA, 1},
+		{"untagged: the builder tags it", map[string]string{"comments": `[]`, "rcomments": `[]`, "reviews": `[]`},
+			[]string{"CODEX_WAIT=30"}, 0, "outcome: tag", 1},
 		{"already tagged on this head", map[string]string{"comments": `[` + tagged(headSHA) + `]`, "reactions": `[]`, "rcomments": `[]`, "reviews": `[]`},
 			nil, 0, "Codex didn't review " + headSHA, 0},
 		{"tagged on an older head", map[string]string{"comments": `[` + tagged("old") + `]`, "rcomments": `[]`, "reviews": `[]`},
-			nil, 0, "asked Codex to review " + headSHA, 1},
+			nil, 0, "outcome: tag", 1},
 		{"a vibe repo", nil, []string{"PR=" + vibePR}, 0, "outcome: skip", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -83,11 +95,12 @@ func TestCodexCleanScript(t *testing.T) {
 			if code != c.code || !strings.Contains(out, c.want) {
 				t.Fatalf("exit %d, want %d and %q\n%s", code, c.code, c.want, out)
 			}
-			if n := strings.Count(calls, "pr comment"); n != c.tags {
-				t.Fatalf("%d @codex review comments, want %d:\n%s", n, c.tags, calls)
+			if w := ghWrites(calls); len(w) > 0 {
+				t.Fatalf("the bot wrote to GitHub: %q", w)
 			}
-			if c.tags > 0 && !strings.Contains(calls, "@codex review") {
-				t.Fatalf("no @codex review in:\n%s", calls)
+			tag := "factory-do: gh pr comment " + seriousPR + " --body '@codex review <!-- factory: head " + headSHA + " -->'"
+			if n := strings.Count(out, tag); n != c.tags {
+				t.Fatalf("%d tags for the builder, want %d:\n%s", n, c.tags, out)
 			}
 		})
 	}
@@ -95,13 +108,14 @@ func TestCodexCleanScript(t *testing.T) {
 
 func TestReadyScript(t *testing.T) {
 	code, out, calls := runChecks(t, "build-review/ready.sh", map[string]string{"view": `{"isDraft":true,"labels":[]}`}, "PR="+seriousPR, vibeEnv)
-	if code != 0 || !strings.Contains(calls, "pr ready "+seriousPR) || !strings.Contains(calls, "pr edit "+seriousPR+" --add-label reviewbot") ||
-		strings.Contains(calls, "--remove-label") {
+	want := "factory-do: gh pr ready " + seriousPR + "\nfactory-do: gh pr edit " + seriousPR + " --add-label reviewbot\noutcome: publish"
+	if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), want) || len(ghWrites(calls)) > 0 {
 		t.Fatalf("a draft: exit %d\n%s\n%s", code, out, calls)
 	}
 	// A second round: already ready, the label comes off and back on.
 	code, out, calls = runChecks(t, "build-review/ready.sh", map[string]string{"view": `{"isDraft":false,"labels":[{"name":"reviewbot"}]}`}, "PR="+seriousPR, vibeEnv)
-	if code != 0 || strings.Contains(calls, "pr ready") || !strings.Contains(calls, "--remove-label reviewbot\npr edit "+seriousPR+" --add-label reviewbot") {
+	want = "factory-do: gh pr edit " + seriousPR + " --remove-label reviewbot\nfactory-do: gh pr edit " + seriousPR + " --add-label reviewbot\noutcome: publish"
+	if code != 0 || strings.Contains(out, "pr ready") || !strings.HasSuffix(strings.TrimSpace(out), want) || len(ghWrites(calls)) > 0 {
 		t.Fatalf("a labeled PR: exit %d\n%s\n%s", code, out, calls)
 	}
 	code, out, calls = runChecks(t, "build-review/ready.sh", nil, "PR="+vibePR, vibeEnv)
@@ -126,9 +140,9 @@ func TestReviewbotScript(t *testing.T) {
 		{"a dismissed approval", `[` + review("APPROVED", headSHA) + `,` + review("DISMISSED", headSHA) + `]`, 2, "column-reviewbot didn't review " + headSHA},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			code, out, _ := runChecks(t, "build-review/reviewbot.sh", map[string]string{"view": headView, "reviews": c.reviews},
+			code, out, calls := runChecks(t, "build-review/reviewbot.sh", map[string]string{"view": headView, "reviews": c.reviews},
 				"PR="+seriousPR, "REVIEWBOT_WAIT=0")
-			if code != c.code || !strings.Contains(out, c.want) {
+			if code != c.code || !strings.Contains(out, c.want) || len(ghWrites(calls)) > 0 {
 				t.Fatalf("exit %d, want %d and %q\n%s", code, c.code, c.want, out)
 			}
 		})
@@ -151,10 +165,11 @@ func TestMergeScript(t *testing.T) {
 		reviews                 string // column-reviewbot's, approved on the head unless set
 	}{
 		{"the person's label", `[{"event":"labeled","label":{"name":"reviewbot"},"actor":{"login":"x"}},` + labeled("labeled", "cyu") + `]`, "",
-			0, "merged " + seriousPR + ": cyu labeled it factory-merge-ok", ""},
+			0, "cyu labeled it factory-merge-ok: the builder merges", ""},
 		{"a bot's label", `[` + labeled("labeled", "jpow-column[bot]") + `]`, "", 0, "outcome: awaiting-merge", ""},
 		{"a label taken off", `[` + labeled("labeled", "cyu") + `,` + labeled("unlabeled", "cyu") + `]`, "", 0, "outcome: awaiting-merge", ""},
-		{"an answer that OKs it", `[]`, "echo 'ok to merge'", 0, "merged " + seriousPR + ": ok to merge", ""},
+		{"an answer that OKs it", `[]`, "echo 'ok to merge'", 0, "ok to merge: the builder merges", ""},
+		{"merged by the builder", `[]`, "exit 1", 0, "outcome: merged", ""},
 		{"no OK anywhere", `[]`, "exit 1", 0, "outcome: awaiting-merge", ""},
 		{"the app fails", `[]`, "exit 2", 2, "", ""},
 		{"the head moved past the approval", `[` + labeled("labeled", "cyu") + `]`, "", 1, "approval doesn't hold for " + headSHA,
@@ -167,13 +182,20 @@ func TestMergeScript(t *testing.T) {
 				os.WriteFile(filepath.Join(dir, "conductor"), []byte("#!/bin/sh\n"+c.conductor+"\n"), 0o755)
 				env = append(env, "FACTORY_CONDUCTOR="+filepath.Join(dir, "conductor"))
 			}
-			code, out, calls := runChecksIn(t, dir, os.Getenv("PATH"), "build-review/merge.sh", map[string]string{"view": headView, "events": c.events, "reviews": cmp.Or(c.reviews, approved)}, env...)
+			view := headView
+			if c.name == "merged by the builder" {
+				view = `{"state":"MERGED","headRefOid":"` + headSHA + `"}`
+			}
+			code, out, calls := runChecksIn(t, dir, os.Getenv("PATH"), "build-review/merge.sh", map[string]string{"view": view, "events": c.events, "reviews": cmp.Or(c.reviews, approved)}, env...)
 			if code != c.code || !strings.Contains(out, c.want) {
 				t.Fatalf("exit %d, want %d and %q\n%s", code, c.code, c.want, out)
 			}
-			merged := strings.Contains(calls, "pr merge "+seriousPR+" --squash --match-head-commit "+headSHA)
-			if merged != strings.Contains(out, "outcome: merged") {
-				t.Fatalf("merged %v:\n%s\n%s", merged, out, calls)
+			if w := ghWrites(calls); len(w) > 0 {
+				t.Fatalf("the bot wrote to GitHub: %q", w)
+			}
+			merge := strings.Contains(out, "factory-do: gh pr merge "+seriousPR+" --squash --match-head-commit "+headSHA+"\n")
+			if merge != strings.HasSuffix(strings.TrimSpace(out), "outcome: merge-now") {
+				t.Fatalf("merge %v:\n%s\n%s", merge, out, calls)
 			}
 		})
 	}

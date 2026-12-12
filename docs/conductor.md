@@ -640,21 +640,25 @@ open PR, in order:
 4. **Checks.** `recipes/build-review/vibe-check.sh` passes on the PR merged
    onto its base, and the base's sha is the same after it as before.
    When the base moved, a later tick checks again.
-5. **Merge.** `gh pr ready`, then `gh pr merge --merge --match-head-commit
-   <head>`: a real merge, never a squash. It is recorded as a `pr_merged`
-   event of kind `auto_merged`, with the head's sha and the base it was
-   checked on, so the PR check stops and the chief's next message counts it.
+5. **Ready.** The bot may only push: it never marks a PR ready or merges
+   it. The lead hears once per head that the PR is ready, with the
+   command to run as the person: `gh pr ready` (for a draft), then
+   `gh pr merge --merge --match-head-commit <head>`.
 
-Anything that stops it at 2 to 5 goes to the project's lead once per head,
-as `factory-automerge: <pr>`, with the reason and the last 20 lines of
+Each of 2 to 5 goes to the project's lead once per head, as
+`factory-automerge: <pr>`, with the reason and the last 20 lines of
 output, recorded as a `lead_stalled` event with reason `automerge` (the app
-folds both event kinds without moving the run). A failed check, an
-unclean conflict or a ready or merge the bot isn't allowed to make (as
-with `pr_author: person`, whose drafts the bot can't edit) isn't looked at
-again until a push makes a new head;
-review threads are read again each tick, since resolving one pushes
-nothing. A lead pushes a fix or starts an integrate task. A PR already out
-of draft isn't marked ready again.
+folds it without moving the run). A failed check, an unclean conflict or a
+ready PR isn't looked at again until a push makes a new head; review
+threads are read again each tick, since resolving one pushes nothing. A
+lead pushes a fix, starts an integrate task, or merges.
+
+In build-review, the scripts decide and builder turns write: codex-clean
+ends with `tag`, ready with `publish` and merge with `merge-now`, each with
+`factory-do:` lines that the next builder turn's hand-off tells it to run
+as the person (the `@codex review` tag, ready and the reviewbot label, the
+merge). The conductor reads factory.yaml again each pass, so a watcher
+applies a change to `vibe_repos` or `pr_author` without a restart.
 
 ### Branch mode: no PRs
 

@@ -233,7 +233,8 @@ type Conductor struct {
 	// Config is the person's factory.yaml. Its mandate setting starts the
 	// daily mandate run.
 	Config Config
-	// ScriptEnv is added to the environment of every script turn.
+	// ScriptEnv is added to the environment of every script turn, with
+	// what Config says of vibe_repos and pr_author (scriptEnv).
 	ScriptEnv []string
 	// Now is the clock, for tests; nil is time.Now.
 	Now func() time.Time
@@ -365,6 +366,7 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	if err := c.flushStarts(); err != nil {
 		errs = append(errs, err)
 	}
+	c.reload()
 	recipes, infos, rerrs := c.recipes()
 	errs = append(errs, rerrs...)
 	roles := c.roles()
@@ -777,6 +779,28 @@ func (c *Conductor) snapshot(run string, rec *recipe.Recipe) error {
 	return os.Rename(tmp, dst)
 }
 
+// reload reads factory.yaml again, so a watcher that lives for days applies
+// a change to vibe_repos or pr_author on its next pass: in script turns'
+// environment and in hand-offs. A factory.yaml that doesn't load keeps the
+// last one.
+func (c *Conductor) reload() {
+	cfg, err := LoadConfig(c.Repo)
+	if err != nil {
+		return
+	}
+	c.Config = cfg
+	if c.JPow != nil {
+		c.JPow.SetConfig(cfg)
+	}
+}
+
+// scriptEnv is ScriptEnv with the repos whose PRs the bot opens, from Config.
+func (c *Conductor) scriptEnv() []string {
+	vibe := strings.Join(c.Config.VibeRepos, " ")
+	return append(slices.Clip(c.ScriptEnv), "FACTORY_VIBE_REPOS="+vibe, "FACTORY_BOT_REPOS="+vibe,
+		"FACTORY_PR_AUTHOR="+c.Config.PRAuthor, "FACTORY_VIBE_MERGE="+c.Config.VibeMerge)
+}
+
 // runner opens a run with its own copy of its recipe. Shell turns run in the
 // run's directory, where the recipe's scripts are under recipe/; the
 // conductor never checks out the work repo.
@@ -787,7 +811,7 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 		return nil, err
 	}
 	local := provider.Local{Home: c.State, RunDir: dir, Workdir: dir}
-	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local, Env: c.ScriptEnv}}
+	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local, Env: c.scriptEnv()}}
 	if c.JPow != nil {
 		providers["jpow"] = c.JPow
 	}

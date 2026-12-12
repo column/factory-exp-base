@@ -242,7 +242,17 @@ func TestCommitAll(t *testing.T) {
 	}
 }
 
+// unsetEnv clears names for the test, as a gate that runs these tests
+// may export PR, and fields never replace the process's own variables.
+func unsetEnv(t *testing.T, names ...string) {
+	for _, n := range names {
+		t.Setenv(n, "") // restored after the test
+		os.Unsetenv(n)
+	}
+}
+
 func TestShellEnv(t *testing.T) {
+	unsetEnv(t, "PR", "LOOP_NOTE")
 	l, ws := newRepo(t)
 	ws.Head = ws.Base
 	pr := "https://github.com/column/x/pull/7"
@@ -279,6 +289,7 @@ func TestShellRunnerEnv(t *testing.T) {
 }
 
 func TestFieldEnvRefusesRiskyNames(t *testing.T) {
+	unsetEnv(t, "PR", "REVIEW_URL")
 	env := fieldEnv(map[string]string{
 		"pr": "7", "review_url": "u",
 		"git_config_count": "1", "git_config_key_0": "core.fsmonitor", "ld_preload": "x",
