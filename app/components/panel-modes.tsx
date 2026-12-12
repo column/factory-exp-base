@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import { Kbd } from '@/components/ui/kbd';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 export type Mode = { value: string; label: string; body: React.ReactNode };
@@ -62,9 +61,8 @@ export function PanelModes({ modes, storageKey, initial }: { modes: Mode[]; stor
       <Tabs value={mode} onValueChange={pick} className="border-b px-4 py-2">
         <TabsList variant="line" className="h-7">
           {modes.map((m, i) => (
-            <TabsTrigger key={m.value} value={m.value} className="gap-1.5">
+            <TabsTrigger key={m.value} value={m.value} title={String(i + 1)}>
               {m.label}
-              <Kbd className="hidden sm:inline-flex">{i + 1}</Kbd>
             </TabsTrigger>
           ))}
         </TabsList>

@@ -59,7 +59,7 @@ import {
   patchNote,
   putNote,
 } from '../lib/api';
-import { status as briefStatus, parseBrief } from '../lib/brief';
+import { status as briefStatus, glance, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
 import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
@@ -933,6 +933,23 @@ test('briefs: labelled lines, and a one-line status that leads with what the per
   assert.deepEqual(briefStatus('Needs you: nothing\nNeeds you: a call on Ops'), { text: 'a call on Ops', you: true }, 'any of several lines');
   assert.deepEqual(briefStatus('just a line'), { text: 'just a line', you: false });
   assert.equal(briefStatus(''), undefined);
+});
+
+test('glance: what needs the person first, then what is going on', () => {
+  const runs = [
+    { run_id: 'a', name: 'fix-ach', status: 'running' },
+    { run_id: 'b', name: 'add-r10', status: 'waiting' },
+    { run_id: 'c', name: 'old', status: 'succeeded' },
+    { run_id: 'd', name: 'docs', status: 'running' },
+  ];
+  assert.deepEqual(glance('Now: backfilling\nNeeds you: a yes on R10s', runs), {
+    need: 'a yes on R10s',
+    waiting: [{ run_id: 'b', name: 'add-r10' }],
+    now: 'backfilling',
+    counts: '2 running · 1 waiting',
+  });
+  assert.deepEqual(glance('Needs you: nothing\nGoal: x', []), { need: undefined, waiting: [], now: undefined, counts: '' });
+  assert.equal(glance(undefined, runs.slice(0, 1)).counts, '1 running');
 });
 
 test('the tree shows each brief in a line, and a brief that needs the person marks its node', async () => {
