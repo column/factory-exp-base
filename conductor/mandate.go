@@ -272,8 +272,8 @@ type Brief struct {
 // The agent's hand-off keeps a script's last 40 lines, so the brief stays
 // under that.
 const (
-	briefInterventions = 20
-	briefPRs           = 8
+	briefInterventions = 12
+	briefPRs           = 6
 )
 
 // Write prints the brief. It fails only when the interventions can't be
@@ -309,8 +309,8 @@ func (b Brief) Write(ctx context.Context, out io.Writer) error {
 			p("- %s", ivLine(iv))
 		}
 	}
-	p("")
 	b.writePRs(ctx, out, weight)
+	b.writeRetro(ctx, out)
 	return nil
 }
 

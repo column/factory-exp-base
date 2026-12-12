@@ -25,7 +25,7 @@ const usage = `usage:
   conductor watch [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-every DURATION]
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor check [-repo DIR]
-  conductor mandate brief|gate
+  conductor mandate brief|housekeeping-check|gate
   conductor request [-state DIR] [-task-repo OWNER/NAME] [-task-base BRANCH] start <recipe> <task>
   conductor request [-state DIR] answer <run> <outcome> [note]
   conductor request [-state DIR] stop <run> [note]
@@ -41,10 +41,11 @@ check loads every recipe and agent role in -repo the way a tick reads them,
 lists them, and fails when one doesn't load.
 
 mandate runs a step of the daily mandate recipe, as its scripts do: brief
-prints the last day's interventions and the mandate's own recent PRs, and
-gate checks the PR the run opened. The conductor gives script turns what they
+prints the last day's interventions, the mandate's own recent PRs and what the
+retro reads, housekeeping-check checks the actions logged in the day's retro
+doc, and gate checks the PR the run opened. The conductor gives script turns what they
 need in FACTORY_CONDUCTOR, FACTORY_REPO_DIR, FACTORY_STATE and FACTORY_DEV.
-gate exits 1 when the run broke a rule, and both exit 2 when they can't look.
+housekeeping-check and gate exit 1 when the run broke a rule, and all three exit 2 when they can't look.
 
 watch does a tick's work every few seconds until it is stopped, so answers
 and stops apply within seconds. scripts/conductor-tick.sh keeps one running.
@@ -193,6 +194,11 @@ func mandate(ctx context.Context, app conductor.App, cfg conductor.Config, args 
 	case "brief":
 		b := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}
 		err = b.Write(ctx, out)
+	case "housekeeping-check":
+		h := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}
+		if err = h.Housekeeping(ctx, out); errors.Is(err, conductor.ErrGate) {
+			return exitError{1, err}
+		}
 	case "gate":
 		g := conductor.Gate{Exec: conductor.RunCommand, Repo: repo, Run: os.Getenv("LOOP_RUN"),
 			Branch: os.Getenv("LOOP_BRANCH"), PR: os.Getenv("PR")}
