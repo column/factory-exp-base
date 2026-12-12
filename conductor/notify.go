@@ -8,18 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 )
 
 // The chief of staff runs only when the person messages it, so each tick
-// messages it when something may need the person: a task waiting on them
-// with no lead to take it, or that its lead left for them; a task that
-// failed or ran out of turns; one that succeeded with a PR to merge, once
-// the PR is open, mergeable, green and has no unresolved threads; and
-// what held the tick back. Only ticks do this, never the watcher, so two
-// passes never race on what was sent.
+// messages it when something needs its judgment: a task waiting on the
+// person with no lead to take it, or that its lead left for them; a task
+// that succeeded with a PR for the person, or for the chief while
+// auto-merge is off, once the PR is open, mergeable, green and has no
+// unresolved threads; a PR auto-merge refused; and what held the tick back,
+// once per error text. Task ends, merges, infra retries and conflicts are
+// the conductor's or the leads' (automerge.go, retry.go, leads.go). Only
+// ticks do this, never the watcher, so two passes never race on what was
+// sent.
 
 // chiefRole is the chief of staff's role, as the app names it.
 const chiefRole = "chief_of_staff"
@@ -41,6 +45,7 @@ type notices struct {
 	Day   string               `json:"day,omitempty"`   // the Pacific day Wakes counts
 	Wakes int                  `json:"wakes,omitempty"` // messages that day, for chief_wake_cap
 	Busy  int                  `json:"busy,omitempty"`  // sends refused (409) since Wake
+	Auto  int                  `json:"auto,omitempty"`  // PRs auto-merge merged since Wake
 }
 
 // notifyChief sends the chief of staff's session one message listing the
@@ -92,7 +97,7 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	if err != nil {
 		return err
 	}
-	items = append(items, c.stallItems(ctx, runs)...)
+	items = append(append(items, c.stallItems(ctx, runs)...), c.refused...)
 	// The new sources never hold back the notices: their failures are logged.
 	docs, err := c.openDocs(ctx)
 	if err != nil {
@@ -136,24 +141,32 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 		doc.Wake = now // seeded, or written before wakes were kept
 	}
 	atCap := doc.Wakes >= c.Config.wakeCap()
+	doc.Auto, c.merged = doc.Auto+c.merged, 0
 	var fresh []notice
-	kept := map[string]time.Time{} // the keys still current, so the document doesn't grow with every wait
+	kept := map[string]time.Time{}   // the keys still current, so the document doesn't grow with every wait
 	states := map[string]*prStatus{} // each PR's state, asked of gh once a tick
+	pending := false                 // whether anything is still the chief's to judge
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
-			kept[it.key] = at
+			// A held tick is told once: it alone never keeps the digest going.
+			kept[it.key], pending = at, pending || !strings.HasPrefix(it.key, "tick:")
 		} else if base > 0 && it.pr != "" && c.prSettled(ctx, it.pr, states) {
 			kept[it.key] = now // merged or closed already: settled, and never told
 		} else if base > 0 && it.pr != "" && !c.prReady(ctx, it.pr, states) {
 			// Not green, conflict-free and answered yet: told once it is.
-		} else if base == 0 || !atCap || capExempt(it) {
+		} else if pending = true; base == 0 || !atCap || capExempt(it) {
 			fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
 		}
 	}
+	recovered := false
 	for k, at := range doc.Sent {
-		if stallOpen(runs, k) {
-			kept[k] = at // a stall is told once per turn, even if it clears and comes back
+		if stallOpen(runs, k) || held != nil && strings.HasPrefix(k, "tick:") {
+			kept[k] = at // a stall is told once per turn, and a hold once until the tick is clear
 		}
+		recovered = recovered || held == nil && strings.HasPrefix(k, "tick:")
+	}
+	if recovered && base > 0 {
+		fresh = append(fresh, notice{key: "recovered", line: "Recovered: the tick is no longer held back"})
 	}
 	msg := ""
 	quiet := now.Sub(doc.Wake)
@@ -161,12 +174,13 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	case base == 0:
 	case len(fresh) > 0:
 		msg = c.noticeMessage(fresh)
-	case !atCap && every > 0 && quiet >= every && !(night(now) && !slices.ContainsFunc(runs, func(r Run) bool { return r.Status == "running" || r.Status == "waiting" })):
-		// A digest only when no event goes, and never overnight with nothing to report.
+	case pending && !atCap && every > 0 && quiet >= every && !(night(now) && !slices.ContainsFunc(runs, func(r Run) bool { return r.Status == "running" || r.Status == "waiting" })):
+		// A digest only while something waits on the chief, when no event
+		// goes, and never overnight with nothing to report.
 		msg = c.digest(ctx, runs, leads, docs, quiet, states)
 	}
 	if msg != "" {
-		msg += c.sinceLines(ctx, doc, fresh, runs)
+		msg += c.sinceLines(ctx, doc, runs)
 		sctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 		err := c.JPow.API.Send(sctx, chief.Session, msg)
 		cancel()
@@ -186,7 +200,7 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 		if err != nil {
 			return fmt.Errorf("send %d new items: %w", len(fresh), err)
 		}
-		doc.Wake, doc.Wakes, doc.Busy = now, doc.Wakes+1, 0
+		doc.Wake, doc.Wakes, doc.Busy, doc.Auto = now, doc.Wakes+1, 0, 0
 	}
 	for _, it := range fresh {
 		kept[it.key] = now
@@ -229,17 +243,12 @@ func (c *Conductor) chiefOf(agents []Agent) *Agent {
 	return nil
 }
 
-// notices lists everything that may need the person now, in a stable
-// order: runs as GET /api/runs lists them, then requests that couldn't
-// apply, then what held the tick back.
+// notices lists what may need the person now, in a stable order: runs as
+// GET /api/runs lists them, then what held the tick back.
 func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, held error) ([]notice, error) {
 	asks, err := c.App.Asks(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read asks: %w", err)
-	}
-	reqs, err := c.App.RecentRequests(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read requests: %w", err)
 	}
 	left := map[string]string{} // run/wait_seq a lead left for the person, with why
 	for _, a := range asks {
@@ -260,23 +269,17 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 		}
 		switch r.Status {
 		case "waiting":
+			if c.infraPending(r) {
+				break // the conductor retries it (retry.go)
+			}
 			key := fmt.Sprintf("wait:%s:%d", r.ID, r.WaitSeq)
 			if why, ok := left[fmt.Sprintf("%s/%d", r.ID, r.WaitSeq)]; ok {
 				add(key, fmt.Sprintf("Its lead left a question%s for %s (%s)", at, person, summary(why)), r, c.runLink(r))
 			} else if c.leadOf(agents, r.Effort) == nil {
 				add(key, fmt.Sprintf("Waits on %s%s, with no lead to ask", person, at), r, c.runLink(r))
 			}
-		case "failed", "exhausted":
-			what := "Failed"
-			if r.Status == "exhausted" {
-				what = "Ran out of turns"
-			}
-			if r.Reason != "" {
-				what += " (" + summary(r.Reason) + ")"
-			}
-			add("failed:"+r.ID, what, r, c.runLink(r))
 		case "succeeded":
-			if r.PR != "" {
+			if r.PR != "" && !(c.Config.AutoMerge == "on" && slices.Contains(c.Config.VibeRepos, prRepo(r.PR))) {
 				what := "Approved, with a PR for " + person + " to review"
 				if factory[prRepo(r.PR)] {
 					what = "Approved, with a PR for the chief of staff to merge"
@@ -289,17 +292,10 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 			}
 		}
 	}
-	for i := len(reqs) - 1; i >= 0; i-- {
-		if q := reqs[i]; q.AppliedAt != nil && q.Error != "" {
-			line := fmt.Sprintf("A %s request couldn't apply (%s)", q.Kind, summary(q.Error))
-			if q.RunID != "" {
-				line += ": " + c.runLink(Run{ID: q.RunID})
-			}
-			items = append(items, notice{key: fmt.Sprintf("request:%d", q.ID), line: line})
-		}
-	}
 	for _, msg := range heldBack(held) {
-		h := sha256.Sum256([]byte(msg))
+		// Keyed on the error without its commits, times and versions, so
+		// an unchanged error isn't told again when main moves.
+		h := sha256.Sum256([]byte(volatile.ReplaceAllString(msg, "")))
 		items = append(items, notice{key: "tick:" + hex.EncodeToString(h[:6]), line: "The tick is held back: " + summary(msg)})
 	}
 	return items, nil
@@ -375,6 +371,9 @@ func prRepo(pr string) string {
 	}
 	return ""
 }
+
+// volatile is what changes in a hold's text when its cause doesn't.
+var volatile = regexp.MustCompile(`\b[0-9a-f]{7,40}\b|\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)?|\bv\d+\b`)
 
 // heldBack splits what held the tick back into its reasons.
 func heldBack(err error) []string {

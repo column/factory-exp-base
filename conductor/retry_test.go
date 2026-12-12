@@ -149,15 +149,29 @@ func leadFor(t *testing.T, dev *DevApp, boxes *coldBoxes) {
 }
 
 // A start that always 502s is tried four times, then the run escalates as
-// an infra failure, and the question goes to the project's lead, saying so;
-// the lead's go starts the step again.
+// an infra failure. The conductor answers go 10m later, and twice more
+// after that; when those fail too, the question goes to the project's lead
+// as factory-infra:, saying so, and the lead's go starts the step again.
 func TestStartAlways502sGoesToTheLead(t *testing.T) {
 	c, dev, boxes := startsConductor(t)
 	c.StartBackoff = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	var later time.Duration
+	c.Now = func() time.Time { return time.Now().Add(later) }
 	leadFor(t, dev, boxes)
 	boxes.failNext(-1, badGateway)
 	a, _ := dev.AddRequest("start", "", map[string]string{"recipe": "build-review", "task": "a", "effort": "docs"})
 	st, _ := dev.load()
+	passUntil(t, c, "parked", func() bool { return runOf(t, c, a.RunID).Status == "waiting" })
+	passUntil(t, c, "held", func() bool { return true })
+	if st, _ = dev.load(); len(st.Asks) != 0 || len(eventsOf(t, c, a.RunID, runner.TurnStarted)) != 1 {
+		t.Fatalf("before 10m: asks %+v\n%s", st.Asks, c.Out)
+	}
+	later = 10 * time.Minute
+	passUntil(t, c, "retried", func() bool { return len(eventsOf(t, c, a.RunID, runner.TurnStarted)) == 2 })
+	if ans := eventsOf(t, c, a.RunID, runner.Answered); len(ans) != 1 || ans[0].Outcome != "go" || ans[0].Note != infraNote || ans[0].By != "lead" {
+		t.Fatalf("answers = %+v", ans)
+	}
+	later = 2 * time.Hour
 	passUntil(t, c, "asked the lead", func() bool { st, _ = dev.load(); return len(st.Asks) > 0 })
 
 	run := runOf(t, c, a.RunID)
@@ -165,13 +179,13 @@ func TestStartAlways502sGoesToTheLead(t *testing.T) {
 		!strings.Contains(run.Reason, "gave up after 4 attempts") {
 		t.Fatalf("run = %+v", run)
 	}
-	if n := len(eventsOf(t, c, a.RunID, runner.TurnRetry)); n != 3 {
+	if n := len(eventsOf(t, c, a.RunID, runner.TurnRetry)); n != 12 {
 		t.Fatalf("retries = %d", n)
 	}
-	if n := boxes.count(); n != 4 {
+	if n := boxes.count(); n != 16 {
 		t.Fatalf("%d creates", n)
 	}
-	if fin := eventsOf(t, c, a.RunID, runner.TurnFinished); len(fin) != 1 || !fin[0].Infra {
+	if fin := eventsOf(t, c, a.RunID, runner.TurnFinished); len(fin) != 4 || !fin[3].Infra {
 		t.Fatalf("finished = %+v", fin)
 	}
 	// The lead was asked, not Charles: the app shows the task with the lead.
@@ -180,7 +194,7 @@ func TestStartAlways502sGoesToTheLead(t *testing.T) {
 	}
 	evs := boxes.f.sessions["lead-1"].events
 	q := evs[len(evs)-1].Text
-	for _, want := range []string{"waiting because of an infra failure", "its builder turn at build could not start", "Answer go to try it again",
+	for _, want := range []string{"factory-infra: " + a.RunID, "waiting because of an infra failure", "its builder turn at build could not start, and the conductor's retries (3) didn't fix it", "Answer go to try it again",
 		"## Infra failure", "- Error: start: create a session: sessions API: HTTP 502", "- Tried: 4 starts", "attempt 1 failed at", "attempt 3 failed at", "/api/asks/leave"} {
 		if !strings.Contains(q, want) {
 			t.Errorf("question lacks %q:\n%s", want, q)
@@ -191,7 +205,7 @@ func TestStartAlways502sGoesToTheLead(t *testing.T) {
 	boxes.failNext(0, nil)
 	dev.AddRequest("answer", run.ID, map[string]any{"outcome": "go", "note": "retry the infra failure", "wait_seq": run.WaitSeq, "by": "lead"})
 	passUntil(t, c, "started the build again", func() bool { return len(eventsOf(t, c, a.RunID, runner.TurnHandle)) > 0 })
-	if h := eventsOf(t, c, a.RunID, runner.TurnHandle); h[0].Turn != 2 {
+	if h := eventsOf(t, c, a.RunID, runner.TurnHandle); h[0].Turn != 5 {
 		t.Fatalf("handles = %+v", h)
 	}
 }

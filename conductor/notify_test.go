@@ -128,7 +128,7 @@ func TestChiefIsTold(t *testing.T) {
 	if got := told(f, "chief-1"); len(got) != 0 {
 		t.Fatalf("seeding sent %q", got)
 	}
-	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "wait:old-wait:3") || !strings.Contains(keys, "failed:old-fail") {
+	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "wait:old-wait:3") || strings.Contains(keys, "old-fail") {
 		t.Fatalf("seeded = %s", keys)
 	}
 	st, _ := dev.load()
@@ -163,20 +163,18 @@ func TestChiefIsTold(t *testing.T) {
 	msg := got[0]
 	f.reply("chief-1", "Told Charles about the PR.")
 	for _, want := range []string{
-		"factory-notice: 6 new",
+		"factory-notice: 3 new",
 		"Tell Charles only what needs them.",
 		"- Waits on Charles at you, with no lead to ask: task nolead (fix the docs): https://internalapps.column.com/factory-exp/?run=nolead",
-		"- Failed (build: turn 3 failed): task broke (build it), project docs: https://internalapps.column.com/factory-exp/?run=broke",
-		"- Ran out of turns: task long (loop forever), project docs:",
 		"- Approved, with a PR for Charles to review: task shipped (tighten the README), project docs: https://github.com/o/r/pull/7",
-		fmt.Sprintf("- A start request couldn't apply (no recipe \"nope\" in ../template): https://internalapps.column.com/factory-exp/?run=%s", nope.RunID),
 		"- The tick is held back: engine abc123 failed its checks; def456 keeps running: go test failed",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, msg)
 		}
 	}
-	for _, not := range []string{"withlead", "noPR", "old-wait", "old-fail"} {
+	// Task ends and requests are the leads' and the person's, not the chief's.
+	for _, not := range []string{"withlead", "noPR", "old-wait", "old-fail", "task broke", "task long", nope.RunID} {
 		if strings.Contains(msg, not) {
 			t.Errorf("message names %s:\n%s", not, msg)
 		}
@@ -189,19 +187,25 @@ func TestChiefIsTold(t *testing.T) {
 	}
 
 	// The engine failure clears: its key goes, so it is sent again if it
-	// comes back, and nothing is sent.
+	// comes back, and the chief hears once that it recovered.
 	os.Remove(filepath.Join(c.State, engineFailed))
 	tick(t, c)
-	if keys := strings.Join(sentKeys(t, dev), " "); strings.Contains(keys, "tick:") || len(told(f, "chief-1")) != 1 {
-		t.Fatalf("after the hold cleared: kept %s", keys)
+	if keys := strings.Join(sentKeys(t, dev), " "); strings.Contains(keys, "tick:") || len(told(f, "chief-1")) != 2 ||
+		!strings.Contains(told(f, "chief-1")[1], "- Recovered: the tick is no longer held back") {
+		t.Fatalf("after the hold cleared: kept %s, told %q", keys, told(f, "chief-1")[1:])
+	}
+	f.reply("chief-1", "ok")
+	tick(t, c)
+	if len(told(f, "chief-1")) != 2 {
+		t.Fatalf("recovered twice: %q", told(f, "chief-1")[2:])
 	}
 
 	// The lead leaves its question for Charles: that is new.
 	dev.Do(ctx, "POST", "/api/asks/leave", []byte(`{"run_id":"withlead","wait_seq":3,"why":"only Charles knows which README"}`))
 	tick(t, c)
 	got = told(f, "chief-1")
-	if len(got) != 2 || !strings.Contains(got[1], "factory-notice: 1 new") ||
-		!strings.Contains(got[1], "- Its lead left a question at you for Charles (only Charles knows which README): task withlead (pick a README), project docs") {
+	if len(got) != 3 || !strings.Contains(got[2], "factory-notice: 1 new") ||
+		!strings.Contains(got[2], "- Its lead left a question at you for Charles (only Charles knows which README): task withlead (pick a README), project docs") {
 		t.Fatalf("after the lead left it: %q\n%s", got, c.Out)
 	}
 	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "wait:withlead:3") || !strings.Contains(keys, "ready:shipped:https://github.com/o/r/pull/7") {
