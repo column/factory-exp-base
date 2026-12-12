@@ -92,8 +92,12 @@ func TestStartRepoRefused(t *testing.T) {
 		{"base", "main/", "bad base branch"},
 		{"base", "a/.b", "bad base branch"},
 		{"base", "x.lock", "bad base branch"},
+		{"repo", "", "needs a repo"}, // a base, main, with no repo
 	} {
 		d := map[string]string{"recipe": "slow", "task": "x", "repo": "column/column", tc.key: tc.value}
+		if tc.key == "repo" && tc.value == "" {
+			d["base"] = "main"
+		}
 		r, _ := dev.AddRequest("start", "", d)
 		tick(t, c)
 		if e := requestError(t, dev, r.ID); !strings.Contains(e, tc.want) {

@@ -985,6 +985,7 @@ export function startRepo(repo = '', base = ''): { repo: string; base: string } 
   if ((named && !repo) || (repo && !repoPattern.test(repo))) return 'a repo is owner/name, such as column/column';
   if (repo && repo.split('/')[0].toLowerCase() !== repoOrg) return `a task can only work in a repo in the ${repoOrg} org, not ${repo}`;
   if (base && !branchPattern.test(base)) return 'a base is a branch name, without .. or a leading -';
+  if (base && !repo) return 'a base needs a repo: name one, or start in a project with one';
   return { repo, base };
 }
 

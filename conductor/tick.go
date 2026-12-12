@@ -395,6 +395,9 @@ func checkWorkspace(repo, base string) error {
 	if base != "" && !goodBranch(base) {
 		return fmt.Errorf("bad base branch %q", base)
 	}
+	if base != "" && repo == "" {
+		return fmt.Errorf("base branch %q needs a repo", base)
+	}
 	return nil
 }
 

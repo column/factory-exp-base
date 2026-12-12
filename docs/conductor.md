@@ -385,7 +385,7 @@ which the app shows as the task's agent. A start request names the
 task's repo (`owner/name`): its project's, or any repo in the `column` org
 the start names with `repo`, and optionally a `base` branch; without one the
 agent branches from the repo's default branch. The tick refuses a repo
-outside the org, and a base with `..` or a leading `-`. `run_started`'s
+outside the org, a base with `..` or a leading `-`, and a base with no repo. `run_started`'s
 workspace carries them, script turns get them as `LOOP_REPO` and
 `LOOP_BASE`, and the builder's hand-off names them, so the builder clones
 that repo, pushes the task's branch there and opens its draft PR against

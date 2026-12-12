@@ -783,6 +783,7 @@ test('a start may name its own repo and base, in the column org only', async () 
   await refused({ repo: 'column/a/b' }, /owner\/name/);
   for (const r of ['https://github.com/', '/']) await refused({ repo: r }, /owner\/name/); // not the project's repo, nor none
   for (const base of ['-x', 'main..evil', 'a b', '../main', 'main/', 'main.', 'a//b', 'a/.b', 'x.lock', 'x.lock/y']) await refused({ base }, /a base is a branch name/);
+  await refused({ project: undefined, base: 'main' }, /a base needs a repo/);
   // A project outside the org can't start tasks in its own repo either.
   await repo.addProject('ann', 'elsewhere', '', 'someone/thing');
   await refused({ project: 'elsewhere' }, /only work in a repo in the column org/);
