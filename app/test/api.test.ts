@@ -62,7 +62,7 @@ import {
 } from '../lib/api';
 import { status as briefStatus, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
-import { deskCount, deskItems, FACTORY_REPOS, parseDesk, prNeeds, removeDeskItem } from '../lib/desk';
+import { deskCount, deskItems, deskLine, FACTORY_REPOS, parseDesk, prNeeds, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span, taskLabel, tree, type Tree, type TreeTask } from '../lib/view';
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
@@ -1580,6 +1580,37 @@ test('the desk leaves out PRs in the factory\'s own repos', () => {
   const items = deskItems({ waiting: [], runs: [...own, succeeded('pay', pr(20)), { ...succeeded('m', pr(21)), pr_state: 'merged' }], decisions: [] });
   assert.deepEqual(items.map((i) => i.kind === 'pr' && i.url), [pr(20)], 'only the open PR outside the factory');
   assert.equal(deskCount(items), 1);
+});
+
+test('the inbox: doc items first in the doc\'s order, merged PRs dropped on any run, and no prompt text', () => {
+  const cc = (n: number) => `https://github.com/column/column/pull/${n}`;
+  const prompt = 'In column/column (base main), make Home\'s list quiet';
+  const run = (id: string, p: string, extra: Partial<Run> = {}): Run => ({ ...succeeded(id, p), task: prompt, description: prompt, ...extra });
+  const waiting = history(heartbeat.slice(0, 7) as EventRow[])!.run;
+  const items = deskItems({
+    doc: DESK_DOC,
+    waiting: [{ ...waiting, task: prompt, description: prompt, name: 'home-quiet', outcomes: [], reason: 'needs a call' }],
+    runs: [
+      run('merged', cc(40450), { pr_state: 'merged' }),
+      run('old', cc(40451), { pr_state: 'merged', updated_at: '2026-12-11T00:00:00Z' }),
+      run('new', cc(40451), { updated_at: '2026-12-11T02:00:00Z' }),
+      run('open', cc(40452)),
+      run('titled', cc(40453), { pr_title: 'Slack DMs for owners' }),
+    ],
+    decisions: [],
+  });
+  assert.deepEqual(
+    items.map((i) => (i.kind === 'doc' ? `doc ${i.index}` : i.kind === 'pr' ? `pr ${i.url}` : i.kind)),
+    ['doc 0', 'doc 1', 'doc 2', 'task', `pr ${cc(40452)}`, `pr ${cc(40453)}`],
+    '40450 merged, and 40451 merged on one of its two runs',
+  );
+  const lines = items.flatMap((i) => (i.kind === 'task' || i.kind === 'pr' ? [deskLine(i)] : []));
+  assert.deepEqual(lines, [
+    { ask: 'home-quiet', context: 'proof · needs a call' },
+    { ask: 'Sign off column/column#40452', href: cc(40452), context: 'task-open · Pay' },
+    { ask: 'Slack DMs for owners', href: cc(40453), context: 'task-titled · Pay' },
+  ]);
+  for (const i of items) if (i.kind === 'task' || i.kind === 'pr') assert.ok(!JSON.stringify(i).includes(prompt), 'no prompt on the item');
 });
 
 test('desk: read from the notebook and the runs, Done through the notebook with a 409 on a stale version, and only the owner\'s', async () => {
