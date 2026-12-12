@@ -23,6 +23,7 @@ test('manifest without BASE_PATH is rooted at /', () => {
   assert.equal(m.display, 'standalone');
   assert.equal(m.start_url, '/');
   assert.equal(m.scope, '/');
+  assert.equal(m.id, '/');
   assert.deepEqual(
     m.icons?.map((i) => i.src),
     ['/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png'],
@@ -31,13 +32,24 @@ test('manifest without BASE_PATH is rooted at /', () => {
 
 test('manifest prefixes start_url, scope and every icon with BASE_PATH', () => {
   const m = withBasePath('/factory-exp', manifest);
-  assert.equal(m.start_url, '/factory-exp/');
-  assert.equal(m.scope, '/factory-exp/');
-  assert.equal(m.id, '/factory-exp/');
+  // No trailing slash: Next 308s /factory-exp/ to /factory-exp, and the
+  // start URL must not land outside the scope.
+  assert.equal(m.start_url, '/factory-exp');
+  assert.equal(m.scope, '/factory-exp');
+  assert.equal(m.id, '/factory-exp');
   assert.ok(m.icons?.length);
   for (const i of m.icons ?? []) assert.ok(i.src.startsWith('/factory-exp/'), i.src);
   assert.ok(m.icons?.some((i) => i.purpose === 'maskable' && i.sizes === '512x512'));
   assert.ok(m.icons?.some((i) => i.sizes === '192x192'));
+});
+
+test('manifest scope covers the start URL and deep links', () => {
+  const m = withBasePath('/factory-exp', manifest);
+  const scope = m.scope ?? '';
+  for (const u of [m.start_url ?? '', '/factory-exp?task=abc', '/factory-exp/briefing', '/factory-exp/command?run=r1']) {
+    assert.ok(u.startsWith(scope), `${u} outside ${scope}`);
+  }
+  assert.ok(!(m.start_url ?? '').endsWith('/'), 'start_url must not end in / (Next redirects it)');
 });
 
 test('shareUrl keeps the basePath, path and deep-link params', () => {
