@@ -645,11 +645,13 @@ open PR, in order:
    event of kind `auto_merged`, with the head's sha and the base it was
    checked on, so the PR check stops and the chief's next message counts it.
 
-Anything that stops it at 2 to 4 goes to the project's lead once per head,
+Anything that stops it at 2 to 5 goes to the project's lead once per head,
 as `factory-automerge: <pr>`, with the reason and the last 20 lines of
 output, recorded as a `lead_stalled` event with reason `automerge` (the app
-folds both event kinds without moving the run). A failed check or an
-unclean conflict isn't looked at again until a push makes a new head;
+folds both event kinds without moving the run). A failed check, an
+unclean conflict or a ready or merge the bot isn't allowed to make (as
+with `pr_author: person`, whose drafts the bot can't edit) isn't looked at
+again until a push makes a new head;
 review threads are read again each tick, since resolving one pushes
 nothing. A lead pushes a fix or starts an integrate task. A PR already out
 of draft isn't marked ready again.

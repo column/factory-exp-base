@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"factory/loops/provider"
 	"factory/loops/runner"
@@ -24,12 +25,15 @@ type mergeGH struct {
 	bases    []string
 	red      bool
 	gitFails map[string]string
+	ghFails  map[string]string // gh pr <verb> fails with this stderr
 	calls    []string
 }
 
 func (f *mergeGH) exec(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
 	switch {
+	case name == "gh" && args[0] == "pr" && f.ghFails[args[1]] != "":
+		return nil, []byte(f.ghFails[args[1]]), errors.New("exit status 1")
 	case name == "gh" && args[0] == "pr" && args[1] == "view":
 		b, _ := json.Marshal(f.view)
 		return b, nil, nil
@@ -236,6 +240,25 @@ func TestAutoMergeRedAndMovedBase(t *testing.T) {
 	}
 }
 
+// A bot that can't mark the PR ready or merge it, as with pr_author:
+// person, tells the lead once per head, and later ticks stay quiet.
+func TestAutoMergeNoPermission(t *testing.T) {
+	for _, verb := range []string{"ready", "merge"} {
+		c, _, f, gh := mergeWorld(t)
+		gh.ghFails = map[string]string{verb: "GraphQL: Resource not accessible by integration"}
+		for range 3 {
+			autoMergeNow(t, c)
+		}
+		got := told(f, "lead-1")
+		if len(got) != 1 || !strings.HasPrefix(got[0], "factory-automerge: "+vibePR) || !strings.Contains(got[0], "Resource not accessible by integration") {
+			t.Fatalf("%s: lead told %q", verb, got)
+		}
+		if n := len(slices.DeleteFunc(slices.Clone(gh.calls), func(c string) bool { return !strings.HasPrefix(c, "gh pr "+verb) })); n != 1 || len(merged(t, c, "r1")) != 0 {
+			t.Fatalf("%s: tried %d times:\n%s", verb, n, strings.Join(gh.calls, "\n"))
+		}
+	}
+}
+
 // A PR touching the mandate's brakes, secrets or grants is never merged:
 // it wakes the chief once, and its lead isn't told.
 func TestAutoMergeBrakes(t *testing.T) {
@@ -296,7 +319,7 @@ func TestChiefQuietOnAutoMerge(t *testing.T) {
 // An unchanged deploy error isn't told again when main moves; a changed
 // one is.
 func TestChiefDeployErrorOnce(t *testing.T) {
-	c, _, f, _ := heartbeatWorld(t)
+	c, _, f, now := heartbeatWorld(t)
 	hold := func(msg string) {
 		t.Helper()
 		if err := c.notify(context.Background(), errors.New(msg)); err != nil {
@@ -306,11 +329,25 @@ func TestChiefDeployErrorOnce(t *testing.T) {
 	}
 	hold("upload the app from 1a2b3c4: internalappsapi: HTTP 403: resource_grant_missing")
 	hold("upload the app from 5d6e7f8: internalappsapi: HTTP 403: resource_grant_missing")
+	// The hold lasting past the heartbeat isn't a digest: nothing else waits on the chief.
+	for range 3 {
+		*now = now.Add(time.Hour)
+		hold("upload the app from 9a8b7c6: internalappsapi: HTTP 403: resource_grant_missing")
+	}
 	if got := told(f, "chief-1"); len(got) != 1 || !strings.Contains(got[0], "resource_grant_missing") {
 		t.Fatalf("told %q", got)
 	}
+	// Clear: one Recovered line, then quiet.
+	for range 2 {
+		*now = now.Add(time.Hour)
+		notifyNow(t, c)
+		f.reply("chief-1", "ok")
+	}
+	if got := told(f, "chief-1"); len(got) != 2 || !strings.Contains(got[1], "Recovered") {
+		t.Fatalf("told %q", got)
+	}
 	hold("upload the app from 5d6e7f8: internalappsapi: HTTP 500: boom")
-	if got := told(f, "chief-1"); len(got) != 2 || !strings.Contains(got[1], "boom") {
+	if got := told(f, "chief-1"); len(got) != 3 || !strings.Contains(got[2], "boom") {
 		t.Fatalf("told %q", got)
 	}
 }

@@ -148,7 +148,8 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	pending := false                 // whether anything is still the chief's to judge
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
-			kept[it.key], pending = at, true
+			// A held tick is told once: it alone never keeps the digest going.
+			kept[it.key], pending = at, pending || !strings.HasPrefix(it.key, "tick:")
 		} else if base > 0 && it.pr != "" && c.prSettled(ctx, it.pr, states) {
 			kept[it.key] = now // merged or closed already: settled, and never told
 		} else if base > 0 && it.pr != "" && !c.prReady(ctx, it.pr, states) {

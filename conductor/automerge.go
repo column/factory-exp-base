@@ -96,10 +96,13 @@ func (c *Conductor) mergeOne(ctx context.Context, r Run) error {
 			return e.Type == leadStalled && e.Reason == mergeReason && strings.HasPrefix(e.Note, pr.HeadRefOid+" "+kind)
 		})
 	}
-	if told("conflict") || told("checks") {
+	if told("conflict") || told("checks") || told("merge") {
 		return nil // its lead has this head, which only a push changes
 	}
 	tell := func(kind, why, tail string) error {
+		if ctx.Err() != nil {
+			return ctx.Err() // cut short, not refused: a later tick tries again
+		}
 		return c.tellMerge(ctx, r, len(events)+1, pr.HeadRefOid+" "+kind+": "+why, tail)
 	}
 	repo, parts := prRepo(r.PR), strings.Split(r.PR, "/")
@@ -134,13 +137,15 @@ func (c *Conductor) mergeOne(ctx context.Context, r Run) error {
 	if after, err := base(); err != nil || after != before {
 		return err // the base moved: a later tick checks again
 	}
+	// The bot may lack the right to edit or merge, as with pr_author:
+	// person: its lead hears once per head, and this doesn't retry.
 	if pr.IsDraft {
 		if _, err := c.gh(ctx, "pr", "ready", r.PR); err != nil {
-			return err
+			return tell("merge", "the bot can't mark it ready for review", err.Error())
 		}
 	}
 	if _, err := c.gh(ctx, "pr", "merge", r.PR, "--merge", "--match-head-commit", pr.HeadRefOid); err != nil {
-		return err
+		return tell("merge", "the bot can't merge it", err.Error())
 	}
 	d := prEvent{Seq: len(events) + 1, Time: c.now().UTC(), Type: evPRMerged, Kind: autoMerged, SHA: pr.HeadRefOid, PR: r.PR,
 		Detail: fmt.Sprintf("vibe-check.sh green on %s at %.7s", pr.BaseRefName, before)}
