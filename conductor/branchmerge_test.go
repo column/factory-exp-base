@@ -187,7 +187,7 @@ func TestBranchMergeOnGreen(t *testing.T) {
 	if last := rows[len(rows)-1]; last.Type != evBranchMerged || json.Unmarshal(last.Data, &d) != nil || d.SHA != main || d.Branch != "factory/r1" {
 		t.Fatalf("last event %s %s", last.Type, last.Data)
 	}
-	if gh.count("env CHECK_DIR=") != 1 || gh.count("gh pr") != 0 || len(told(f, "lead-1")) != 0 || c.merged != 1 {
+	if gh.count("env ") != 1 || gh.count("gh pr") != 0 || len(told(f, "lead-1")) != 0 || c.merged != 1 {
 		t.Fatalf("calls:\n%s\ntold %q", strings.Join(gh.calls, "\n"), told(f, "lead-1"))
 	}
 	gh.calls = nil
@@ -212,7 +212,7 @@ func TestBranchMergeMainMoved(t *testing.T) {
 	if parents := strings.Fields(gh.remote.git(gh.remote.bare, "log", "-1", "--format=%P", "main")); len(parents) != 2 || parents[0] != moved {
 		t.Fatalf("parents %q, want %s first", parents, moved)
 	}
-	if gh.count("env CHECK_DIR=") != 2 || runOf(t, c, "r1").MergeSHA != gh.remote.head("main") {
+	if gh.count("env ") != 2 || runOf(t, c, "r1").MergeSHA != gh.remote.head("main") {
 		t.Fatalf("calls:\n%s", strings.Join(gh.calls, "\n"))
 	}
 }
@@ -245,6 +245,22 @@ func TestBranchMergeConflict(t *testing.T) {
 			}
 			if runs, _ := c.App.Runs(context.Background()); len(runs) != 2 || gh.remote.head("main") != main {
 				t.Fatalf("runs %+v", runs)
+			}
+			// Someone merges main in by hand: the new head merges, for the task.
+			w := gh.remote.work
+			gh.remote.git(w, "fetch", "-q", "origin")
+			gh.remote.git(w, "checkout", "-q", "-B", "factory/r1", "origin/factory/r1")
+			gh.remote.git(w, "merge", "-q", "-X", "ours", "-m", "merge main\n\nFactory-Run: r1-integrate", "origin/main")
+			gh.remote.git(w, "push", "-q", "origin", "factory/r1")
+			autoMergeNow(t, c)
+			if msg := gh.remote.git(gh.remote.bare, "log", "-1", "--format=%B", "main"); msg != "Merge task ship-r1 (r1)\n\nFactory-Run: r1" {
+				t.Fatalf("merge commit message %q", msg)
+			}
+			if r := runOf(t, c, "r1"); r.PRState != "merged" || r.MergeSHA != gh.remote.head("main") {
+				t.Fatalf("run %+v", r)
+			}
+			if r := runOf(t, c, "r1-integrate"); end == "succeeded" && r.MergeSHA != gh.remote.head("main") || end == "failed" && r.PRState != "" {
+				t.Fatalf("integrate run %+v", r)
 			}
 		})
 	}
@@ -285,7 +301,7 @@ func TestBranchMergeModes(t *testing.T) {
 }
 
 // In branch mode the PR check reads the branch's commits: each without the
-// task's trailer is a hand fix, once.
+// task's trailer, or its integrate task's, is a hand fix, once.
 func TestHandFixOnBranchCommits(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("no jq")
@@ -295,6 +311,7 @@ func TestHandFixOnBranchCommits(t *testing.T) {
 	shipBranch(t, dev, "r1", "ship r1")
 	compare := `{"commits":[
  {"sha":"aaaaaaa1","commit":{"message":"add x\n\nFactory-Run: r1","author":{"name":"jpow-column[bot]"},"committer":{"date":"2026-12-12T01:00:00Z"}},"author":null},
+ {"sha":"ccccccc3","commit":{"message":"merge main\n\nFactory-Run: r1-integrate","author":{"name":"jpow-column[bot]"},"committer":{"date":"2026-12-12T01:30:00Z"}},"author":null},
  {"sha":"bbbbbbb2","commit":{"message":"fix typo","author":{"name":"Charles Yu"},"committer":{"date":"2026-12-12T02:00:00Z"}},"author":{"login":"cyu"}}]}`
 	var calls []string
 	c.GH = func(ctx context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {

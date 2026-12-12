@@ -915,6 +915,7 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
   }
   const out: Intervention[] = [];
   let merged = 0;
+  const branchShas = new Set<string>();
   const inWindow = (at: string) => {
     const t = Date.parse(at);
     return t >= since.getTime() && t <= now.getTime();
@@ -945,7 +946,12 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
       if (row.type === INTERVENTION && (ev.kind === 'hand_fix' || ev.kind === 'closed_pr')) {
         add(ev.kind, at, ev.detail ?? ev.kind, ev.pr || run.pr);
       }
-      if ((row.type === PR_MERGED || row.type === BRANCH_MERGED) && inWindow(at)) merged++;
+      if (row.type === PR_MERGED && inWindow(at)) merged++;
+      // An integrate task's merge is on its task too: one merge.
+      if (row.type === BRANCH_MERGED && inWindow(at) && !branchShas.has(ev.sha ?? '')) {
+        branchShas.add(ev.sha ?? '');
+        merged++;
+      }
     }
     const last = Date.parse(run.updated_at);
     if (Number.isNaN(last)) continue;

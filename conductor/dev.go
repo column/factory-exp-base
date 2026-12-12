@@ -553,7 +553,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 		at time.Time
 	}
 	var items []item
-	merged := 0
+	merged, branchSHAs := 0, map[string]bool{} // an integrate task's merge is on its task too: one merge
 	byRun := map[string][]devEvent{}
 	var order []string
 	for _, row := range events {
@@ -581,6 +581,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 				Kind   string `json:"kind"`
 				PR     string `json:"pr"`
 				Detail string `json:"detail"`
+				SHA    string `json:"sha"`
 			}
 			if json.Unmarshal(row.Data, &ev) != nil {
 				continue
@@ -623,8 +624,11 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 					add(ev.Kind, ev.Time, cmp.Or(ev.Detail, ev.Kind), cmp.Or(ev.PR, run.PR))
 				}
 			case evPRMerged, evBranchMerged:
-				if !ev.Time.Before(since) && !ev.Time.After(now) {
+				if !ev.Time.Before(since) && !ev.Time.After(now) && !branchSHAs[ev.SHA] {
 					merged++
+				}
+				if ev.Type == evBranchMerged {
+					branchSHAs[ev.SHA] = true
 				}
 			}
 		}

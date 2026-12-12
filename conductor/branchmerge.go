@@ -71,14 +71,16 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 		}
 		return c.tellMerge(ctx, r, len(events)+1, note, tail)
 	}
+	ended := "" // how the integrate task for it ended, once it has
 	for _, n := range notes {
 		if _, id, ok := strings.Cut(n, " integrate: "); ok {
 			i := slices.IndexFunc(runs, func(x Run) bool { return x.ID == id })
-			if i < 0 || slices.Contains([]string{"running", "waiting", "succeeded"}, runs[i].Status) ||
-				slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, " integrate failed: ") }) {
+			if i < 0 || slices.Contains([]string{"running", "waiting", "succeeded"}, runs[i].Status) {
 				return nil // the integrate task has it
 			}
-			return tell(id+" integrate failed: it conflicts with main, and the integrate task "+id+" ended "+runs[i].Status, "")
+			ended = ", and the integrate task " + id + " ended " + runs[i].Status
+		} else if strings.HasPrefix(n, "none ") {
+			return nil // its lead knows there is no branch
 		}
 	}
 	dir, err := os.MkdirTemp("", "branchmerge-")
@@ -102,10 +104,9 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 	}
 	head, err := git("rev-parse", "--verify", "--quiet", "origin/"+r.Branch)
 	if err != nil {
-		fmt.Fprintf(c.Out, "run %s: no branch %s to merge\n", r.ID, r.Branch)
-		return nil
+		return tell("none no branch: it succeeded, but its branch "+r.Branch+" isn't on GitHub", "")
 	}
-	if slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, head+" ") }) {
+	if slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, head+" ") && !strings.Contains(n, " integrate: ") }) {
 		return nil // its lead has this head, which only a push changes
 	}
 	files, err := git("diff", "--name-only", "HEAD...origin/"+r.Branch)
@@ -123,16 +124,17 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 			line: taskLine("Auto-merge refused, its branch touches "+summary(strings.Join(touched, ", ")), r, branchLink(r))})
 		return nil
 	}
-	msg := fmt.Sprintf("Merge task %s (%s)\n\nFactory-Run: %s", cmp.Or(r.Name, r.ID), r.ID, r.ID)
+	task, name := cmp.Or(integrated(r), r.ID), cmp.Or(strings.TrimSuffix(r.Name, "-integrate"), r.Name, r.ID)
+	msg := fmt.Sprintf("Merge task %s (%s)\n\nFactory-Run: %s", name, task, task)
 	check := filepath.Join(c.Repo, "recipes", "build-review", "vibe-check.sh")
 	for try := 0; ; try++ {
-		if out, err := git("merge", "--no-ff", "-m", msg, "origin/"+r.Branch); err != nil {
-			if integrated(r) != "" {
-				return tell(head+" conflict: it still conflicts with main after merging main in", out)
+		if out, err := git("merge", "--no-ff", "-m", msg, head); err != nil {
+			if integrated(r) != "" || ended != "" {
+				return tell(head+" conflict: it still conflicts with main after merging main in"+ended, out)
 			}
 			return c.integrate(ctx, r, len(events)+1, head)
 		}
-		if out, stderr, err := c.GH(ctx, nil, "env", "CHECK_DIR="+dir, "LOOP_REPO="+r.Repo, "LOOP_BRANCH="+r.Branch, "sh", check); err != nil {
+		if out, stderr, err := c.GH(ctx, nil, "env", "FACTORY_VIBE_MERGE=branch", "CHECK_DIR="+dir, "LOOP_REPO="+r.Repo, "LOOP_BRANCH="+r.Branch, "sh", check); err != nil {
 			return tell(head+" checks: vibe-check.sh failed on it merged into main", string(out)+string(stderr))
 		}
 		if _, err := git("push", "--quiet", "origin", "HEAD:main"); err == nil {
@@ -154,7 +156,9 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 	}
 	fmt.Fprintf(c.Out, "run %s: merged %s into main as %.7s\n", r.ID, r.Branch, sha)
 	c.merged++
-	for _, id := range slices.DeleteFunc([]string{r.ID, integrated(r)}, func(s string) bool { return s == "" }) {
+	for _, id := range slices.DeleteFunc([]string{integrated(r), r.ID}, func(s string) bool {
+		return s == "" || slices.ContainsFunc(runs, func(x Run) bool { return x.ID == s && x.PRState != "" })
+	}) {
 		evs, err := c.App.Events(ctx, id)
 		if err != nil {
 			return err
@@ -166,7 +170,8 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 			return err
 		}
 	}
-	if _, err := git("push", "--quiet", "origin", "--delete", r.Branch); err != nil {
+	// Only the head it merged: a later push stays on the branch.
+	if _, err := git("push", "--quiet", "--force-with-lease="+r.Branch+":"+head, "origin", ":"+r.Branch); err != nil {
 		fmt.Fprintf(c.Out, "run %s: merged, but %v\n", r.ID, err)
 	}
 	return nil

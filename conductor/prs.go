@@ -210,7 +210,8 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 	// Hand fixes go first, so one that lands just before the PR merges or
 	// closes is still counted.
 	for _, cm := range pr.Commits {
-		if cm.OID == "" || seen[cm.OID] || hasTrailer(cm.Body, run.ID) || integrated(run) != "" && hasTrailer(cm.Body, integrated(run)) {
+		if cm.OID == "" || seen[cm.OID] || hasTrailer(cm.Body, run.ID) || hasTrailer(cm.Body, run.ID+"-integrate") ||
+			integrated(run) != "" && hasTrailer(cm.Body, integrated(run)) {
 			continue
 		}
 		by := "someone"

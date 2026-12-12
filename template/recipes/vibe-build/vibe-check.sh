@@ -7,11 +7,11 @@
 # app's npm run check or next build. The app's run only when the PR
 # touches app/, go test when it touches anything else but docs, and all
 # do when that can't be told. Without go or node it escalates: it never
-# passes without checking. With no $PR (vibe_merge: branch) it checks
+# passes without checking. With vibe_merge: branch and no $PR, it checks
 # $LOOP_BRANCH merged onto origin/main the same way, with no threads to
 # read; auto-merge has it check its own merge, in $CHECK_DIR, as it is.
 set -u
-if [ -z "${PR:-}" ] && [ -n "${LOOP_REPO:-}" ] && [ -n "${LOOP_BRANCH:-}" ]; then
+if [ -z "${PR:-}" ] && [ "${FACTORY_VIBE_MERGE:-pr}" = branch ] && [ -n "${LOOP_REPO:-}" ] && [ -n "${LOOP_BRANCH:-}" ]; then
 	repo=$LOOP_REPO base=${LOOP_BASE:-main} what=$LOOP_BRANCH
 	conflict="merge origin/$base into the branch (a real merge, not a rebase), fix the conflicts and push"
 else
