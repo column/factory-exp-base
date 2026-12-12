@@ -63,7 +63,7 @@ import { status as briefStatus, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
 import { deskCount, deskItems, parseDesk, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
-import { RECENT, activity, fromCommand, health, lanes, needsYou, span, tree, type Tree } from '../lib/view';
+import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span, tree, type Tree, type TreeTask } from '../lib/view';
 import { agentLink, nameFromTask, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import { NODE_H, NODE_W, layout } from '../lib/graph';
 import {
@@ -866,6 +866,24 @@ test('the tree: chief at the root, projects with leads, tasks with their agent a
   assert.equal(t.projects[0].tasks.find((x) => x.run_id === 'r-wait')!.dot, 'lead');
   assert.equal(t.dot, 'failed');
   assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], status: undefined, dot: undefined });
+});
+
+test('foldTasks: waiting then running, newest first; finished apart, newest first', () => {
+  const task = (run_id: string, status: string, updated_at: string): TreeTask =>
+    ({ run_id, name: run_id, description: '', link: '', task: '', status, state: '', updated_at });
+  const tasks = [
+    task('ok-old', 'succeeded', '2026-01-01T00:00:00Z'),
+    task('run-old', 'running', '2026-01-02T00:00:00Z'),
+    task('wait-old', 'waiting', '2026-01-01T00:00:00Z'),
+    task('bad', 'failed', '2026-01-05T00:00:00Z'),
+    task('run-new', 'running', '2026-01-06T00:00:00Z'),
+    task('wait-new', 'waiting', '2026-01-03T00:00:00Z'),
+    task('gone', 'cancelled', '2026-01-04T00:00:00Z'),
+  ];
+  const { live, done } = foldTasks(tasks);
+  assert.deepEqual(live.map((t) => t.run_id), ['wait-new', 'wait-old', 'run-new', 'run-old']);
+  assert.deepEqual(done.map((t) => t.run_id), ['bad', 'gone', 'ok-old']);
+  assert.deepEqual(foldTasks(tasks.filter((t) => t.status === 'succeeded')).live, [], 'only finished: nothing live');
 });
 
 test('briefs: labelled lines, and a one-line status that leads with what the person is needed for', () => {
