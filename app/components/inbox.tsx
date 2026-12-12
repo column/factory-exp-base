@@ -58,7 +58,7 @@ function Line({ item: x, version }: { item: DeskItem; version: number }) {
   return (
     <Row
       name={x.name || x.run_id}
-      detail={[x.url.replace('https://github.com/', ''), x.needs ? `PR needs work: ${x.needs}` : 'PR ready'].join(' · ')}
+      detail={[x.url.replace('https://github.com/', ''), x.needs ? `PR needs work: ${x.needs}` : x.approved ? 'reviewbot-approved, ready to merge' : 'PR ready'].join(' · ')}
       href={x.url}
     >
       <DeskDone target={{ pr: x.url }} />

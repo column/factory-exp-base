@@ -134,7 +134,7 @@ export function removeDeskItem(text: string, n: number): string | undefined {
 export type DeskItem =
   | { kind: 'doc'; index: number; text: string; pr?: string }
   | { kind: 'task'; run_id: string; name: string; task: string; effort: string; state: string; reason?: string; why?: string; href: string }
-  | { kind: 'pr'; url: string; run_id: string; name: string; task: string; effort: string; needs?: string }
+  | { kind: 'pr'; url: string; run_id: string; name: string; task: string; effort: string; needs?: string; approved?: boolean }
   | ({ kind: 'decision' } & OpenDecision);
 
 // prNeeds is why a run's PR isn't ready, as the conductor's last pr_state
@@ -185,7 +185,7 @@ export function deskItems(d: {
     if (r.status !== 'succeeded' || r.pr_state || !url || factoryPr(url) || seen.has(url)) continue;
     seen.add(url);
     const needs = prNeeds(r.pr_check);
-    items.push({ kind: 'pr', url, run_id: r.run_id, name: r.name, task: r.task, effort: r.effort, ...(needs ? { needs } : {}) });
+    items.push({ kind: 'pr', url, run_id: r.run_id, name: r.name, task: r.task, effort: r.effort, ...(needs ? { needs } : {}), ...(r.state === 'awaiting-merge' ? { approved: true } : {}) });
   }
   for (const x of d.decisions) items.push({ kind: 'decision', ...x });
   return items;
