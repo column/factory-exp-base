@@ -67,6 +67,7 @@ import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import { NODE_H, NODE_W, layout } from '../lib/graph';
 import { taskSummary } from '../lib/summary';
+import { readable } from '../lib/notes';
 import { TEMPLATES } from '../lib/templates';
 import {
   type WorkflowStats,
@@ -1888,4 +1889,12 @@ test('notebook templates: names, and bodies the briefing reads', () => {
   assert.deepEqual(parseBrief(t.Brief.body('p')).map((l) => l.label), ['Goal', 'Now', 'Decided', 'Needs you', 'Next']);
   assert.deepEqual(briefStatus(t.Brief.body('p')), { text: '', you: false }, 'an empty brief needs nothing');
   assert.equal(t.Findings.body('p'), '# Findings\n\n- \n');
+});
+
+test('readable hides the desk and archived docs from the factory notebook', () => {
+  const names = ['archive/briefing', 'archive/roadmap', 'desk', 'desk-done', 'now', 'working-with-charles', 'desktop'];
+  assert.deepEqual(
+    readable(names.map((name) => ({ name }))).map((n) => n.name),
+    ['now', 'working-with-charles', 'desktop'],
+  );
 });
