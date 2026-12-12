@@ -67,6 +67,7 @@ import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
 import { NODE_H, NODE_W, layout } from '../lib/graph';
 import { taskSummary } from '../lib/summary';
+import { TEMPLATES } from '../lib/templates';
 import {
   type WorkflowStats,
   getWorkflowStats,
@@ -1873,4 +1874,18 @@ test('taskSummary is the first sentence of a task, its boilerplate left out', ()
   assert.equal(taskSummary('Bump zod to 4.6.7 in app/package.json'), 'Bump zod to 4.6.7 in app/package.json');
   const long = taskSummary(`Task name: x. ${'word '.repeat(60)}end.`);
   assert.ok(long.length <= 120 && long.endsWith('word…'), long);
+});
+
+test('notebook templates: names, and bodies the briefing reads', () => {
+  const t = Object.fromEntries(TEMPLATES.map((x) => [x.label, x]));
+  assert.deepEqual(TEMPLATES.map((x) => [x.label, x.name]), [['Blank', ''], ['State', 'state'], ['Decision', 'decisions/'], ['Brief', 'brief'], ['Findings', 'findings']]);
+  assert.equal(t.Blank.body('p'), '');
+  assert.equal(t.State.body('ledger'), '# ledger state\n\n## Now\n\n## Next\n\n## Decisions\n');
+  const d = parseDecision(t.Decision.body('p'));
+  assert.equal(d?.status, 'open');
+  assert.deepEqual(d?.options, ['a', 'b']);
+  assert.equal(d?.recommend, 'a');
+  assert.deepEqual(parseBrief(t.Brief.body('p')).map((l) => l.label), ['Goal', 'Now', 'Decided', 'Needs you', 'Next']);
+  assert.deepEqual(briefStatus(t.Brief.body('p')), { text: '', you: false }, 'an empty brief needs nothing');
+  assert.equal(t.Findings.body('p'), '# Findings\n\n- \n');
 });
