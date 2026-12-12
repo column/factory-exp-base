@@ -80,6 +80,24 @@ func TestShellOutcomes(t *testing.T) {
 	}
 }
 
+func TestShellReportsPR(t *testing.T) {
+	l, ws := newRepo(t)
+	s := Shell{Local: l}
+	pr := "https://github.com/o/r/pull/7"
+	cases := []struct{ cmd, want string }{
+		{"echo opened; echo 'pr: " + pr + "'", pr},
+		{"echo 'pr: " + pr + "'; echo done", ""},
+		{"echo 'pr: " + pr + "'; exit 1", ""},
+		{"echo 'pr: '", ""},
+	}
+	for i, c := range cases {
+		_, res := runShell(t, s, ws, i+1, c.cmd)
+		if res.Fields["pr"] != c.want || res.Outcome == "pr:" {
+			t.Errorf("%q: %+v, want pr %q", c.cmd, res, c.want)
+		}
+	}
+}
+
 func TestShellRunsInWorktree(t *testing.T) {
 	l, ws := newRepo(t)
 	_, res := runShell(t, Shell{Local: l}, ws, 1, "git rev-parse --abbrev-ref HEAD")

@@ -168,6 +168,25 @@ func TestPRCheck(t *testing.T) {
 	}
 }
 
+// A hand fix is a commit without the run's trailer, whoever wrote it: the
+// bot that opens factory PRs, or Charles.
+func TestHandFixIgnoresAuthor(t *testing.T) {
+	c, _, _ := newConductor(t, "../template")
+	const pr = "https://github.com/column/factory-exp-base/pull/1"
+	trailer := "why\n\nFactory-Run: r1\nCo-authored-by: Charles Yu <cyu@column.com>"
+	c.GH = (&fakeGH{prs: map[string]*ghPR{pr: {State: "OPEN", Commits: []ghCommit{
+		commit("aaa1111", "bot with trailer", trailer, "jpow-column[bot]"),
+		commit("bbb2222", "charles with trailer", trailer, "charlesyu108"),
+		commit("ccc3333", "bot without", "Co-authored-by: Charles Yu <cyu@column.com>", "jpow-column[bot]"),
+		commit("ddd4444", "charles without", "", "charlesyu108"),
+	}}}}).exec
+	seedRun(t, c.App, "r1", pr, "")
+	tick(t, c)
+	if got := strings.Join(prEvents(t, c.App, "r1"), "|"); got != "intervention hand_fix ccc3333|intervention hand_fix ddd4444" {
+		t.Fatalf("r1: %q", got)
+	}
+}
+
 func TestPRCheckFailureLeavesOtherRuns(t *testing.T) {
 	c, _, _ := newConductor(t, "../template")
 	gh := &fakeGH{prs: map[string]*ghPR{"https://github.com/o/r/pull/2": {State: "CLOSED"}}}

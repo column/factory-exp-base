@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -505,6 +506,33 @@ func TestAppDeploySetting(t *testing.T) {
 		if err != nil || cfg.AppDeploy != tc.want {
 			t.Errorf("%q: %q, %v", tc.line, cfg.AppDeploy, err)
 		}
+	}
+}
+
+func TestBotReposSetting(t *testing.T) {
+	for _, tc := range []struct{ line, want, err string }{
+		{"", "", ""},
+		{"bot_repos: [column/a, column/b]\n", "column/a column/b", ""},
+		{"bot_repos: [column/a, column/a]\n", "", "bot_repos has \"column/a\""},
+		{"bot_repos: [column]\n", "", "bot_repos has \"column\""},
+		{"bot_repos: [\"column/a b\"]\n", "", "want distinct owner/name"},
+		{"bot_repos: column/a\n", "", "cannot unmarshal"},
+	} {
+		repo := t.TempDir()
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+tc.line), 0o644)
+		cfg, err := LoadConfig(repo)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: err = %v", tc.line, err)
+			}
+			continue
+		}
+		if got := strings.Join(cfg.BotRepos, " "); err != nil || got != tc.want {
+			t.Errorf("%q: %q, %v", tc.line, got, err)
+		}
+	}
+	if cfg, err := LoadConfig("../template"); err != nil || !slices.Contains(cfg.BotRepos, "column/factory-exp-base") {
+		t.Fatalf("template: %v, %v", cfg.BotRepos, err)
 	}
 }
 

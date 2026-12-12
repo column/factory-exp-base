@@ -10,7 +10,7 @@
           "name": "build",
           "kind": "agent",
           "on": {
-            "done": "checks"
+            "done": "open-pr"
           },
           "actor": "builder"
         },
@@ -37,9 +37,18 @@
           "name": "fix",
           "kind": "agent",
           "on": {
-            "done": "checks"
+            "done": "open-pr"
           },
           "actor": "builder"
+        },
+        {
+          "name": "open-pr",
+          "kind": "script",
+          "max": 7,
+          "on": {
+            "fail": "fix",
+            "ok": "checks"
+          }
         },
         {
           "name": "review",
@@ -171,7 +180,7 @@
           "name": "build",
           "kind": "agent",
           "on": {
-            "done": "gate"
+            "done": "open-pr"
           },
           "actor": "builder"
         },
@@ -189,7 +198,7 @@
           "name": "fix",
           "kind": "agent",
           "on": {
-            "done": "gate"
+            "done": "open-pr"
           },
           "actor": "builder"
         },
@@ -201,6 +210,15 @@
             "fail": "fix",
             "review": "review",
             "small": "done"
+          }
+        },
+        {
+          "name": "open-pr",
+          "kind": "script",
+          "max": 5,
+          "on": {
+            "fail": "fix",
+            "ok": "gate"
           }
         },
         {

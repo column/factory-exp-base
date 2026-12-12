@@ -7,6 +7,13 @@ Read the factory notebook doc `working-with-charles` before you act (`internalap
 - End every commit message with a trailer naming the task:
   `Factory-Run: <run id>`. A commit without it counts as a fix made by hand.
 - Keep the change small and focused on the task.
+- In {bot_repos}, the factory's bot opens the PR, so {person} isn't
+  pinged: commit with `git -c user.name='jpow-column[bot]' -c
+  user.email='jpow-column[bot]@users.noreply.github.com' commit`, with
+  `Co-authored-by: Charles Yu <cyu@column.com>` after the Factory-Run
+  trailer. Push, but don't open the PR: report `pr_title` and `pr_body`
+  fields instead of `pr` (pr_body again only when it should change).
+- Never request reviewers, assign, or @-mention anyone on a PR.
 - Check only what you touch: run the one test file or type check that
   covers your change, if there is one. Skip full builds, full test suites
   and `npm ci` unless your change can't be checked without them.

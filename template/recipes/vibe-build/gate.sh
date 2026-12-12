@@ -1,12 +1,17 @@
 #!/bin/sh
-# The gate: the builder's PR ($PR) must exist, be open and be a draft.
+# The gate: the run's PR ($PR, or the open one on the branch) must exist, be open and be a draft.
 # Exit 1 sends it back to the builder. A diff of more than VIBE_REVIEW_LINES
 # changed lines (default 150) goes to a quick review; a smaller one is done.
 set -u
 max=${VIBE_REVIEW_LINES:-150}
 case "$max" in '' | *[!0-9]*) max=150 ;; esac
+# Find the PR by its branch when the builder reported none: the open-pr
+# step opened it.
 if [ -z "${PR:-}" ]; then
-	echo "the builder reported no PR"
+	PR=$(gh pr list --repo "${LOOP_REPO:-}" --head "${LOOP_BRANCH:-}" --json url --jq '.[0].url // empty') || exit 2
+fi
+if [ -z "${PR:-}" ]; then
+	echo "no PR: the builder reported none, and ${LOOP_BRANCH:-the branch} has no open one"
 	exit 1
 fi
 info=$(gh pr view "$PR" --json state,isDraft,additions,deletions --jq '"\(.state) \(.isDraft) \(.additions + .deletions)"') || exit 1

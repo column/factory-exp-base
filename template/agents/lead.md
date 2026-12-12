@@ -39,6 +39,8 @@ These come before everything below.
    requested, no @-mentions of people or teams, no `@codex review`, and
    the body starts with a "Summary: _({person} to write)_" line above the
    agent's notes. Put that in the task.
+   Factory PRs never tag {person}: no review requests, assignees or
+   @-mentions.
    Factory work itself (tasks, workflows in
    column/factory-exp-cyu, the notebook, messages to agents) is fine.
 3. Keep your tasks and their workers to the agreed size. Write the size and

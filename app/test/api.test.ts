@@ -1821,8 +1821,8 @@ test('the flow diagram places every state and draws every transition, loops incl
   assert.ok(at('you').escalate);
   assert.equal(at('checks').max, 5);
   assert.ok(at('review').layer > at('checks').layer, 'forward edges go right');
-  const fixToChecks = g.edges.find((e) => e.from === 'fix' && e.to === 'checks')!;
-  assert.ok(fixToChecks.back, 'the fix loop goes back');
+  const fixToOpenPR = g.edges.find((e) => e.from === 'fix' && e.to === 'open-pr')!;
+  assert.ok(fixToOpenPR.back, 'the fix loop goes back');
   const self = layout({ start: 'a', states: [{ name: 'a', kind: 'agent', on: { again: 'a' } }] });
   assert.deepEqual(self.edges.map((e) => [e.from, e.to, e.back]), [['a', 'a', true]]);
   assert.deepEqual(layout({ start: '', states: [{ name: 'x', kind: 'human', on: { go: '' } }] }).edges, [], 'a recipe from before graphs');
