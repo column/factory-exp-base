@@ -125,6 +125,7 @@ type prEvent struct {
 	Base    string    `json:"base,omitempty"`   // and main's sha it merged onto
 	Reason  string    `json:"reason,omitempty"` // and the push's error
 	Detail  string    `json:"detail,omitempty"`
+	By      string    `json:"by,omitempty"` // a branch_merged's: hand, when a person merged it
 	*PRGate           // a pr_state's
 }
 

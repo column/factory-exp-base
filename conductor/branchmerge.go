@@ -28,7 +28,9 @@ import (
 // once per head. A push the bot is denied isn't retried: the lead gets the
 // merge, once per task, as factory-merge: with the commands to make it, a
 // merge_handoff event; once its head is on main and the branch is gone, a
-// later tick records branch_merged.
+// later tick records branch_merged. A branch a person merged by hand
+// anyway, which a commit on main with the task's Factory-Run trailer shows,
+// is recorded quietly, and its branch deleted if it's still there.
 
 // integratePrefix starts an integrate task's text, then the run it is for.
 const integratePrefix = "factory-integrate: "
@@ -77,7 +79,7 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 		}
 		return c.tellMerge(ctx, r, len(events)+1, note, tail)
 	}
-	ended := "" // how the integrate task for it ended, once it has
+	ended, none := "", false // how the integrate task for it ended, once it has; whether its lead knows there is no branch
 	for _, n := range notes {
 		if _, id, ok := strings.Cut(n, " integrate: "); ok {
 			i := slices.IndexFunc(runs, func(x Run) bool { return x.ID == id })
@@ -86,8 +88,11 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 			}
 			ended = ", and the integrate task " + id + " ended " + runs[i].Status
 		} else if strings.HasPrefix(n, "none ") {
-			return nil // its lead knows there is no branch
+			none = true
 		}
+	}
+	if found, ok := c.trailed[r.Repo]; none && ok && found[r.ID] == "" {
+		return nil // its lead knows there is no branch, and main has no hand merge of it
 	}
 	dir, err := os.MkdirTemp("", "branchmerge-")
 	if err != nil {
@@ -110,6 +115,15 @@ func (c *Conductor) mergeBranch(ctx context.Context, r Run, runs []Run) error {
 	}
 	if slices.ContainsFunc(events, func(e runner.Event) bool { return e.Type == evMergeHandoff }) {
 		return c.handedMerged(ctx, r, runs, git)
+	}
+	found, err := c.trailers(r.Repo, git)
+	if err != nil {
+		return err
+	}
+	if sha := found[r.ID]; sha != "" {
+		return c.handMerged(ctx, r, runs, sha, git)
+	} else if none {
+		return nil // its lead knows there is no branch
 	}
 	head, err := git("rev-parse", "--verify", "--quiet", "origin/"+r.Branch)
 	if err != nil {
@@ -274,6 +288,61 @@ func (c *Conductor) handedMerged(ctx context.Context, r Run, runs []Run, git fun
 	sha = cmp.Or(sha, h.Head)
 	fmt.Fprintf(c.Out, "run %s: %s was merged into main by hand as %.7s\n", r.ID, r.Branch, sha)
 	return c.recordMerged(ctx, r, runs, sha, "merged by hand after the handoff")
+}
+
+// trailerLine is a commit message's Factory-Run trailer.
+var trailerLine = regexp.MustCompile(`(?m)^Factory-Run: (\S+)\s*$`)
+
+// trailers is each task with a Factory-Run trailer on repo's main, and the
+// commit that lands it: the newest merge commit carrying it, else the newest
+// commit. git is in a clone of repo; it's read once a tick.
+func (c *Conductor) trailers(repo string, git func(...string) (string, error)) (map[string]string, error) {
+	if found, ok := c.trailed[repo]; ok {
+		return found, nil
+	}
+	out, err := git("log", "origin/main", "--format=%H %P%n%B%x00")
+	if err != nil {
+		return nil, err
+	}
+	found, merge := map[string]string{}, map[string]bool{}
+	for _, entry := range strings.Split(out, "\x00") {
+		top, body, _ := strings.Cut(strings.TrimSpace(entry), "\n")
+		shas := strings.Fields(top)
+		if len(shas) == 0 {
+			continue
+		}
+		for _, m := range trailerLine.FindAllStringSubmatch(body, -1) {
+			if id := m[1]; found[id] == "" || len(shas) > 2 && !merge[id] {
+				found[id], merge[id] = shas[0], len(shas) > 2
+			}
+		}
+	}
+	if c.trailed == nil {
+		c.trailed = map[string]map[string]string{}
+	}
+	c.trailed[repo] = found
+	return found, nil
+}
+
+// handMerged records sha, a commit on main with r's Factory-Run trailer, as
+// the merge of r's branch a person made, with no message, and deletes the
+// branch if it's still there, all on main, and the bot may.
+func (c *Conductor) handMerged(ctx context.Context, r Run, runs []Run, sha string, git func(...string) (string, error)) error {
+	fmt.Fprintf(c.Out, "run %s: %s was merged into main by hand as %.7s\n", r.ID, r.Branch, sha)
+	if err := c.appendTask(ctx, r, runs, func(seq int) prEvent {
+		return prEvent{Seq: seq, Time: c.now().UTC(), Type: evBranchMerged, SHA: sha, Branch: r.Branch, By: "hand", Detail: "merged by hand: main has its Factory-Run trailer"}
+	}); err != nil {
+		return err
+	}
+	if head, err := git("rev-parse", "--verify", "--quiet", "origin/"+r.Branch); err == nil {
+		if _, err := git("merge-base", "--is-ancestor", head, "origin/main"); err != nil {
+			return nil // it has commits main doesn't: leave it
+		}
+		if _, err := git("push", "--quiet", "--force-with-lease="+r.Branch+":"+head, "origin", ":"+r.Branch); err != nil {
+			fmt.Fprintf(c.Out, "run %s: merged by hand, but %v\n", r.ID, err)
+		}
+	}
+	return nil
 }
 
 // integrate starts the one vibe-build task that merges main into a

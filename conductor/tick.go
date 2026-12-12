@@ -250,9 +250,10 @@ type Conductor struct {
 
 	stalls stallCache // what checkStalls knows of turns and steps (stalls.go)
 
-	infra   map[string]*infraWait // waits on an infra failure, by run/wait_seq (retry.go)
-	refused []notice              // PRs auto-merge refused this tick, for the chief (automerge.go)
-	merged  int                   // and the PRs it merged, which the chief's notices count
+	infra   map[string]*infraWait        // waits on an infra failure, by run/wait_seq (retry.go)
+	refused []notice                     // PRs auto-merge refused this tick, for the chief (automerge.go)
+	merged  int                          // and the PRs it merged, which the chief's notices count
+	trailed map[string]map[string]string // by repo, each Factory-Run on main and its commit, this tick (branchmerge.go)
 
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
