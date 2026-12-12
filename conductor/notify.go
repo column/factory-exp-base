@@ -29,8 +29,8 @@ const chiefRole = "chief_of_staff"
 const noticesDoc = "conductor/notices"
 
 // notice is one item that may need the person, with the key that dedupes
-// it across ticks.
-type notice struct{ key, line string }
+// it across ticks, and the PR a ready item is about.
+type notice struct{ key, line, pr string }
 
 // notices is the document's body: each item's key and when it was sent, or
 // seeded when the chief was first told anything.
@@ -137,9 +137,12 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	atCap := doc.Wakes >= c.Config.wakeCap()
 	var fresh []notice
 	kept := map[string]time.Time{} // the keys still current, so the document doesn't grow with every wait
+	states := map[string]string{}  // each PR's state, asked of gh once a tick
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
 			kept[it.key] = at
+		} else if base > 0 && it.pr != "" && c.prSettled(ctx, it.pr, states) {
+			kept[it.key] = now // merged or closed already: settled, and never told
 		} else if base == 0 || !atCap || capExempt(it) {
 			fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
 		}
@@ -157,7 +160,7 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 		msg = c.noticeMessage(fresh)
 	case !atCap && every > 0 && quiet >= every && !(night(now) && !slices.ContainsFunc(runs, func(r Run) bool { return r.Status == "running" || r.Status == "waiting" })):
 		// A digest only when no event goes, and never overnight with nothing to report.
-		msg = c.digest(runs, leads, docs, quiet)
+		msg = c.digest(ctx, runs, leads, docs, quiet, states)
 	}
 	if msg != "" {
 		msg += c.sinceLines(ctx, doc, fresh, runs)
@@ -244,8 +247,9 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 	person := c.person()
 	var items []notice
 	add := func(key, what string, run Run, link string) {
-		items = append(items, notice{key, taskLine(what, run, link)})
+		items = append(items, notice{key: key, line: taskLine(what, run, link)})
 	}
+	factory := c.factoryRepos()
 	for _, r := range runs {
 		at := ""
 		if r.State != "" {
@@ -270,7 +274,12 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 			add("failed:"+r.ID, what, r, c.runLink(r))
 		case "succeeded":
 			if r.PR != "" {
-				add("ready:"+r.ID+":"+r.PR, "Approved, with a PR for "+person+" to merge", r, r.PR)
+				what := "Approved, with a PR for " + person + " to review"
+				if factory[prRepo(r.PR)] {
+					what = "Approved, with a PR for the chief of staff to merge"
+				}
+				add("ready:"+r.ID+":"+r.PR, what, r, r.PR)
+				items[len(items)-1].pr = r.PR
 			}
 		}
 	}
@@ -280,14 +289,59 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 			if q.RunID != "" {
 				line += ": " + c.runLink(Run{ID: q.RunID})
 			}
-			items = append(items, notice{fmt.Sprintf("request:%d", q.ID), line})
+			items = append(items, notice{key: fmt.Sprintf("request:%d", q.ID), line: line})
 		}
 	}
 	for _, msg := range heldBack(held) {
 		h := sha256.Sum256([]byte(msg))
-		items = append(items, notice{"tick:" + hex.EncodeToString(h[:6]), "The tick is held back: " + summary(msg)})
+		items = append(items, notice{key: "tick:" + hex.EncodeToString(h[:6]), line: "The tick is held back: " + summary(msg)})
 	}
 	return items, nil
+}
+
+// prSettled is whether gh says pr already merged or closed, asked once a
+// tick through states. Without gh, or when gh fails, the item stays.
+func (c *Conductor) prSettled(ctx context.Context, pr string, states map[string]string) bool {
+	state, ok := states[pr]
+	if !ok && c.GH != nil {
+		out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", pr, "--json", "state,isDraft")
+		var v struct {
+			State string `json:"state"`
+		}
+		if err == nil {
+			err = json.Unmarshal(out, &v)
+		}
+		if err != nil {
+			fmt.Fprintf(c.Out, "%s gh pr view %s: %v: %s; the chief of staff is told of it\n", stamp(), pr, err, strings.TrimSpace(string(stderr)))
+		}
+		state, states[pr] = v.State, v.State
+	}
+	return state == "MERGED" || state == "CLOSED"
+}
+
+// factoryRepos is the factory's own repos, owner/name: the person's repo
+// and its engine. Their PRs are the chief of staff's to merge.
+func (c *Conductor) factoryRepos() map[string]bool {
+	repos := map[string]bool{}
+	if r, err := originRepo(c.Repo); err == nil {
+		repos[r] = true
+	}
+	if cfg, err := LoadConfig(c.Repo); err == nil && cfg.EngineRepo != "" {
+		repos[cfg.EngineRepo] = true
+	}
+	return repos
+}
+
+// prRepo is the owner/name of a GitHub PR's URL, or "".
+func prRepo(pr string) string {
+	rest, ok := strings.CutPrefix(pr, "https://github.com/")
+	if !ok {
+		return ""
+	}
+	if parts := strings.Split(rest, "/"); len(parts) >= 3 && parts[2] == "pull" {
+		return parts[0] + "/" + parts[1]
+	}
+	return ""
 }
 
 // heldBack splits what held the tick back into its reasons.

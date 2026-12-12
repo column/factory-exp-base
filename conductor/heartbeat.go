@@ -124,7 +124,7 @@ func (c *Conductor) stallItems(ctx context.Context, runs []Run) []notice {
 			}
 		}
 		if why != "" {
-			items = append(items, notice{fmt.Sprintf("stalled:%s:%d", r.ID, t.Turn), taskLine("Stalled ("+why+")", r, c.runLink(r))})
+			items = append(items, notice{key: fmt.Sprintf("stalled:%s:%d", r.ID, t.Turn), line: taskLine("Stalled ("+why+")", r, c.runLink(r))})
 		}
 	}
 	return items
@@ -166,7 +166,7 @@ func (c *Conductor) openDocs(ctx context.Context) ([]notice, error) {
 			continue
 		}
 		link := "https://internalapps.column.com/" + c.appName() + "/?proj=" + id + "&tab=notebook"
-		items = append(items, notice{fmt.Sprintf("doc:%d:%d", n.ID, full.Version), fmt.Sprintf("Open: %s (version %d) in %s: %s", n.Name, full.Version, n.Scope, link)})
+		items = append(items, notice{key: fmt.Sprintf("doc:%d:%d", n.ID, full.Version), line: fmt.Sprintf("Open: %s (version %d) in %s: %s", n.Name, full.Version, n.Scope, link)})
 	}
 	return items, nil
 }
@@ -231,8 +231,8 @@ func queueItems(body string, leads []lead) ([]notice, error) {
 			continue
 		}
 		h := sha256.Sum256([]byte(strings.Join(msgs, "\x00")))
-		items = append(items, notice{fmt.Sprintf("queue:%d:%s", l.ID, hex.EncodeToString(h[:6])),
-			fmt.Sprintf("The lead of project %s (agent %d) is idle, with %d messages queued for it in your %s doc: send them", l.Project.Name, l.ID, len(msgs), chiefQueueDoc)})
+		items = append(items, notice{key: fmt.Sprintf("queue:%d:%s", l.ID, hex.EncodeToString(h[:6])),
+			line: fmt.Sprintf("The lead of project %s (agent %d) is idle, with %d messages queued for it in your %s doc: send them", l.Project.Name, l.ID, len(msgs), chiefQueueDoc)})
 	}
 	return items, nil
 }
@@ -268,11 +268,12 @@ func (c *Conductor) sinceLines(ctx context.Context, doc notices, items []notice,
 }
 
 // digest is the heartbeat message: the factory at a glance.
-func (c *Conductor) digest(runs []Run, leads []lead, docs []notice, quiet time.Duration) string {
+func (c *Conductor) digest(ctx context.Context, runs []Run, leads []lead, docs []notice, quiet time.Duration, states map[string]string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	byProject, open, prs := map[string][]string{}, 0, []string{}
 	var projects []string
+	factory := c.factoryRepos()
 	for _, r := range runs {
 		if r.Status == "running" || r.Status == "waiting" {
 			proj := r.Effort
@@ -289,8 +290,12 @@ func (c *Conductor) digest(runs []Run, leads []lead, docs []notice, quiet time.D
 			byProject[proj] = append(byProject[proj], fmt.Sprintf("%s (%s at %s)", name, r.Status, r.State))
 			open++
 		}
-		if r.PR != "" && r.PRState == "" {
-			prs = append(prs, fmt.Sprintf("- %s: %s", r.ID, r.PR))
+		if r.PR != "" && r.PRState == "" && !c.prSettled(ctx, r.PR, states) {
+			who := "for " + c.person() + " to review"
+			if factory[prRepo(r.PR)] {
+				who = "for the chief of staff to merge"
+			}
+			prs = append(prs, fmt.Sprintf("- %s: %s (%s)", r.ID, r.PR, who))
 		}
 	}
 	p("factory-digest: %d tasks open, %d open docs\n\n", open, len(docs))
