@@ -59,9 +59,10 @@
         {
           "name": "merge",
           "kind": "script",
-          "max": 2,
+          "max": 3,
           "on": {
             "awaiting-merge": "awaiting-merge",
+            "fail": "checks",
             "merged": "done"
           }
         },

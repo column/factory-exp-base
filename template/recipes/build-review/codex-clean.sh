@@ -2,10 +2,11 @@
 # The codex-clean step, for serious repos (not in $FACTORY_VIBE_REPOS):
 # every comment Codex left on $PR needs a later reply, and then Codex's
 # review of the head must find no major issue: no P0 or P1 badge and no
-# "major" finding, in its review body or its inline comments alike. With
-# no fresh review it posts "@codex review" once per head, as this box's gh,
-# and waits up to CODEX_WAIT seconds; a Codex that never answers passes,
-# saying so. Exit 0 passes, 1 sends it to fix, 2 escalates. Vibe repos
+# "major" finding in its latest review's body or inline comments alike.
+# With no fresh review it posts "@codex review" once per head, as this
+# box's gh, and waits up to CODEX_WAIT seconds for the review, a clean
+# comment, or Codex's thumbs-up on the tag; a Codex that never answers
+# passes, saying so. Exit 0 passes, 1 sends it to fix, 2 escalates. Vibe repos
 # skip it with "outcome: skip".
 set -u
 delay=${CHECKS_DELAY:-30}
@@ -25,15 +26,16 @@ esac
 n=${PR##*/}
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || exit 2
 get() { gh api "repos/$repo/$1" --paginate | jq -s 'add // []'; }
-# One line per finding, or one word: clean, waiting (tagged, no answer
-# yet) or untagged.
+# One line per finding, or one word: clean, untagged, or "waiting <id>",
+# tagged in comment <id> with no answer yet.
 verdict='
 def codex: .user.login | startswith("chatgpt-codex-connector");
-def clean: (.body // "") | test("(no|any) major issues"; "i");
+def clean: (.body // "") | test("\\b(no|any) major issues"; "i");
 def major: ((.body // "") | test("P[01] Badge|\\bmajor\\b"; "i")) and (clean | not);
 def tag: (.body // "") | startswith("@codex review") and contains($head);
-([$ic[] | select(tag)][0].created_at) as $tagged
-| [$rv[] | select(codex and .commit_id == $head)] as $reviews
+[$ic[] | select(tag)][0] as $tag
+| $tag.created_at as $tagged
+| [$rv[] | select(codex and .commit_id == $head)][-1:] as $reviews
 | [$ic[] | select(codex and clean and $tagged != null and .created_at > $tagged)] as $cleans
 | [($rc[] | select(codex) | . as $c
     | select(any($rc[]; (codex | not) and .in_reply_to_id == ($c.in_reply_to_id // $c.id) and .created_at > $c.created_at) | not)
@@ -42,8 +44,7 @@ def tag: (.body // "") | startswith("@codex review") and contains($head);
     | select(any($ic[]; (codex | not) and (tag | not) and .created_at > $c.created_at) | not)
     | "unanswered: \(.html_url)")] as $open
 | if $open != [] then $open[]
-  elif $reviews == [] and $cleans == [] and any($ic[]; tag and (.reactions["+1"] // 0) > 0) then "clean"
-  elif $reviews == [] and $cleans == [] then (if $tagged then "waiting" else "untagged" end)
+  elif $reviews == [] and $cleans == [] then (if $tag then "waiting \($tag.id)" else "untagged" end)
   else [$reviews[], ($rc[] | select(.pull_request_review_id as $r | any($reviews[]; .id == $r)))]
     | map(select(major) | "major: \(.html_url)") | if . == [] then "clean" else .[] end
   end'
@@ -62,10 +63,20 @@ while :; do
 		echo "$out"
 		exit 1
 		;;
-	clean)
+	waiting*)
+		gh api "repos/$repo/issues/comments/${out#waiting }/reactions" --paginate | jq -se 'add // [] | any(.[]; .content == "+1" and (.user.login | startswith("chatgpt-codex-connector")))' >/dev/null && out=clean
+		;;
+	esac
+	if [ "$out" = clean ]; then
+		now=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || exit 2
+		if [ "$now" != "$head" ]; then
+			echo "the head moved from $head to $now: checking again"
+			exec sh "$0"
+		fi
 		echo "Codex reviewed $head: every comment answered, no major issues"
 		exit 0
-		;;
+	fi
+	case "$out" in
 	untagged)
 		gh pr comment "$PR" --body "@codex review
 

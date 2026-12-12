@@ -25,7 +25,7 @@ states:
   review:    {actor: reviewer, on: {approve: ready, changes: fix}, max: 3}
   ready:     {run: 'sh recipe/ready.sh', timeout: 5m, on: {ok: reviewbot, skip: done}, max: 3}
   reviewbot: {run: 'sh recipe/reviewbot.sh', timeout: 40m, on: {ok: merge, fail: fix}, max: 3}
-  merge:     {run: 'sh recipe/merge.sh', timeout: 5m, on: {merged: done, awaiting-merge: awaiting-merge}, max: 2}
+  merge:     {run: 'sh recipe/merge.sh', timeout: 5m, on: {merged: done, awaiting-merge: awaiting-merge, fail: checks}, max: 3}
   fix:       {actor: builder, next: open-pr}
   you:       {actor: human, on: {go: build, drop: cancelled}}
   done:      {final: succeeded}

@@ -13,7 +13,7 @@ import (
 // checksGHScript stands in for gh in checks.sh and vibe-check.sh. It logs
 // each call to $FIXTURES/calls and answers pr view, pr checks, api graphql
 // and the REST lists from $FIXTURES/<view|checks|graphql|comments|
-// rcomments|reviews|events>, or <key>.<n> for its nth call, through jq
+// rcomments|reviews|events|reactions>, or <key>.<n> for its nth call, through jq
 // when the call has --jq. A fixture starting with ! is an error. repo clone
 // clones $FIXTURES/origin. pr comment, ready, edit and merge pass unless
 // their fixture exists.
@@ -27,6 +27,7 @@ case "$1 $2" in
 "api repos/"*/pulls/*/comments) k=rcomments ;;
 "api repos/"*/reviews) k=reviews ;;
 "api repos/"*/events) k=events ;;
+"api repos/"*/reactions) k=reactions ;;
 "pr comment"|"pr ready"|"pr edit"|"pr merge") k=$2; [ -e "$FIXTURES/$k" ] || exit 0 ;;
 "repo clone") dir=$4; shift 5; exec git clone "$@" "file://$FIXTURES/origin" "$dir" ;;
 *) echo "unexpected gh $*" >&2; exit 1 ;;

@@ -4,29 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
+	"time"
 
 	"factory/loops/runner"
 )
 
-// mergeSaid and mergeDenied tell a note that OKs merging ("ok to merge",
-// "merge it") from one that holds it back ("don't merge yet").
+// A note about merging mentions it; it OKs merging only when it says so
+// outright ("ok to merge", "merge it", "go ahead and merge"), with nothing
+// holding it back ("don't merge", "merge after the deploy") and no question.
 var (
-	mergeSaid   = regexp.MustCompile(`(?i)\bmerge\b`)
-	mergeDenied = regexp.MustCompile(`(?i)\b(don'?t|do not|never|not|no)\b[^.!?\n]*\bmerge\b`)
+	mergeSaid   = regexp.MustCompile(`(?i)\bmerg(e|ing)\b`)
+	mergeOK     = regexp.MustCompile(`(?i)\b(ok(ay)?|fine|good|go ahead|yes|please|just|you can)\b[^.!?\n]{0,20}\bmerg(e|ing)\b|\bmerge (it|this|this pr|away)\b`)
+	mergeDenied = regexp.MustCompile(`(?i)\b(don'?t|do not|never|not|no|hold|wait|after|once|when|if|until|unless|before|later)\b|\?`)
 )
 
 // MergeOK returns the note in which the person OK'd merging run's PR: an
-// answer to the run, or the note of a request about it. It is "" when
-// there is none, and build-review's merge step leaves the PR for them.
+// answer to the run, or the note of a request about it. The newest note
+// about merging decides, so a later "don't merge" takes an OK back. It is
+// "" when there is none, and build-review's merge step leaves the PR for
+// them.
 func MergeOK(ctx context.Context, app App, run string) (string, error) {
 	events, err := app.Events(ctx, run)
 	if err != nil {
 		return "", err
 	}
-	var notes []string
+	type said struct {
+		at   time.Time
+		note string
+	}
+	var notes []said
 	for _, e := range events {
 		if e.Type == runner.Answered {
-			notes = append(notes, e.Note)
+			notes = append(notes, said{e.Time, e.Note})
 		}
 	}
 	reqs, err := app.RecentRequests(ctx)
@@ -36,12 +46,16 @@ func MergeOK(ctx context.Context, app App, run string) (string, error) {
 	for _, q := range reqs {
 		var d struct{ Note string }
 		if q.RunID == run && json.Unmarshal(q.Data, &d) == nil {
-			notes = append(notes, d.Note)
+			notes = append(notes, said{q.CreatedAt, d.Note})
 		}
 	}
-	for _, n := range notes {
-		if mergeSaid.MatchString(n) && !mergeDenied.MatchString(n) {
-			return n, nil
+	slices.SortStableFunc(notes, func(a, b said) int { return a.at.Compare(b.at) })
+	for i := len(notes) - 1; i >= 0; i-- {
+		if n := notes[i].note; mergeSaid.MatchString(n) {
+			if mergeOK.MatchString(n) && !mergeDenied.MatchString(n) {
+				return n, nil
+			}
+			return "", nil
 		}
 	}
 	return "", nil
