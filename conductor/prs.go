@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,7 +19,9 @@ import (
 //   - an intervention of kind hand_fix for each commit on the PR without the
 //     run's Factory-Run trailer, once per sha;
 //   - an intervention of kind closed_pr when the PR closed without merging;
-//   - pr_merged when it merged.
+//   - pr_merged when it merged;
+//   - pr_state while it is open, when its readiness changed: mergeable,
+//     checks and unresolved review threads (PRGate).
 //
 // Each is dated when it happened on GitHub: the commit's committed date, or
 // when the PR merged or closed. So a first check of old PRs, or one after the
@@ -27,18 +31,73 @@ import (
 const (
 	evIntervention = "intervention"
 	evPRMerged     = "pr_merged"
+	evPRState      = "pr_state"
 )
 
 var prURL = regexp.MustCompile(`^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$`)
 
-// ghPR is what `gh pr view --json state,mergedAt,closedAt,commits` says of
-// a PR.
+// ghPR is what `gh pr view --json` with prFields says of a PR.
 type ghPR struct {
-	State    string     `json:"state"` // OPEN, CLOSED or MERGED
-	MergedAt time.Time  `json:"mergedAt"`
-	ClosedAt time.Time  `json:"closedAt"`
-	Commits  []ghCommit `json:"commits"`
+	State     string     `json:"state"` // OPEN, CLOSED or MERGED
+	MergedAt  time.Time  `json:"mergedAt"`
+	ClosedAt  time.Time  `json:"closedAt"`
+	Commits   []ghCommit `json:"commits"`
+	Mergeable string     `json:"mergeable"` // MERGEABLE, CONFLICTING or UNKNOWN
+	Checks    []ghCheck  `json:"statusCheckRollup"`
 }
+
+// ghCheck is a check on a PR's head: a check run or a commit status.
+type ghCheck struct {
+	Status     string `json:"status,omitempty"`     // a check run's: COMPLETED once done
+	Conclusion string `json:"conclusion,omitempty"` // and how it ended
+	State      string `json:"state,omitempty"`      // a commit status's: SUCCESS, PENDING, FAILURE or ERROR
+}
+
+const prFields = "state,mergedAt,closedAt,commits,mergeable,statusCheckRollup"
+
+// PRGate is an open PR's readiness, as the pr_state event records it.
+type PRGate struct {
+	Mergeable  string    `json:"mergeable"`  // MERGEABLE, CONFLICTING or UNKNOWN
+	Checks     string    `json:"checks"`     // green, pending or failing: every check on its head
+	Unresolved int       `json:"unresolved"` // review threads not resolved
+	At         time.Time `json:"at"`
+}
+
+// ready is whether a PR may be called ready: it merges, every check is
+// green, and no review thread is open.
+func (g PRGate) ready() bool {
+	return g.Mergeable == "MERGEABLE" && g.Checks == "green" && g.Unresolved == 0
+}
+
+// gate reads an open PR's readiness: its checks from pr, and its review
+// threads from gh's GraphQL API.
+func (c *Conductor) gate(ctx context.Context, url string, pr ghPR) (PRGate, error) {
+	g := PRGate{Mergeable: pr.Mergeable, Checks: "green", At: time.Now().UTC()}
+	for _, ch := range pr.Checks {
+		switch {
+		case ch.State == "FAILURE" || ch.State == "ERROR" || ch.Status == "COMPLETED" && !slices.Contains([]string{"SUCCESS", "NEUTRAL", "SKIPPED"}, ch.Conclusion):
+			g.Checks = "failing"
+		case g.Checks == "green" && (ch.State == "PENDING" || ch.State == "EXPECTED" || ch.State == "" && ch.Status != "COMPLETED"):
+			g.Checks = "pending"
+		}
+	}
+	if !prURL.MatchString(url) {
+		return g, fmt.Errorf("%q is not a GitHub PR", url)
+	}
+	parts := strings.Split(strings.TrimPrefix(url, "https://github.com/"), "/")
+	out, stderr, err := c.GH(ctx, nil, "gh", "api", "graphql", "-F", "o="+parts[0], "-F", "n="+parts[1], "-F", "p="+parts[3],
+		"-f", "query="+threadsQuery, "--jq", "[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)] | length")
+	if err == nil {
+		g.Unresolved, err = strconv.Atoi(strings.TrimSpace(string(out)))
+	}
+	if err != nil {
+		return g, fmt.Errorf("review threads: %w: %s", err, strings.TrimSpace(string(stderr)))
+	}
+	return g, nil
+}
+
+const threadsQuery = `query($o: String!, $n: String!, $p: Int!) { repository(owner: $o, name: $n) {
+  pullRequest(number: $p) { reviewThreads(first: 100) { nodes { isResolved } } } } }`
 
 type ghCommit struct {
 	OID       string    `json:"oid"`
@@ -53,18 +112,21 @@ type ghCommit struct {
 
 // prEvent is an event the PR check appends.
 type prEvent struct {
-	Seq    int       `json:"seq"`
-	Time   time.Time `json:"time"`
-	Type   string    `json:"type"`
-	Kind   string    `json:"kind,omitempty"` // an intervention's: hand_fix or closed_pr
-	SHA    string    `json:"sha,omitempty"`
-	PR     string    `json:"pr"`
-	Detail string    `json:"detail,omitempty"`
+	Seq     int       `json:"seq"`
+	Time    time.Time `json:"time"`
+	Type    string    `json:"type"`
+	Kind    string    `json:"kind,omitempty"` // an intervention's: hand_fix or closed_pr
+	SHA     string    `json:"sha,omitempty"`
+	PR      string    `json:"pr"`
+	Detail  string    `json:"detail,omitempty"`
+	*PRGate           // a pr_state's
 }
 
 // prCheckEvent reports whether an event is the PR check's, which the runner
 // and the answers it applies look past.
-func prCheckEvent(typ string) bool { return typ == evIntervention || typ == evPRMerged }
+func prCheckEvent(typ string) bool {
+	return typ == evIntervention || typ == evPRMerged || typ == evPRState
+}
 
 // checkPRs runs the PR check on every run with a GitHub PR the check hasn't
 // seen merge or close.
@@ -86,7 +148,7 @@ func (c *Conductor) checkPRs(ctx context.Context) error {
 }
 
 func (c *Conductor) checkPR(ctx context.Context, run Run) error {
-	out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", run.PR, "--json", "state,mergedAt,closedAt,commits")
+	out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", run.PR, "--json", prFields)
 	if err != nil {
 		return fmt.Errorf("gh pr view: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
@@ -100,11 +162,15 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 	}
 	seq := 0
 	seen := map[string]bool{} // hand fixes already recorded
+	var last PRGate           // the PR's readiness when last recorded
 	for _, row := range rows {
 		seq = max(seq, row.Seq)
 		var d prEvent
 		if row.Type == evIntervention && json.Unmarshal(row.Data, &d) == nil && d.SHA != "" {
 			seen[d.SHA] = true
+		}
+		if row.Type == evPRState && json.Unmarshal(row.Data, &d) == nil && d.PR == run.PR && d.PRGate != nil {
+			last = *d.PRGate
 		}
 	}
 	add := func(d prEvent, at time.Time) error {
@@ -140,6 +206,15 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 		return add(prEvent{Type: evPRMerged}, pr.MergedAt)
 	case "CLOSED":
 		return add(prEvent{Type: evIntervention, Kind: "closed_pr", Detail: "closed without merging"}, pr.ClosedAt)
+	case "OPEN":
+		g, err := c.gate(ctx, run.PR, pr)
+		if err != nil {
+			return err
+		}
+		if last.At.IsZero() || g.Mergeable != last.Mergeable || g.Checks != last.Checks || g.Unresolved != last.Unresolved {
+			detail := fmt.Sprintf("%s, checks %s, %d unresolved", g.Mergeable, g.Checks, g.Unresolved)
+			return add(prEvent{Type: evPRState, Detail: detail, PRGate: &g}, g.At)
+		}
 	}
 	return nil
 }

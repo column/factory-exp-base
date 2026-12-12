@@ -1,6 +1,7 @@
 # Quick, low-stakes building: one builder turn opens a draft PR, a script
-# checks it is a small draft, and only a larger diff gets one quick review.
-# No CI wait and no in-turn review.
+# checks it is a small draft (in vibe_repos, also mergeable, answered and
+# passing its tests on this box), and only a larger diff gets one quick
+# review. No CI wait and no in-turn review.
 name: vibe-build
 description: >-
   Quick, low-stakes change in one builder turn: a draft PR with no CI wait,
@@ -17,7 +18,7 @@ max_turns: 11
 states:
   build:     {actor: builder, next: open-pr}
   open-pr:   {run: 'sh recipe/open-pr.sh', timeout: 5m, on: {ok: gate, fail: fix}, max: 5}
-  gate:      {run: 'sh recipe/gate.sh', timeout: 5m, on: {small: done, review: review, fail: fix}, max: 3}
+  gate:      {run: 'sh recipe/gate.sh', timeout: 30m, on: {small: done, review: review, fail: fix}, max: 3}
   review:    {actor: reviewer, on: {approve: done, changes: fix}, max: 2}
   fix:       {actor: builder, next: open-pr}
   you:       {actor: human, on: {go: build, drop: cancelled}}

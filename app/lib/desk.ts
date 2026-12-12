@@ -1,7 +1,7 @@
 // The desk's pure parts: the chief of staff's desk doc, its numbered items
 // and Done, and the desk's items, doc and live, with their count. Imports
 // stay relative and type-only so `npm test` compiles this file on its own.
-import type { OpenDecision, Run } from './api';
+import type { OpenDecision, PrCheck, Run } from './api';
 import type { Waiting } from './view';
 
 // DESK is what explicitly needs the person, as the chief of staff keeps it:
@@ -134,14 +134,28 @@ export function removeDeskItem(text: string, n: number): string | undefined {
 export type DeskItem =
   | { kind: 'doc'; index: number; text: string; pr?: string }
   | { kind: 'task'; run_id: string; name: string; task: string; effort: string; state: string; reason?: string; why?: string; href: string }
-  | { kind: 'pr'; url: string; run_id: string; name: string; task: string; effort: string }
+  | { kind: 'pr'; url: string; run_id: string; name: string; task: string; effort: string; needs?: string }
   | ({ kind: 'decision' } & OpenDecision);
+
+// prNeeds is why a run's PR isn't ready, as the conductor's last pr_state
+// says, or undefined when it is: mergeable, every check green and no
+// unresolved review thread. One it hasn't read isn't ready either.
+export function prNeeds(c: PrCheck | undefined): string | undefined {
+  if (!c) return 'not checked yet';
+  const why = [
+    c.mergeable === 'CONFLICTING' ? 'conflicts with its base' : c.mergeable !== 'MERGEABLE' ? 'mergeable unknown' : '',
+    c.checks !== 'green' ? `checks ${c.checks || 'unknown'}` : '',
+    c.unresolved > 0 ? `${c.unresolved} unresolved thread${c.unresolved > 1 ? 's' : ''}` : '',
+  ].filter(Boolean);
+  return why.length ? why.join(', ') : undefined;
+}
 
 // deskItems puts the desk together: the doc's items, then tasks waiting on
 // the person with no lead on them, or that a lead left for them, then PRs
 // outside the factory's repos of runs that succeeded and aren't done,
-// merged or closed, then open
-// decisions. A PR the doc names shows once, as the doc's item.
+// merged or closed, then open decisions. A PR is ready only when it's
+// green and conflict-free; others carry why they need work. A PR the doc
+// names shows once, as the doc's item.
 export function deskItems(d: {
   doc?: string;
   done?: string[];
@@ -170,7 +184,8 @@ export function deskItems(d: {
     const url = r.pr && prIn(r.pr) === r.pr.trim() ? r.pr.trim() : undefined;
     if (r.status !== 'succeeded' || r.pr_state || !url || factoryPr(url) || seen.has(url)) continue;
     seen.add(url);
-    items.push({ kind: 'pr', url, run_id: r.run_id, name: r.name, task: r.task, effort: r.effort });
+    const needs = prNeeds(r.pr_check);
+    items.push({ kind: 'pr', url, run_id: r.run_id, name: r.name, task: r.task, effort: r.effort, ...(needs ? { needs } : {}) });
   }
   for (const x of d.decisions) items.push({ kind: 'decision', ...x });
   return items;

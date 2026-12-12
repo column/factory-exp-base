@@ -9,8 +9,8 @@ import { choices, DECISIONS } from '@/lib/briefing';
 import type { DeskItem } from '@/lib/desk';
 
 // Inbox is what needs the person, a line each with its action: the desk
-// doc's items (Done), tasks waiting on them (Open), PRs (Done), and open
-// decisions (a button per choice).
+// doc's items (Done), tasks waiting on them (Open), PRs (Done), ready or
+// needing work and why, and open decisions (a button per choice).
 export function Inbox({ data }: { data: Desk }) {
   if (!data.items.length) return <p className="text-paragraph-sm text-muted-foreground">Nothing needs you.</p>;
   return (
@@ -56,7 +56,11 @@ function Line({ item: x, version }: { item: DeskItem; version: number }) {
     );
   }
   return (
-    <Row name={x.name || x.run_id} detail={x.url.replace('https://github.com/', '')} href={x.url}>
+    <Row
+      name={x.name || x.run_id}
+      detail={[x.url.replace('https://github.com/', ''), x.needs ? `PR needs work: ${x.needs}` : 'PR ready'].join(' · ')}
+      href={x.url}
+    >
       <DeskDone target={{ pr: x.url }} />
     </Row>
   );

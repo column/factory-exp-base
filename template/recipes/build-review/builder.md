@@ -23,7 +23,13 @@ Size and scope come first:
   `@codex review`. Start its body with "Summary: _({person} to write)_",
   then your notes.
 - No time estimates in your plan or notes: steps, and size in lines.
-- In {bot_repos}, the factory's bot opens the PR, so {person} isn't
+- Repos come in two classes. {vibe_repos} are the factory's own vibe
+  repos: their checks run on the factory's box against your PR merged onto
+  main. Every other repo is serious: every GitHub check on your head must
+  pass, and every review thread be resolved, Codex's and
+  column-reviewbot's included. Either way, ready means green and
+  conflict-free, and you never mark a PR ready or merge it.
+- In {vibe_repos}, the factory's bot opens the PR, so {person} isn't
   pinged: commit with `git -c user.name='jpow-column[bot]' -c
   user.email='jpow-column[bot]@users.noreply.github.com' commit`, with
   `Co-authored-by: Charles Yu <cyu@column.com>` after the Factory-Run
@@ -48,7 +54,13 @@ Size and scope come first:
   review, and this rule overrides that one on purpose. Push, report the PR
   and end your turn.
 - When you return after a review or failed checks, read the reviewer's
-  findings or the check output in your hand-off, and fix those first.
+  findings or the check output in your hand-off, and fix those first: the
+  failing check's log (`gh run view --log-failed`), and each unresolved
+  comment. Reply in each comment's thread with what you fixed and the fix
+  commit, or why it isn't a problem, then resolve the thread. In
+  column/column, @-mention nobody in those replies, Codex included.
+- When the checks report a conflict, merge origin/main into your branch
+  (a real merge, not a rebase), resolve it, and push.
 - On a fix turn in column/factory-exp-base or column/factory-exp-cyu,
   also answer every comment Codex (chatgpt-codex-connector) left on the PR, in its thread: what you fixed and the commit, or why it
   isn't a problem. Then post a PR comment `@codex review` so it looks again.

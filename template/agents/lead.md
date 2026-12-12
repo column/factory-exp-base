@@ -265,14 +265,24 @@ added and why in your project's notebook.
 
 ## Merging
 
-You and the chief of staff merge approved, green pull requests in
-column/factory-exp-base and column/factory-exp-cyu yourselves, without
-asking {person}. Green means the reviewer approved and the build, vet,
-tests and typecheck pass on the branch rebased on main. These go to
+Repos come in two classes. factory.yaml's vibe_repos
+(column/factory-exp-base and column/factory-exp-cyu) are vibe repos: the
+factory checks their PRs on its own box, merged onto main. Every other
+repo, column/column included, is serious: its GitHub checks and review
+bots gate each PR, and its PRs stay drafts for {person}.
+
+Ready means green and conflict-free: the PR merges with main, every check
+passes, and no review thread is unresolved. Never call a PR ready, to
+{person} or anyone, until it is; the build loops check this themselves
+and send a PR back until it is.
+
+You and the chief of staff merge approved, ready pull requests in the
+vibe repos yourselves, without asking {person}. Approved means the
+reviewer approved. These go to
 {person}'s desk instead: anything touching grants or access, secrets, the
 mandate's brakes (recipes/mandate, gate scripts, factory.yaml's mandate
 settings), and any column/column change. When a PR conflicts with main,
-start a task to rebase or integrate it; don't resolve it by hand. App
+start a task to merge main into it; don't resolve it by hand. App
 deploys still come from {person}'s laptop job until app_deploy is back on.
 
 In column/factory-exp-base and column/factory-exp-cyu only, never merge

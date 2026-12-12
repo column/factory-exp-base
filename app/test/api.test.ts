@@ -61,7 +61,7 @@ import {
 } from '../lib/api';
 import { status as briefStatus, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
-import { deskCount, deskItems, FACTORY_REPOS, parseDesk, removeDeskItem } from '../lib/desk';
+import { deskCount, deskItems, FACTORY_REPOS, parseDesk, prNeeds, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span, taskLabel, tree, type Tree, type TreeTask } from '../lib/view';
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
@@ -1121,6 +1121,25 @@ test('the PR check\'s events don\'t move a run: a waiting run stays waiting, an 
   assert.deepEqual(pick(await runs(), 'pr', 'pr_state'), [{ pr: next }]);
 });
 
+test('a pr_state event is the run\'s PR check, and doesn\'t move the run; an old PR\'s is ignored', async () => {
+  const repo = memRepo();
+  const pr = 'https://github.com/column/pay/pull/7';
+  const ev = (seq: number, type: string, data: object): EventRow => ({ run_id: 'r', seq, type, data: { seq, type, time: '2026-12-11T00:00:00Z', ...data } });
+  const runs = async () => ((await getRuns(repo, 'ann')).body as { runs: Run[] }).runs;
+  const at = '2026-12-11T02:00:00Z';
+  await post(repo, 'ann', [
+    ev(1, 'run_started', { recipe: 'build-review' }),
+    ev(2, 'turn_finished', { turn: 1, state: 'build', result: { status: 'completed', fields: { pr } } }),
+    ev(3, 'run_ended', { end: 'succeeded' }),
+    ev(4, 'pr_state', { time: at, pr, mergeable: 'CONFLICTING', checks: 'failing', unresolved: 2, at }),
+  ]);
+  assert.deepEqual(pick(await runs(), 'status', 'updated_at', 'pr_check'), [
+    { status: 'succeeded', updated_at: '2026-12-11T00:00:00Z', pr_check: { mergeable: 'CONFLICTING', checks: 'failing', unresolved: 2, at } },
+  ]);
+  await post(repo, 'ann', [ev(5, 'pr_state', { pr: 'https://github.com/column/pay/pull/6', mergeable: 'MERGEABLE', checks: 'green', unresolved: 0, at })]);
+  assert.equal((await runs())[0].pr_check?.mergeable, 'CONFLICTING', 'another PR\'s state');
+});
+
 test('task names are short lowercase slugs', () => {
   for (const ok of ['screenshot-paste', 'retire-projects', 'r2', 'a'.repeat(40)]) assert.ok(taskNamePattern.test(ok), ok);
   for (const bad of ['', 'x', '-lead', 'Screenshot', 'two words', 'snake_case', 'a'.repeat(41), 'ünï']) assert.ok(!taskNamePattern.test(bad), bad);
@@ -1482,8 +1501,31 @@ test('Done takes one item off the desk doc and numbers the rest again', () => {
 });
 
 const pr = (n: number) => `https://github.com/column/pay/pull/${n}`;
+const green = { mergeable: 'MERGEABLE', checks: 'green', unresolved: 0, at: '2026-12-11T01:00:00Z' };
 const succeeded = (id: string, p: string | undefined, at = '2026-12-11T01:00:00Z'): Run => ({
-  run_id: id, name: `task-${id}`, description: `task ${id}`, link: '', recipe: 'r', task: `task ${id}`, effort: 'Pay', status: 'succeeded', state: 'done', pr: p, started_at: at, updated_at: at, turns: 1, trail: [],
+  run_id: id, name: `task-${id}`, description: `task ${id}`, link: '', recipe: 'r', task: `task ${id}`, effort: 'Pay', status: 'succeeded', state: 'done', pr: p, pr_check: green, started_at: at, updated_at: at, turns: 1, trail: [],
+});
+
+test('the desk calls a PR ready only when it\'s green and conflict-free, and says why the rest need work', () => {
+  const runs = [
+    succeeded('ok', pr(30)),
+    { ...succeeded('conflict', pr(31)), pr_check: { ...green, mergeable: 'CONFLICTING' } },
+    { ...succeeded('red', pr(32)), pr_check: { ...green, checks: 'failing', unresolved: 2 } },
+    { ...succeeded('pending', pr(33)), pr_check: { ...green, checks: 'pending', mergeable: 'UNKNOWN' } },
+    { ...succeeded('unread', pr(34)), pr_check: undefined },
+  ];
+  const items = deskItems({ waiting: [], runs, decisions: [] });
+  assert.deepEqual(
+    items.map((i) => i.kind === 'pr' && [i.run_id, i.needs]),
+    [
+      ['ok', undefined],
+      ['conflict', 'conflicts with its base'],
+      ['red', 'checks failing, 2 unresolved threads'],
+      ['pending', 'mergeable unknown, checks pending'],
+      ['unread', 'not checked yet'],
+    ],
+  );
+  assert.equal(prNeeds({ ...green, unresolved: 1 }), '1 unresolved thread');
 });
 
 test('the desk: doc items, then tasks on the person, PRs once each, and decisions; the count is all of them', () => {

@@ -14,4 +14,4 @@ tick: 10m # the conductor schedule's interval; set it on the schedule too
 revert_window: 168h # the mandate reverts a change that did not lower interventions within this
 closed_pr_weight: 3 # a closed PR counts as this many interventions
 mandate: off # when the conductor starts the daily mandate run: HH:MM and a zone, such as 07:00 America/Los_Angeles, or off
-bot_repos: [column/factory-exp-base, column/factory-exp-cyu] # the engine repo and the factory repo: their task PRs come from the conductor's GitHub bot, not you; elsewhere builders open drafts as you
+vibe_repos: [column/factory-exp-base, column/factory-exp-cyu] # the factory's own repos: the conductor's bot opens their task PRs and its box checks them; every other repo is serious, gated by GitHub's checks and review bots

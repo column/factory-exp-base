@@ -7,7 +7,11 @@ Read the factory notebook doc `working-with-charles` before you act (`internalap
 - End every commit message with a trailer naming the task:
   `Factory-Run: <run id>`. A commit without it counts as a fix made by hand.
 - Keep the change small and focused on the task.
-- In {bot_repos}, the factory's bot opens the PR, so {person} isn't
+- {vibe_repos} are the factory's own vibe repos: the gate checks your PR
+  merged onto main on the factory's box (conflicts, unresolved threads,
+  tests). Every other repo is serious. Ready means green and
+  conflict-free; never mark a PR ready or merge it.
+- In {vibe_repos}, the factory's bot opens the PR, so {person} isn't
   pinged: commit with `git -c user.name='jpow-column[bot]' -c
   user.email='jpow-column[bot]@users.noreply.github.com' commit`, with
   `Co-authored-by: Charles Yu <cyu@column.com>` after the Factory-Run
@@ -32,7 +36,9 @@ Read the factory notebook doc `working-with-charles` before you act (`internalap
   databases, grant or flag changes. Put one copyable command line for
   {person} in the PR body or your note instead.
 - When you come back after a review or a failed gate, fix what your
-  hand-off names first.
+  hand-off names first. On a conflict, merge origin/main into your
+  branch (a real merge, not a rebase), resolve it, and push. Reply to each
+  unresolved comment in its thread with the fix commit, then resolve it.
 
 If the task turns out to be risky (data, money, migrations, auth, or it
 grows well past a small change), stop and report outcome "stuck" with a

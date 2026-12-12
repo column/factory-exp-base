@@ -16,7 +16,8 @@ import (
 // The chief of staff runs only when the person messages it, so each tick
 // messages it when something may need the person: a task waiting on them
 // with no lead to take it, or that its lead left for them; a task that
-// failed or ran out of turns; one that succeeded with a PR to merge; and
+// failed or ran out of turns; one that succeeded with a PR to merge, once
+// the PR is open, mergeable, green and has no unresolved threads; and
 // what held the tick back. Only ticks do this, never the watcher, so two
 // passes never race on what was sent.
 
@@ -137,12 +138,14 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	atCap := doc.Wakes >= c.Config.wakeCap()
 	var fresh []notice
 	kept := map[string]time.Time{} // the keys still current, so the document doesn't grow with every wait
-	states := map[string]string{}  // each PR's state, asked of gh once a tick
+	states := map[string]*prStatus{} // each PR's state, asked of gh once a tick
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
 			kept[it.key] = at
 		} else if base > 0 && it.pr != "" && c.prSettled(ctx, it.pr, states) {
 			kept[it.key] = now // merged or closed already: settled, and never told
+		} else if base > 0 && it.pr != "" && !c.prReady(ctx, it.pr, states) {
+			// Not green, conflict-free and answered yet: told once it is.
 		} else if base == 0 || !atCap || capExempt(it) {
 			fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
 		}
@@ -299,24 +302,50 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 	return items, nil
 }
 
-// prSettled is whether gh says pr already merged or closed, asked once a
-// tick through states. Without gh, or when gh fails, the item stays.
-func (c *Conductor) prSettled(ctx context.Context, pr string, states map[string]string) bool {
-	state, ok := states[pr]
+// prOf reads a PR's state and readiness through gh, once a tick through
+// states. It is nil without gh, or when gh fails.
+func (c *Conductor) prOf(ctx context.Context, pr string, states map[string]*prStatus) *prStatus {
+	v, ok := states[pr]
 	if !ok && c.GH != nil {
-		out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", pr, "--json", "state,isDraft")
-		var v struct {
-			State string `json:"state"`
+		var p ghPR
+		out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", pr, "--json", "state,mergeable,statusCheckRollup")
+		if err == nil {
+			err = json.Unmarshal(out, &p)
 		}
 		if err == nil {
-			err = json.Unmarshal(out, &v)
+			v = &prStatus{State: p.State}
+			if p.State == "OPEN" {
+				v.gate, err = c.gate(ctx, pr, p)
+			}
 		}
 		if err != nil {
-			fmt.Fprintf(c.Out, "%s gh pr view %s: %v: %s; the chief of staff is told of it\n", stamp(), pr, err, strings.TrimSpace(string(stderr)))
+			fmt.Fprintf(c.Out, "%s gh pr view %s: %v: %s\n", stamp(), pr, err, strings.TrimSpace(string(stderr)))
+			v = nil
 		}
-		state, states[pr] = v.State, v.State
+		states[pr] = v
 	}
-	return state == "MERGED" || state == "CLOSED"
+	return v
+}
+
+// prStatus is a PR's state, and its readiness while it is open.
+type prStatus struct {
+	State string
+	gate  PRGate
+}
+
+// prSettled is whether gh says pr already merged or closed. Without gh, or
+// when gh fails, the item stays.
+func (c *Conductor) prSettled(ctx context.Context, pr string, states map[string]*prStatus) bool {
+	v := c.prOf(ctx, pr, states)
+	return v != nil && (v.State == "MERGED" || v.State == "CLOSED")
+}
+
+// prReady is whether pr may be told as ready: open, mergeable, every check
+// green and no unresolved review thread. When gh fails it isn't; without gh
+// there is nothing to ask, and it is.
+func (c *Conductor) prReady(ctx context.Context, pr string, states map[string]*prStatus) bool {
+	v := c.prOf(ctx, pr, states)
+	return c.GH == nil || v != nil && v.State == "OPEN" && v.gate.ready()
 }
 
 // factoryRepos is the factory's own repos, owner/name: the person's repo

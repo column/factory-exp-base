@@ -285,22 +285,33 @@ func TestNotifyChiefSetting(t *testing.T) {
 	}
 }
 
-// A ready item is told only while its PR is open, or when gh can't say:
-// merged and closed ones are settled without a word, and gh is asked once.
-// The factory's own PRs are the chief's to merge; others are for Charles.
+// A ready item is told only once its PR is open, mergeable, green and has
+// no unresolved review thread: merged and closed ones are settled without a
+// word, one gh can't read waits, and gh is asked once a tick. The factory's
+// own PRs are the chief's to merge; others are for Charles.
 func TestChiefReadyPRs(t *testing.T) {
 	c, dev, f := chiefWorld(t)
 	addAgent(t, dev, f, "chief_of_staff", "", "chief-1")
 	tick(t, c) // seeds nothing
+	const green = `"mergeable":"MERGEABLE","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]`
 	states := map[string]string{
-		"https://github.com/o/r/pull/1":                     "MERGED",
-		"https://github.com/o/r/pull/2":                     "CLOSED",
-		"https://github.com/o/r/pull/3":                     "OPEN",
-		"https://github.com/column/factory-exp-base/pull/4": "OPEN",
+		"https://github.com/o/r/pull/1":                     `"state":"MERGED"`,
+		"https://github.com/o/r/pull/2":                     `"state":"CLOSED"`,
+		"https://github.com/o/r/pull/3":                     `"state":"OPEN",` + green,
+		"https://github.com/column/factory-exp-base/pull/4": `"state":"OPEN",` + green,
+		"https://github.com/o/r/pull/6":                     `"state":"OPEN","mergeable":"CONFLICTING"`,
+		"https://github.com/o/r/pull/7":                     `"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}]`,
+		"https://github.com/o/r/pull/8":                     `"state":"OPEN",` + green,
 	}
 	asked := map[string]int{}
 	c.GH = func(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
-		if name != "gh" || len(args) != 5 || args[1] != "view" || args[4] != "state,isDraft" {
+		if name == "gh" && args[0] == "api" && args[1] == "graphql" {
+			if args[7] == "p=8" {
+				return []byte("1\n"), nil, nil // an unresolved thread
+			}
+			return []byte("0\n"), nil, nil
+		}
+		if name != "gh" || len(args) != 5 || args[1] != "view" || args[4] != "state,mergeable,statusCheckRollup" {
 			return []byte("{}"), nil, nil // the tick's own PR check
 		}
 		asked[args[2]]++
@@ -308,7 +319,7 @@ func TestChiefReadyPRs(t *testing.T) {
 		if !ok {
 			return nil, []byte("HTTP 502"), errors.New("exit status 1")
 		}
-		return []byte(fmt.Sprintf(`{"state":%q,"isDraft":false}`, st)), nil, nil
+		return []byte("{" + st + "}"), nil, nil
 	}
 	ship := func(run, pr string) {
 		addRun(t, dev, run, "ship "+run, "",
@@ -321,6 +332,9 @@ func TestChiefReadyPRs(t *testing.T) {
 	ship("open2", "https://github.com/o/r/pull/3")
 	ship("ours", "https://github.com/column/factory-exp-base/pull/4")
 	ship("ghdown", "https://github.com/o/r/pull/5")
+	ship("conflict", "https://github.com/o/r/pull/6")
+	ship("red", "https://github.com/o/r/pull/7")
+	ship("thread", "https://github.com/o/r/pull/8")
 	c.Tick(context.Background())
 	got := told(f, "chief-1")
 	if len(got) != 1 {
@@ -328,16 +342,15 @@ func TestChiefReadyPRs(t *testing.T) {
 	}
 	msg := got[0]
 	for _, want := range []string{
-		"factory-notice: 4 new",
+		"factory-notice: 3 new",
 		"- Approved, with a PR for Charles to review: task open (ship open): https://github.com/o/r/pull/3",
 		"- Approved, with a PR for the chief of staff to merge: task ours (ship ours): https://github.com/column/factory-exp-base/pull/4",
-		"- Approved, with a PR for Charles to review: task ghdown (ship ghdown): https://github.com/o/r/pull/5",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, msg)
 		}
 	}
-	for _, not := range []string{"task merged", "task closed"} {
+	for _, not := range []string{"task merged", "task closed", "task ghdown", "task conflict", "task red", "task thread"} {
 		if strings.Contains(msg, not) {
 			t.Errorf("message names %s:\n%s", not, msg)
 		}
@@ -354,5 +367,11 @@ func TestChiefReadyPRs(t *testing.T) {
 	c.Tick(context.Background())
 	if asked["https://github.com/o/r/pull/1"] != 1 || asked["https://github.com/o/r/pull/2"] != 1 || len(told(f, "chief-1")) != 1 {
 		t.Fatalf("second tick: asked %v, told %q", asked, told(f, "chief-1"))
+	}
+	// Once the conflict is fixed, its PR is told.
+	states["https://github.com/o/r/pull/6"] = `"state":"OPEN",` + green
+	c.Tick(context.Background())
+	if got := told(f, "chief-1"); len(got) != 2 || !strings.Contains(got[1], "task conflict") || strings.Contains(got[1], "task red") {
+		t.Fatalf("third tick: told %q", got)
 	}
 }

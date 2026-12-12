@@ -201,11 +201,11 @@ const markerPrefix = "factory-turn: "
 type JPow struct {
 	API    Sessions
 	Person string            // whose factory it is, as hand-offs name them
-	Vars   map[string]string // more of a role's prompt to fill in: {revert_window} for the mandate, {bot_repos} for builders
-	// BotRepos are factory.yaml's bot_repos, where a recipe may have the
+	Vars   map[string]string // more of a role's prompt to fill in: {revert_window} for the mandate, {vibe_repos} for builders
+	// VibeRepos are factory.yaml's vibe_repos, where a recipe may have the
 	// factory's bot open the PR instead of the agent.
-	BotRepos []string
-	Poll     time.Duration // between reads of a session's events in Wait; default 2s
+	VibeRepos []string
+	Poll      time.Duration // between reads of a session's events in Wait; default 2s
 
 	mu    sync.Mutex
 	scans map[string]*scan // by handle id: how far Wait has read, kept between passes
@@ -264,7 +264,7 @@ func (j *JPow) Resume(ctx context.Context, session string, in provider.Handoff) 
 func (j *JPow) send(ctx context.Context, session, since string, in provider.Handoff) (provider.Handle, error) {
 	t := jpowTurn{Session: session, Since: since, Outcomes: in.Outcomes,
 		Marker: fmt.Sprintf("%s%s/%d/%s", markerPrefix, in.Run, in.Turn, nonce())}
-	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, j.Vars, j.BotRepos)); err != nil {
+	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, j.Vars, j.VibeRepos)); err != nil {
 		return provider.Handle{}, fmt.Errorf("send the hand-off to %s: %w", session, err)
 	}
 	data, _ := json.Marshal(t)
