@@ -112,6 +112,9 @@ func TestChecksScript(t *testing.T) {
 		{"a review bot never posts", map[string]string{"view": view, "checks": pass,
 			"graphql": threads(`{"author":{"login":"chatgpt-codex-connector"}}`, "", "")},
 			0, "chatgpt-codex-connector reviewed column/column before but not " + headSHA},
+		{"two review bots never post", map[string]string{"view": view, "checks": pass,
+			"graphql": threads(`{"author":{"login":"chatgpt-codex-connector"}},{"author":{"login":"column-reviewbot"}}`, "", "")},
+			0, "column-reviewbot reviewed column/column before but not " + headSHA},
 		{"a conflict", map[string]string{"view": `{"headRefOid":"` + headSHA + `","mergeable":"CONFLICTING","baseRefName":"main"}`, "checks": pass,
 			"graphql": threads("", "", "")}, 1, "merge origin/main into the branch (a real merge, not a rebase)"},
 		{"the head moves", map[string]string{"view": view, "view.2": `{"headRefOid":"def456"}`, "checks": pass,
@@ -121,12 +124,17 @@ func TestChecksScript(t *testing.T) {
 			0, "every check green"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			code, out, _ := runChecks(t, "build-review/checks.sh", c.fixtures, "PR="+seriousPR)
+			code, out, calls := runChecks(t, "build-review/checks.sh", c.fixtures, "PR="+seriousPR)
 			if code != c.code || !strings.Contains(out, c.want) {
 				t.Fatalf("exit %d, want %d and %q\n%s", code, c.code, c.want, out)
 			}
 			if c.name == "changes requested" && strings.Contains(out, "by ann") {
 				t.Fatalf("ann approved after asking for changes:\n%s", out)
+			}
+			// One shared wait: the past reviewers, one look for both bots, then
+			// the threads.
+			if n := strings.Count(calls, "api graphql"); c.name == "two review bots never post" && (n != 3 || !strings.Contains(out, "chatgpt-codex-connector reviewed")) {
+				t.Fatalf("%d graphql calls, want 3, and both bots named:\n%s", n, out)
 			}
 			if c.name == "a review bot posts" && strings.Contains(out, "passing without") {
 				t.Fatalf("waited out a bot that posted:\n%s", out)

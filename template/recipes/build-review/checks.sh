@@ -6,8 +6,8 @@
 # every check on the PR's head, required or not, and fails on any failure.
 # A PR with no checks gets past them once it has had none for a few looks:
 # checks take a moment to show up after a push. Then it waits up to
-# REVIEW_BOT_WAIT seconds for each review bot that reviewed one of the
-# repo's recent PRs, and passes without one that never posts, saying so.
+# REVIEW_BOT_WAIT seconds in all for the review bots that reviewed one of
+# the repo's recent PRs, and passes without one that never posts, saying so.
 # Last, it fails on any unresolved review thread or review requesting
 # changes, from anyone, and on a conflict with the base. When the head
 # moved meanwhile, it starts over.
@@ -69,17 +69,27 @@ query($o: String!, $n: String!, $p: Int!) { repository(owner: $o, name: $n) {
 } } }'
 }
 past=$(gql '[.data.repository.pullRequests.nodes[].reviews.nodes[].author.login] | unique | .[]') || exit 2
+# One deadline for all the bots, not one each.
+want=
 for bot in $bots; do
-	echo "$past" | grep -qx "$bot" || continue
-	waited=0
-	until [ "$(gql "[.data.repository.pullRequest.reviews.nodes[] | select(.author.login == \"$bot\" and .commit.oid == \"$head\")] | length")" -gt 0 ] 2>/dev/null; do
-		if [ "$waited" -ge "$botwait" ]; then
-			echo "$bot reviewed $repo before but not $head after ${botwait}s: passing without it"
-			break
-		fi
-		sleep "$delay"
-		waited=$((waited + delay))
+	echo "$past" | grep -qx "$bot" && want="$want $bot"
+done
+deadline=$(($(date +%s) + botwait))
+while [ -n "$want" ]; do
+	got=$(gql "[.data.repository.pullRequest.reviews.nodes[] | select(.commit.oid == \"$head\") | .author.login] | unique | .[]") || got=
+	still=
+	for bot in $want; do
+		echo "$got" | grep -qx "$bot" || still="$still $bot"
 	done
+	want=$still
+	[ -n "$want" ] || break
+	if [ "$(date +%s)" -ge "$deadline" ]; then
+		for bot in $want; do
+			echo "$bot reviewed $repo before but not $head after ${botwait}s: passing without it"
+		done
+		break
+	fi
+	sleep "$delay"
 done
 left=$(gql '.data.repository.pullRequest | [(.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0] | "unresolved thread by \(.author.login): \(.url)"),
   (.reviews.nodes | map(select(.state != "COMMENTED" and .state != "PENDING")) | group_by(.author.login)[] | last | select(.state == "CHANGES_REQUESTED") | "changes requested by \(.author.login)")] | .[]') || exit 2
