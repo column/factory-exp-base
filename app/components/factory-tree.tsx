@@ -41,7 +41,7 @@ export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; act
       localStorage.setItem(FOLDS, JSON.stringify(next));
       return next;
     });
-    requestAnimationFrame(() => document.querySelector('[role=tree] [aria-selected=true] [data-node]')?.scrollIntoView({ block: 'nearest' }));
+    requestAnimationFrame(() => document.querySelector(SELECTED)?.scrollIntoView({ block: 'nearest' }));
     // Only when what is selected changes: the person's own folds win after.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection]);
@@ -132,6 +132,8 @@ export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; act
 }
 
 const FOLDS = 'factory-tree-folds';
+// SELECTED is the selected node, on the selected element or within it.
+const SELECTED = '[role=tree] [aria-selected=true][data-node], [role=tree] [aria-selected=true] [data-node]';
 
 // moveTreeFocus moves focus by delta among the tree's visible nodes, if
 // one has it; the arrow keys and j and k (Shortcuts) do.
@@ -146,7 +148,7 @@ export function moveTreeFocus(delta: number): boolean {
 // focusTree focuses the tree's selected node, or else its first.
 export function focusTree() {
   (
-    document.querySelector<HTMLElement>('[role=tree] [aria-selected=true] [data-node]') ??
+    document.querySelector<HTMLElement>(SELECTED) ??
     document.querySelector<HTMLElement>('[role=tree] [data-node]')
   )?.focus();
 }

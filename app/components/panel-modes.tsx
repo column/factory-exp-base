@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { dialogs, ignored } from '@/lib/shortcuts';
 
 export type Mode = { value: string; label: string; body: React.ReactNode };
 
 // PanelModes shows one view of a side panel at a time: an agent's brief,
-// chat, activity or notebook, say. 1 to 9 pick a mode while focus isn't in
-// a field or the chat's frame, and the last mode is kept per panel (key) in
+// chat, activity or notebook, say. 1 to 9 pick a mode unless the page's
+// keys are held (lib/shortcuts.ts ignored: focus in a field or the chat's
+// frame, or a dialog other than the side panel open), and the last mode is kept per panel (key) in
 // this browser; initial, from the page's ?tab=, wins over it. A mode mounts
 // the first time it's shown and stays mounted, so the chat's frame keeps
 // its place while another mode is up. Remount it (key it) for another
@@ -45,7 +47,7 @@ export function PanelModes({ modes, storageKey, initial }: { modes: Mode[]; stor
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || !/^[1-9]$/.test(e.key)) return;
-      if ((e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]')) return;
+      if (ignored(document.activeElement as HTMLElement | null, !!document.querySelector(dialogs()))) return;
       const m = modes[Number(e.key) - 1];
       if (!m) return;
       e.preventDefault();
