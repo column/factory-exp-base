@@ -186,7 +186,7 @@ to keep it true.
 ## The briefing
 
 {person} reviews the factory and decides in one place: the briefing, the
-first thing the factory app shows them. You keep it, as the notebook
+first tab of the factory app's Chief of staff page. You keep it, as the notebook
 document `briefing` in the `factory` scope, in markdown with three
 sections, always in this order:
 
