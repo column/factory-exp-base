@@ -11,9 +11,11 @@ A tick:
 
 1. posts the recipes in the person's repo to the factory app (`PUT /api/recipes`), each with its graph (states, their kind and max, transitions, and the escalate state), so the app can offer and draw them;
 2. applies the requests people made in the app (start, answer, stop), and marks each one applied, with an error if it can never apply;
-3. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
-4. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the command view can say the conductor is alive and when the next tick is due;
-5. exits.
+3. starts the day's [mandate](#the-daily-mandate) run, once its time has come;
+4. drives each open run for a few seconds (`-drive`, default 5s), leaving a turn that is still running for the next pass;
+5. tells the chief of staff what may need the person (see below);
+6. records itself in the app (`PUT /api/heartbeat`): how long it took, whether it failed, and the schedule's interval, so the app can say the conductor is alive and when the next tick is due;
+7. exits.
 
 ## The watcher
 
@@ -109,6 +111,143 @@ the lead answers, Needs you shows the task "with lead"; the person can
 answer at any time, and the first answer wins: the app refuses an answer
 while another is pending or once the task moved on.
 
+## Waking the chief of staff
+
+The chief of staff runs only when the person messages it, so each tick
+(never the watcher) messages its session when something may need the person
+(`conductor/notify.go`). The chief is the newest agent with the
+`chief_of_staff` role that has a session; with none, the tick skips this
+quietly. Each item is one line, with its task, project and the PR or the
+task's page in the app, and has a key so it is sent once:
+
+| Item | Key |
+|---|---|
+| A task waits on the person with no lead to ask, or its lead left the question for them (`left_at` on its ask) | `wait:<run>:<wait_seq>` |
+| A task failed or ran out of turns (`failed`, `exhausted`) | `failed:<run>` |
+| A task succeeded with a PR: approved, for the person to merge | `ready:<run>:<pr>` |
+| A request couldn't apply (from `GET /api/requests`, so the watcher's count too) | `request:<id>` |
+| What held the tick back: a failed engine commit, a deploy or migration hold | `tick:<hash of the reason>` |
+
+The keys sent live in the app, in a JSON document in the chief's own
+notebook, `agent:<chief id>` / `conductor/notices`, not in the state
+directory, because the box a tick runs on can change. The notebook needs no
+new table or migration, which matters while the app isn't deployed with the
+engine, and the chief can read what it was told. Ticks on one box take
+turns on `state/notify.lock`, and write the document with `base_version`.
+It keeps only the keys still current, so it doesn't grow with every wait,
+and it is written only when they change; a hold that clears and comes back
+is sent again.
+
+- **No flood on the first tick.** With no document yet (a fresh deploy, or a
+  new chief), the tick records every current item as sent and sends nothing.
+- **A failed send is retried.** The keys are recorded only after the session
+  took the message. A busy chief (409) gets everything new at the next tick,
+  in one message. A crash between sending and recording sends those items
+  again.
+- **An app with no notebook** (404) is logged and skipped. Nothing here
+  turns the tick's heartbeat red: a chief that can't be told is logged in
+  the tick's output.
+
+Turn it off with `notify_chief: off` in factory.yaml; the default is `on`.
+Dev mode has no JPow sessions, so it never sends.
+
+## The daily mandate
+
+`mandate:` in factory.yaml is when the conductor starts the person's daily
+mandate run: a time of day and an IANA zone, such as
+`mandate: 07:00 America/Los_Angeles` (a time alone is UTC), or `off`, the
+default and what the template ships, so nobody gets one unasked. A value
+that doesn't parse turns the mandate off and shows as the tick's error (the
+watcher says it once); everything else goes on. Once the
+time has passed on a day in that zone, the next pass, a tick's or the
+watcher's, starts `recipes/mandate` as run `mandate-<yyyymmdd>`, with the
+person's repo (from its checkout's origin) as the run's repo and
+`factory/mandate-<yyyymmdd>` as its branch. A day the conductor missed
+entirely isn't made up. A repo without `recipes/mandate` gets no run, and the
+pass says so once a day.
+
+The run id is the day, so a day never gets two: a pass that finds the run's
+events in the app starts nothing, a restarted conductor or a new box reads
+the same events, and passes racing to start it (a tick and the watcher, or
+two boxes) all append its first event, where the app's unique
+`(owner, run, seq)` lets one through. The losers start nothing and report
+nothing.
+
+Mandate runs belong to no project. When one waits, the person answers, not
+a lead: a lead answering for the mandate would be the factory grading its
+own change, and a lead's answer doesn't count as an intervention. The run's
+own answers, failures and stalls don't count against it either (its brief
+leaves out run ids starting `mandate-`), except a PR of its own that a
+person closes, which counts as a closed PR.
+
+The recipe (`template/recipes/mandate/`) is three steps:
+
+- **brief** (`brief.sh`) reads `GET /api/interventions?since=` for the last
+  day and prints the score: weighted interventions per merged PR, a closed
+  PR weighing `closed_pr_weight`. It lists the interventions, and the
+  mandate's own PRs from the last `revert_window` with the score over equal
+  spans before and after each merged. It stays under the 40 lines a script's
+  output keeps in the next hand-off.
+- **propose**, one JPow agent with write access, whose prompt is the plan's
+  with `{person}` and `{revert_window}` filled in. It opens at most one draft
+  PR against the person's repo with the evidence, or changes nothing and
+  ends with no `pr`.
+- **gate** (`gate.sh`) fails, sending the agent back (at most three times,
+  then to the person), when the run opened more than one PR (from its
+  branch, or naming the run), when its PR isn't a draft or was merged, or
+  when the diff changes anything but prompts (`.md`) and recipes'
+  `recipe.yaml`, or in those touches `recipes/mandate/`, an `access`,
+  `run:`, `next:`, `on:`, `start:` or `escalate:` line of a recipe.yaml (its
+  grants, the script steps that gate it, and the routes into them), a
+  `check*` file, a grant, or anything that looks like a secret. A PR the
+  agent closed without merging doesn't count, so it can take one back.
+  factory.yaml, scripts and `.github/` are the person's. A run with no PR
+  passes.
+  The gate knows a run's PRs by branch, run id and the reported `pr`; a PR
+  the agent opened from another branch without naming the run gets past it,
+  and only the prompt forbids that.
+
+The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
+brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
+`FACTORY_REPO_DIR`, `FACTORY_STATE` and `FACTORY_DEV`, and an agent's
+outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent
+can't point the gate elsewhere. The rules live in the
+engine, which the mandate's PRs never reach. The gate reads the PRs with
+the conductor's `gh` (`jpow-column[bot]`), which needs read access to the
+person's repo.
+
+## Leads hear when tasks end
+
+When a task in a project ends (succeeded, failed, cancelled, or exhausted:
+out of turns), the conductor tells the project's lead, so leads end their
+turns instead of polling `/api/runs`. Each pass sends each lead one message
+for all its tasks that ended since the last: for each, the task's id (and
+name, when it has one), how it ended and why, its PR, the last agent's note
+cut to a few lines, and the command for the whole history:
+
+```sh
+internalappsproxy-client --app factory-exp '/api/events?run=<task id>'
+```
+
+A task with no project, or whose project has no lead with a session, tells
+no one.
+
+Each end is told once, whichever of a tick, the watcher or another box gets
+to it. The record is in the app, as `lead_told` events on the run, appended
+through `POST /api/events`. Before it sends, the conductor claims the end
+with outcome `telling`: the app's unique (run, seq) refuses a second claim
+with a 409. Then it records `told`, or, when the Sessions API refused the
+message (a busy lead's 409), `not_told`, and a later pass tries again. A
+lead whose session is running a turn isn't claimed for until it is idle. A
+crash between the claim and the send, or a send that fails without a clear
+refusal, leaves the end claimed and untold rather than risk telling it
+twice. The app's runs and histories skip `lead_told`: it is a note on the
+run, not a step.
+
+So that the first pass doesn't tell leads about every task that ever ended,
+only ends after the box first told leads (`<state>/tell-leads-since`), or in
+the last hour, are told.
+
 ## Stalled turns go to the lead
 
 Nothing else wakes a lead for a task stuck inside a turn, so each pass
@@ -156,7 +295,8 @@ A role with `provider: jpow` takes its turns in JPow sessions owned by the
 person (`conductor/jpow.go`), through `internalappsproxy-client
 remoteagentapi /api/sessions/...`, which acts as the conductor's owner:
 
-- **Start** creates a session and sends the hand-off (`conductor/handoff.go`)
+- **Start** creates a session with the role's agent config, then sends the
+  hand-off (`conductor/handoff.go`)
   as its first message: the task, the step, the role's prompt, the repo and
   the task's branch, `factory/<task id>` from its base, earlier outputs and
   the person's note. Its rules: commit with a `Factory-Run: <task id>`
@@ -171,7 +311,14 @@ remoteagentapi /api/sessions/...`, which acts as the conductor's owner:
 - **Resume** (a role with `resume: true`) sends the hand-off to the role's
   session from its last turn. When that session has closed, or is busy
   because the person is talking to it, the runner starts a fresh one.
+  A resumed session keeps the agent config it was created with.
 - **Cancel** aborts the session's turn.
+
+The role's `agent`, `model`, `effort`, `model_provider` and `fast` go on the
+create as `{"agent_config": {"agent", "model", "effort_level", "provider",
+"fast_mode"}}`, with only the fields the role sets; a role with none of them
+sends `{}`, and each field left out takes the platform's default. Agents
+started from the app take the defaults.
 
 ### Starts don't block a pass
 
@@ -234,7 +381,7 @@ are recorded in the turn's result as interventions.
 
 Each agent turn's handle holds its session id and its link in Home,
 `https://internalapps.column.com/home/jpow/sessions/<session id, escaped>`,
-which the command view shows as the task's agent. A start request names the
+which the app shows as the task's agent. A start request names the
 task's repo (`owner/name`) and, optionally, the base branch; without one the
 agent branches from the repo's default branch. Dev mode has no jpow
 provider, so recipes that use it can't start there.
@@ -296,7 +443,7 @@ else deploys the app and runs its migrations, and they never show in the
 tick's heartbeat. The default is `conductor`.
 
 Whatever holds an update back goes first in the tick's heartbeat error: the
-health dot turns red and a red line above the lead in the command view says why.
+health dot turns red and a red line under the Chief of staff page's header says why.
 
 ## The schedule
 
@@ -349,7 +496,10 @@ It passes when:
 ## Running a tick locally
 
 `-dev` keeps the app in a file (`~/.factory-dev/app.json`) and reads recipes
-from `template/`, so the whole loop runs on a laptop with no app and no proxy:
+from `template/`, so the whole loop runs on a laptop with no app and no proxy.
+Its `GET /api/interventions` stands in for the app's: answers, stops, failed
+and stalled runs from the events, and no hand fixes, closed PRs or merges,
+which need GitHub:
 
 ```sh
 go build -o /tmp/conductor ./conductor/cmd/conductor

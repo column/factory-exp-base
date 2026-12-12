@@ -39,6 +39,34 @@ type Config struct {
 	// migration, or "off", where something else does and the tick neither
 	// uploads nor checks migrations.
 	AppDeploy string `yaml:"app_deploy"`
+	// NotifyChief is whether each tick messages the chief of staff's
+	// session about what may need the person: "on" (the default) or "off".
+	NotifyChief string `yaml:"notify_chief"`
+	// Mandate is when the daily mandate run starts: HH:MM and a zone, or
+	// off (the default). MandateAt is it parsed.
+	Mandate   string      `yaml:"mandate"`
+	MandateAt MandateTime `yaml:"-"`
+	// MandateErr says why Mandate didn't parse. The mandate is then off,
+	// and everything else goes on.
+	MandateErr error `yaml:"-"`
+}
+
+// closedPRWeight is how many interventions a closed PR counts as: 3 unless
+// factory.yaml says.
+func (c Config) closedPRWeight() int {
+	if c.ClosedPRWeight > 0 {
+		return c.ClosedPRWeight
+	}
+	return 3
+}
+
+// revertWindow is how long the mandate gives a change to lower the count: a
+// week unless factory.yaml says.
+func (c Config) revertWindow() time.Duration {
+	if c.RevertWindow > 0 {
+		return c.RevertWindow
+	}
+	return 7 * 24 * time.Hour
 }
 
 // LoadConfig reads factory.yaml from a person's repo checkout.
@@ -62,6 +90,14 @@ func LoadConfig(repo string) (Config, error) {
 	case "conductor", "off":
 	default:
 		return c, fmt.Errorf("factory.yaml: app_deploy is %q; want conductor or off", c.AppDeploy)
+	}
+	c.MandateAt, c.MandateErr = ParseMandateTime(c.Mandate)
+	switch c.NotifyChief {
+	case "":
+		c.NotifyChief = "on"
+	case "on", "off":
+	default:
+		return c, fmt.Errorf("factory.yaml: notify_chief is %q; want on or off", c.NotifyChief)
 	}
 	return c, nil
 }
@@ -93,11 +129,28 @@ type Conductor struct {
 	// start failed on a transient error (retry.go); nil is startBackoff.
 	StartBackoff []time.Duration
 
+	// NotifyChief has each tick message the chief of staff's session about
+	// what may need the person (see notify.go).
+	NotifyChief bool
+
+	// Config is the person's factory.yaml. Its mandate setting starts the
+	// daily mandate run.
+	Config Config
+	// ScriptEnv is added to the environment of every script turn.
+	ScriptEnv []string
+	// Now is the clock, for tests; nil is time.Now.
+	Now func() time.Time
+
+	mandateDay     string // the day whose mandate this process saw started
+	mandateMissing string // the day it said the repo has no mandate recipe
+	mandateBad     string // the bad mandate setting it last reported
+
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
+	told   map[string]bool // ended runs settled: their lead was told, or they need no telling
+	since  time.Time       // when this box's conductor first told leads of ends
 
-	stalls stallCache       // what checkStalls knows of turns and steps (stalls.go)
-	now    func() time.Time // the clock checkStalls reads; time.Now when nil
+	stalls stallCache // what checkStalls knows of turns and steps (stalls.go)
 
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
@@ -133,7 +186,9 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	err = errors.Join(err, c.settle())
 	// What keeps the factory from updating itself goes first: the app keeps
 	// the first 1024 characters of a heartbeat's error.
-	err = errors.Join(c.updates(ctx), err)
+	held := c.updates(ctx)
+	err = errors.Join(held, err)
+	c.notifyChief(ctx, held)
 	if berr := c.beat(ctx, "tick", c.Interval, start, err); berr != nil {
 		err = errors.Join(err, fmt.Errorf("record the tick: %w", berr))
 	}
@@ -229,14 +284,20 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	held := map[string]bool{} // runs whose request must be retried before they move
 	for _, req := range reqs {
 		var err error
-		if req.Kind == "create_agent" {
+		switch req.Kind {
+		case "create_agent":
 			err = c.createAgent(ctx, req)
-		} else {
+		case "decide":
+			err = c.decide(ctx, req)
+		default:
 			err = c.apply(ctx, req, recipes)
 		}
 		if errors.Is(err, errStarting) {
 			held[req.RunID] = true // a later pass applies it
 			continue
+		}
+		if errors.Is(err, errLeadBusy) {
+			continue // the lead hears it on a later pass
 		}
 		if appError(err) {
 			errs = append(errs, fmt.Errorf("request %d: %w", req.ID, err))
@@ -251,6 +312,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 		if err := c.App.Applied(ctx, req.ID, failure); err != nil {
 			errs = append(errs, fmt.Errorf("request %d applied: %w", req.ID, err))
 		}
+	}
+	if err := c.startMandate(ctx, recipes); err != nil {
+		errs = append(errs, err)
 	}
 	runs, err := c.App.Runs(ctx)
 	if err != nil {
@@ -271,22 +335,26 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	if err := c.askLeads(ctx, runs); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.tellLeads(ctx, runs); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.checkStalls(ctx, runs); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-// appError reports whether err came from reaching the app, so the request
-// should stay pending and be tried again next tick. Any other error means the
-// request can never apply.
+// appError reports whether err came from reaching the app, or the sessions
+// API for a decide, so the request should stay pending and be tried again
+// next tick. Any other error means the request can never apply.
 func appError(err error) bool {
 	var se *StatusError
-	return errors.As(err, &se) || errors.Is(err, ErrApp) || errors.Is(err, runner.ErrSeqTaken)
+	return errors.As(err, &se) || errors.Is(err, ErrApp) || errors.Is(err, errSessions) || errors.Is(err, runner.ErrSeqTaken)
 }
 
 var (
 	runID      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	taskName   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,39}$`) // as app/lib/names.ts checks it
 	repoName   = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
 	branchName = regexp.MustCompile(`^[\w][\w./-]{0,199}$`)
 )
@@ -298,10 +366,10 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		return fmt.Errorf("bad run id %q", req.RunID)
 	}
 	var d struct {
-		Recipe, Task, Effort, Outcome, Note string
-		Repo, Base                          string // the repo a start works in, and the branch its task's branch starts from
-		By                                  string // who answered, when not the person: "lead"
-		WaitSeq                             int    `json:"wait_seq"`
+		Recipe, Task, Name, Effort, Outcome, Note string
+		Repo, Base                                string // the repo a start works in, and the branch its task's branch starts from
+		By                                        string // who answered, when not the person: "lead"
+		WaitSeq                                   int    `json:"wait_seq"`
 	}
 	if err := json.Unmarshal(req.Data, &d); err != nil {
 		return fmt.Errorf("bad data: %w", err)
@@ -338,8 +406,11 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		if d.Base != "" && !branchName.MatchString(d.Base) {
 			return fmt.Errorf("bad base branch %q", d.Base)
 		}
+		if d.Name != "" && !taskName.MatchString(d.Name) {
+			return fmt.Errorf("bad task name %q", d.Name)
+		}
 		ws := provider.Workspace{Repo: d.Repo, Branch: "factory/" + req.RunID, Base: d.Base}
-		r.Effort = d.Effort
+		r.Effort, r.Name = d.Effort, d.Name
 		drive = func(ctx context.Context) (string, error) { return r.Begin(ctx, d.Task, ws) }
 	case "answer":
 		// An answer names the wait it answers, so a retry after the run has
@@ -494,10 +565,15 @@ func stamp() string { return time.Now().UTC().Format(time.RFC3339) }
 // pass that reads a run between another's turn_started and turn_handle would
 // call the turn lost and start it again.
 func (c *Conductor) lock(ctx context.Context, wait time.Duration) (unlock func(), err error) {
+	return c.lockFile(ctx, "tick.lock", wait)
+}
+
+// lockFile holds an flock on name in the state directory, waiting up to wait.
+func (c *Conductor) lockFile(ctx context.Context, name string, wait time.Duration) (unlock func(), err error) {
 	if err := os.MkdirAll(c.State, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(c.State, "tick.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(c.State, name), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +643,7 @@ func (c *Conductor) runner(run string) (*runner.Runner, error) {
 		return nil, err
 	}
 	local := provider.Local{Home: c.State, RunDir: dir, Workdir: dir}
-	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local}}
+	providers := map[string]provider.Provider{"shell": provider.Shell{Local: local, Env: c.ScriptEnv}}
 	if c.JPow != nil {
 		providers["jpow"] = c.JPow
 	}
@@ -620,7 +696,14 @@ func (c *Conductor) Check(out io.Writer) error {
 		rec := recipes[info.Name]
 		roles := make([]string, 0, len(rec.Roles))
 		for name, r := range rec.Roles {
-			roles = append(roles, name+" ("+r.Provider+", "+r.Access+")")
+			desc := r.Provider + ", " + r.Access
+			if r.Agent != "" {
+				desc += ", " + r.Agent
+			}
+			if r.Model != nil {
+				desc += ", " + strings.TrimSpace(*r.Model)
+			}
+			roles = append(roles, name+" ("+desc+")")
 		}
 		sort.Strings(roles)
 		if len(roles) == 0 {
@@ -661,6 +744,9 @@ func recipeInfo(rec *recipe.Recipe) RecipeInfo {
 	for _, name := range names {
 		st := rec.States[name]
 		s := StateInfo{Name: name, Max: st.Max, Final: st.Final}
+		if st.Actor != "" && !st.IsHuman() {
+			s.Actor = st.Actor
+		}
 		switch {
 		case st.Final != "":
 			s.Kind = "final"
@@ -678,6 +764,20 @@ func recipeInfo(rec *recipe.Recipe) RecipeInfo {
 			}
 		}
 		info.States = append(info.States, s)
+	}
+	roles := make([]string, 0, len(rec.Roles))
+	for name := range rec.Roles {
+		roles = append(roles, name)
+	}
+	sort.Strings(roles)
+	for _, name := range roles {
+		r := rec.Roles[name]
+		ri := RoleInfo{Name: name, Provider: r.Provider, Access: r.Access,
+			Agent: r.Agent, Effort: r.Effort, ModelProvider: r.ModelProvider, Fast: r.Fast}
+		if r.Model != nil {
+			ri.Model = *r.Model
+		}
+		info.Roles = append(info.Roles, ri)
 	}
 	return info
 }

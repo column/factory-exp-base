@@ -52,7 +52,7 @@ func runShell(t *testing.T, s Shell, ws Workspace, turn int, command string) (Ha
 
 func TestShellOutcomes(t *testing.T) {
 	l, ws := newRepo(t)
-	s := Shell{l}
+	s := Shell{Local: l}
 	cases := []struct{ cmd, want string }{
 		{"true", "ok"},
 		{"false", "fail"},
@@ -82,7 +82,7 @@ func TestShellOutcomes(t *testing.T) {
 
 func TestShellRunsInWorktree(t *testing.T) {
 	l, ws := newRepo(t)
-	_, res := runShell(t, Shell{l}, ws, 1, "git rev-parse --abbrev-ref HEAD")
+	_, res := runShell(t, Shell{Local: l}, ws, 1, "git rev-parse --abbrev-ref HEAD")
 	if res.Outcome != "ok" || res.Tail != "loop/t1" {
 		t.Fatalf("%+v", res)
 	}
@@ -90,7 +90,7 @@ func TestShellRunsInWorktree(t *testing.T) {
 
 func TestShellCancelStopsGroup(t *testing.T) {
 	l, ws := newRepo(t)
-	s := Shell{l}
+	s := Shell{Local: l}
 	marker := filepath.Join(t.TempDir(), "marker")
 	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "sleep 30; touch " + marker, Workspace: ws})
 	if err != nil {
@@ -112,7 +112,7 @@ func TestCancelKillsChildThatIgnoresTerm(t *testing.T) {
 	defer func(g time.Duration) { cancelGrace = g }(cancelGrace)
 	cancelGrace = 300 * time.Millisecond
 	l, ws := newRepo(t)
-	s := Shell{l}
+	s := Shell{Local: l}
 	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "trap '' TERM; sleep 30", Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestCancelKillsChildThatIgnoresTerm(t *testing.T) {
 
 func TestForeignPidIsNotOurs(t *testing.T) {
 	l, ws := newRepo(t)
-	s := Shell{l}
+	s := Shell{Local: l}
 	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "sleep 30", Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func mustHandle(t *testing.T, p proc) Handle {
 
 func TestShellWaitTimesOutWithoutKilling(t *testing.T) {
 	l, ws := newRepo(t)
-	s := Shell{l}
+	s := Shell{Local: l}
 	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "sleep 1; echo late", Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestShellWaitTimesOutWithoutKilling(t *testing.T) {
 	var stored Handle
 	b, _ := json.Marshal(h)
 	json.Unmarshal(b, &stored)
-	res, err := Shell{l}.Wait(context.Background(), stored)
+	res, err := Shell{Local: l}.Wait(context.Background(), stored)
 	if err != nil || res.Outcome != "ok" || res.Tail != "late" {
 		t.Fatalf("%+v, %v", res, err)
 	}
@@ -191,7 +191,7 @@ func TestShellWaitTimesOutWithoutKilling(t *testing.T) {
 
 func TestShellKilledTurnIsLost(t *testing.T) {
 	l, ws := newRepo(t)
-	s := Shell{l}
+	s := Shell{Local: l}
 	h, err := s.Start(context.Background(), Handoff{Turn: 1, Command: "sleep 30", Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
@@ -228,19 +228,35 @@ func TestShellEnv(t *testing.T) {
 	l, ws := newRepo(t)
 	ws.Head = ws.Base
 	pr := "https://github.com/column/x/pull/7"
-	h, err := Shell{l}.Start(context.Background(), Handoff{Run: "t1", Turn: 1, Workspace: ws,
+	h, err := Shell{Local: l}.Start(context.Background(), Handoff{Run: "t1", Turn: 1, Workspace: ws,
 		Command:  `echo "$LOOP_RUN|$LOOP_REPO|$LOOP_BRANCH|$LOOP_HEAD|$PR|$LOOP_NOTE"; test "$PATH" != /evil`,
 		Previous: &Output{Fields: map[string]string{"pr": pr, "path": "/evil", "loop_note": "x", "Bad-Key": "y"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := Shell{l}.Wait(context.Background(), h)
+	res, err := Shell{Local: l}.Wait(context.Background(), h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := strings.Join([]string{"t1", ws.Repo, "loop/t1", ws.Base, pr, ""}, "|")
 	if res.Outcome != "ok" || res.Tail != want {
 		t.Fatalf("%+v\nwant tail %s", res, want)
+	}
+}
+
+// A runner's own variables come after an agent's fields, so a field can't
+// replace one.
+func TestShellRunnerEnv(t *testing.T) {
+	l, ws := newRepo(t)
+	s := Shell{Local: l, Env: []string{"FACTORY_X=runner"}}
+	h, err := s.Start(context.Background(), Handoff{Run: "t1", Turn: 1, Workspace: ws, Command: `echo "$FACTORY_X"`,
+		Previous: &Output{Fields: map[string]string{"factory_x": "agent"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Wait(context.Background(), h)
+	if err != nil || res.Tail != "runner" {
+		t.Fatalf("%+v, %v; want tail runner", res, err)
 	}
 }
 
@@ -260,7 +276,7 @@ func TestFieldEnvRefusesRiskyNames(t *testing.T) {
 func TestShellRelativeDirs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	os.MkdirAll("run", 0o755)
-	_, res := runShell(t, Shell{Local{Home: ".", RunDir: "run", Workdir: "run"}}, Workspace{Branch: "b"}, 1, "echo hi")
+	_, res := runShell(t, Shell{Local: Local{Home: ".", RunDir: "run", Workdir: "run"}}, Workspace{Branch: "b"}, 1, "echo hi")
 	if res.Outcome != "ok" || res.Tail != "hi" {
 		t.Fatalf("%+v", res)
 	}
@@ -269,7 +285,7 @@ func TestShellRelativeDirs(t *testing.T) {
 func TestShellWorkdir(t *testing.T) {
 	dir := t.TempDir()
 	l := Local{Home: dir, RunDir: dir, Workdir: dir}
-	_, res := runShell(t, Shell{l}, Workspace{Branch: "factory/r1"}, 1, "pwd -P")
+	_, res := runShell(t, Shell{Local: l}, Workspace{Branch: "factory/r1"}, 1, "pwd -P")
 	want, _ := filepath.EvalSymlinks(dir)
 	if res.Outcome != "ok" || res.Tail != want || res.Head != "" || res.Detail != "" {
 		t.Fatalf("%+v, want tail %s", res, want)

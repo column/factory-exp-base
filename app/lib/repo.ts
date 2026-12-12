@@ -142,7 +142,7 @@ export const dbRepo: Repo = {
       .onDuplicateKeyUpdate({ set: row });
   },
 
-  projects(owner): Promise<Project[]> {
+  projects(owner, retired): Promise<Project[]> {
     return getAppDb()
       .select({
         id: projects.id,
@@ -150,9 +150,10 @@ export const dbRepo: Repo = {
         brief: projects.brief,
         repo: projects.repo,
         created_at: projects.createdAt,
+        retired_at: projects.retiredAt,
       })
       .from(projects)
-      .where(and(eq(projects.owner, owner), isNull(projects.archivedAt)))
+      .where(and(eq(projects.owner, owner), isNull(projects.archivedAt), retired ? undefined : isNull(projects.retiredAt)))
       .orderBy(asc(projects.id));
   },
 
@@ -174,7 +175,7 @@ export const dbRepo: Repo = {
     }
   },
 
-  agents(owner): Promise<Agent[]> {
+  agents(owner, retired): Promise<Agent[]> {
     return getAppDb()
       .select({
         id: agents.id,
@@ -185,8 +186,17 @@ export const dbRepo: Repo = {
         created_at: agents.createdAt,
       })
       .from(agents)
-      .where(and(eq(agents.owner, owner), isNull(agents.archivedAt)))
+      .leftJoin(projects, eq(projects.id, agents.projectId))
+      .where(and(eq(agents.owner, owner), isNull(agents.archivedAt), retired ? undefined : isNull(projects.retiredAt)))
       .orderBy(asc(agents.id));
+  },
+
+  async retireProject(owner, id, at) {
+    const [res] = await getAppDb()
+      .update(projects)
+      .set({ retiredAt: at })
+      .where(and(eq(projects.id, id), eq(projects.owner, owner), isNull(projects.retiredAt)));
+    return res.affectedRows > 0;
   },
 
   addAgent(owner, role, projectId, message) {
@@ -297,7 +307,7 @@ export const dbRepo: Repo = {
     return row;
   },
 
-  async writeNote(owner, w) {
+  async writeNote(owner, w, request) {
     try {
       return await getAppDb().transaction(async (tx) => {
         const where =
@@ -324,6 +334,7 @@ export const dbRepo: Repo = {
           id = res.insertId;
         }
         await tx.insert(noteVersions).values({ owner, noteId: id, version, action: 'write', scope, name, format: w.format, body: w.body, by: w.by });
+        if (request) await tx.insert(requests).values({ owner, runId: null, kind: request.kind, data: request.data });
         return { id, version };
       });
     } catch (err) {

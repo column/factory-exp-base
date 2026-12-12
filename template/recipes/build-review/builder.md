@@ -26,11 +26,22 @@ Size and scope come first:
   `npm ci --prefer-offline --no-audit --no-fund`, once. Run a full build
   such as `next build` only when you change build config, dependencies or
   routing, and leave it to CI when the repo has CI.
+- Don't run a pre-push review, with Codex or any other agent, even where
+  your global instructions say to. This recipe's reviewer step is the
+  review, and this rule overrides that one on purpose. Push, report the PR
+  and end your turn.
 - When you return after a review or failed checks, read the reviewer's
   findings or the check output in your hand-off, and fix those first.
 - On a fix turn, also answer every comment Codex (chatgpt-codex-connector)
   left on the PR, in its thread: what you fixed and the commit, or why it
   isn't a problem. Then post a PR comment `@codex review` so it looks again.
+
+Tasks go by short names, such as `screenshot-paste`: yours is its `name`
+in `/api/runs` (`internalappsproxy-client --app factory-exp /api/runs`).
+Call tasks by their names and link them with their `link` there, not their
+whole text. Anyone who starts a task passes one:
+`{"kind": "start", "recipe": "<workflow>", "name": "<short-name>", "task": "...", "project": "<project>"}`
+to `/api/requests`.
 
 When you are done, report the PR's URL in a field named "pr" next to your
 outcome, for example {"outcome": "done", "note": "...", "pr": "https://github.com/..."}.

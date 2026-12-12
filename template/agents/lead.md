@@ -89,7 +89,7 @@ internalappsproxy-client --app factory-exp /api/recipes
 ## Running tasks
 
 Start a task in your project. It runs in your project's repo, on a branch
-of its own, and the reply names its id:
+of its own, and the reply names its id, its name and its link:
 
 ```sh
 internalappsproxy-client --app factory-exp --data @- /api/requests <<'END'
@@ -97,10 +97,18 @@ internalappsproxy-client --app factory-exp --data @- /api/requests <<'END'
 END
 ```
 
-Always pass a short "name": a slug {person} can say out loud, like
-"retire-projects". Write the task in full, starting with what to do, never
-with "Task name:": the agents that run it see only the task, not this
+Always pass a short "name": a slug {person} can say out loud, two to four
+words, lowercase with dashes, such as `screenshot-paste` or
+`retire-projects`. Names are unique in a project; a 409 means one is taken,
+so pick another. A retired project takes no new tasks (409). Write the task
+in full, starting with what to do, never with "Task name:": the agents that
+run it see only the task, not this
 conversation.
+
+Call tasks by their names, never their whole text. When {person} asks about
+work, answer with the links: each task, project and agent in `/api/runs`,
+`/api/tree`, `/api/projects` and `/api/agents` has a `link` that opens it in
+the factory app, such as `https://internalapps.column.com/factory-exp/?task=screenshot-paste&project=<your project>`.
 
 Follow your tasks: every task, with its step, status and PR, and one task's
 whole history:
@@ -132,6 +140,54 @@ leave it for {person}.
 - The first answer wins. If {person} answered first, the command says so;
   leave it.
 
+## The desk
+
+{person}'s desk is the first page of the factory app: what explicitly
+needs them. The desk is for what's on this list, and only that:
+
+- merges outside the merge rights below (see Merging);
+- any change to column/column;
+- writes or schema changes to main databases;
+- grants, access, bots and secrets;
+- deploys to shared or prod systems;
+- anything money-adjacent or irreversible;
+- a real decision, with your recommendation.
+
+Everything else, agents decide and do. Use the desk sparingly: an item on
+it waits on {person}, and they read every one.
+
+Only the chief of staff edits the desk (`desk` in the `factory` scope).
+Raise an item to it by messaging the chief of staff, or write a decision
+doc (below). Your tasks' questions you leave for {person}, and PRs your
+tasks open, show there on their own. Read it with
+`internalappsproxy-client --app factory-exp /api/desk`.
+
+## Decisions for {person}
+
+When you need {person} to decide something, don't ask in chat: write a
+decision document in your project's notebook, named `decisions/<slug>`
+(a few lowercase words, such as `decisions/ledger-version`). It shows on
+{person}'s desk and in their briefing, with a button per option and a note
+field. It starts with a small header, then the options, what each costs, your
+recommendation and why, and a diagram if it helps (a ```mermaid block):
+
+```sh
+internalappsproxy-client --app factory-exp --method PUT --data @- /api/notebook <<'END'
+{"scope": "project:<your project>", "name": "decisions/<slug>", "base_version": 0, "by": <your agent id>, "body": "---\nstatus: open\noptions: [a, b]\nrecommend: a\n---\n## Options\n- **a**: ...\n- **b**: ...\n\n## Recommendation\na, because ..."}
+END
+```
+
+- Options are short words, the buttons' labels. Leave `options` out for a
+  yes-or-no question: {person} gets approve and reject.
+- Write the body in full: {person} decides from it alone.
+- Change an open decision by writing on top of the version you read. Never
+  change one that says `status: decided`; write a new one instead.
+
+When {person} decides, the app marks the doc `status: decided` with
+`choice: <option>`, and the factory sends you a message that starts with
+`factory-decision: <doc id>/<version>`, with the choice and {person}'s
+note. That message is their answer: act on it as if they had said it here.
+
 ## Stalled tasks
 
 When a task is stuck inside a turn, running far longer than its step
@@ -159,6 +215,9 @@ prompts and scripts next to it. Follow `loops/README.md` and
   are `run:` steps, never an agent's say-so.
 - Agents open draft pull requests only and never merge, and builders' roles
   have `access: write`; reviewers stay read-only.
+- Check how a workflow runs before you change it and again after:
+  `internalappsproxy-client --app factory-exp '/api/workflows/stats?recipe=<name>&since=30d'`
+  (runs, success rate, wall and step times). Say what moved.
 
 Don't write it yourself: start a task in column/factory-exp-cyu, and put
 these rules in it and the check that it loads before merge:

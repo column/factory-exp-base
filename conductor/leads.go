@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -231,4 +233,312 @@ func lastOutput(events []runner.Event) *provider.Output {
 		}
 	}
 	return nil
+}
+
+// leadTold is the event that records telling a run's end to its project's
+// lead. The conductor appends one with outcome telling before it sends the
+// message, so the app's unique (run, seq) lets one pass tell an end: a tick
+// and a watcher, or two boxes, can't both claim it. Once the lead took the
+// message it appends told; when the lead refused it, not_told, and a later
+// pass tries again. The runner and the app's runs skip it: it is a note on
+// the run, not a step.
+const leadTold = "lead_told"
+
+// The outcomes of lead_told events.
+const (
+	telling  = "telling"
+	toldLead = "told"
+	notTold  = "not_told"
+)
+
+// recentEnds is how far back a conductor that just started telling leads
+// looks for ends, so that its first pass doesn't send every run that ever
+// ended.
+const recentEnds = time.Hour
+
+// noteLines is how many lines of the last agent's note an end message keeps.
+const noteLines = 6
+
+// ending is a run's end on its way to its lead.
+type ending struct {
+	run    Run
+	events []runner.Event
+}
+
+// tellLeads sends each project's lead one message about the tasks of its
+// project that ended since the last pass, once per end: their outcome, PR,
+// last note, and how to read the whole history. A lead that is busy is told
+// on a later pass. Ends from before this box first told leads, other than
+// in the last hour, are left alone.
+//
+// ponytail: a pass that crashes between claiming an end and recording how
+// the send went, or whose send fails without a clear refusal, leaves that
+// end claimed and untold, rather than risk telling it twice. Each pass
+// reads such a run's events again.
+func (c *Conductor) tellLeads(ctx context.Context, runs []Run) error {
+	if c.JPow == nil {
+		return nil
+	}
+	if c.told == nil {
+		c.told = map[string]bool{}
+	}
+	present := map[string]bool{}
+	var ended []Run
+	for _, r := range runs {
+		present[r.ID] = true
+		if hasEnded(r) && r.Effort != "" && !c.told[r.ID] {
+			ended = append(ended, r)
+		}
+	}
+	maps.DeleteFunc(c.told, func(id string, _ bool) bool { return !present[id] })
+	if len(ended) == 0 {
+		return nil
+	}
+	since, err := c.tellSince()
+	if err != nil {
+		return err
+	}
+	cutoff := time.Now().Add(-recentEnds)
+	if since.Before(cutoff) {
+		cutoff = since
+	}
+	agents, err := c.App.Agents(ctx)
+	if err != nil {
+		return fmt.Errorf("read agents: %w", err)
+	}
+	var errs []error
+	var order []*Agent
+	batches := map[string][]ending{} // by lead session
+	for _, run := range ended {
+		if t, err := time.Parse(time.RFC3339Nano, run.Updated); err == nil && t.Before(cutoff) {
+			c.told[run.ID] = true // ended before the cutoff, and nothing since
+			continue
+		}
+		lead := c.leadOf(agents, run.Effort)
+		if lead == nil {
+			continue
+		}
+		events, err := c.App.Events(ctx, run.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("run %s: read events: %w", run.ID, err))
+			continue
+		}
+		switch tellState(events) {
+		case toldLead:
+			c.told[run.ID] = true
+			continue
+		case telling:
+			continue // another pass is telling it, or died doing so: read it again later
+		}
+		if endedAt(events).Before(cutoff) {
+			c.told[run.ID] = true
+			continue
+		}
+		if batches[lead.Session] == nil {
+			order = append(order, lead)
+		}
+		batches[lead.Session] = append(batches[lead.Session], ending{run, events})
+	}
+	for _, lead := range order {
+		if err := c.tell(ctx, lead, batches[lead.Session]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// tell claims a lead's batch of ends, sends it, and gives back the claims
+// when the send fails.
+func (c *Conductor) tell(ctx context.Context, lead *Agent, batch []ending) error {
+	status, err := c.JPow.API.Status(ctx, lead.Session)
+	switch {
+	case err != nil:
+		return fmt.Errorf("lead %s: %w", lead.Session, err)
+	case status == sessionClosed:
+		if c.closed == nil {
+			c.closed = map[string]bool{}
+		}
+		c.closed[lead.Session] = true
+		fmt.Fprintf(c.Out, "lead %s has closed; its project's ends go untold\n", lead.Session)
+		return nil
+	case status == "active":
+		return nil // busy: the next pass tries again
+	}
+	var errs []error
+	mark := func(e ending, seq int, outcome, note string) error {
+		return c.App.Append(ctx, e.run.ID, runner.Event{Seq: seq, Time: time.Now().UTC(), Type: leadTold,
+			Session: lead.Session, Outcome: outcome, Note: note})
+	}
+	var claimed []ending
+	for _, e := range batch {
+		err := mark(e, len(e.events)+1, telling, "")
+		switch {
+		case err == nil:
+			claimed = append(claimed, e)
+		case errors.Is(err, runner.ErrSeqTaken):
+			// Another pass claimed it first; the next pass reads what it did.
+		default:
+			errs = append(errs, fmt.Errorf("run %s: claim its end: %w", e.run.ID, err))
+		}
+	}
+	if len(claimed) == 0 {
+		return errors.Join(errs...)
+	}
+	// Each claim took the seq after the run's events; the claim's outcome
+	// goes in the next.
+	err = c.JPow.API.Send(ctx, lead.Session, c.ends(claimed))
+	if status := sessionStatus(err); status >= 400 && status < 500 {
+		// The Sessions API refused the message, so the lead never got it:
+		// give the claims back for a later pass. A busy lead is no error.
+		for _, e := range claimed {
+			if rerr := mark(e, len(e.events)+2, notTold, clip(err.Error(), 200)); rerr != nil {
+				errs = append(errs, fmt.Errorf("run %s: its end stays untold: %w", e.run.ID, rerr))
+			}
+		}
+		if status != 409 {
+			errs = append(errs, fmt.Errorf("lead %s: tell ends: %w", lead.Session, err))
+		}
+		return errors.Join(errs...)
+	}
+	if err != nil {
+		// The lead may have the message: keep the claims, so no pass sends
+		// it again.
+		return errors.Join(append(errs, fmt.Errorf("lead %s: tell ends, maybe: %w", lead.Session, err))...)
+	}
+	for _, e := range claimed {
+		c.told[e.run.ID] = true
+		if err := mark(e, len(e.events)+2, toldLead, ""); err != nil {
+			errs = append(errs, fmt.Errorf("run %s: record that its lead was told: %w", e.run.ID, err))
+		}
+		fmt.Fprintf(c.Out, "run %s: told its lead (agent %d) it %s\n", e.run.ID, lead.ID, e.run.Status)
+	}
+	return errors.Join(errs...)
+}
+
+// hasEnded reports whether a run has reached a final state.
+func hasEnded(r Run) bool {
+	return r.Status != "" && r.Status != "running" && r.Status != "waiting"
+}
+
+// tellState is the outcome of a run's last lead_told: telling, told,
+// not_told, or empty when no pass has tried.
+func tellState(events []runner.Event) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == leadTold {
+			return events[i].Outcome
+		}
+	}
+	return ""
+}
+
+// endedAt is when a run ended, or the zero time when it hasn't.
+func endedAt(events []runner.Event) time.Time {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == runner.RunEnded {
+			return events[i].Time
+		}
+	}
+	return time.Time{}
+}
+
+// tellSince is when this box's conductor first told leads of ends, kept in
+// its state directory.
+func (c *Conductor) tellSince() (time.Time, error) {
+	if !c.since.IsZero() {
+		return c.since, nil
+	}
+	path := filepath.Join(c.State, "tell-leads-since")
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if t, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b))); perr == nil {
+			c.since = t
+			return t, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, err
+	}
+	now := time.Now().UTC()
+	if err := os.MkdirAll(c.State, 0o755); err != nil {
+		return time.Time{}, err
+	}
+	if err := os.WriteFile(path, []byte(now.Format(time.RFC3339Nano)+"\n"), 0o644); err != nil {
+		return time.Time{}, err
+	}
+	c.since = now
+	return now, nil
+}
+
+// endOutcomes says how a run ended, in a lead's words.
+var endOutcomes = map[string]string{
+	"succeeded": "succeeded",
+	"failed":    "failed",
+	"cancelled": "was cancelled",
+	"exhausted": "ran out of turns",
+}
+
+// ends is the message that tells a lead about its tasks that ended.
+func (c *Conductor) ends(batch []ending) string {
+	var b strings.Builder
+	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
+	ids := make([]string, len(batch))
+	for i, e := range batch {
+		ids[i] = e.run.ID
+	}
+	p("factory-ended: %s\n\n", strings.Join(ids, " "))
+	if len(batch) == 1 {
+		p("A task in your project ended. No reply is needed: read on if it changes your plan, then end your turn.\n")
+	} else {
+		p("%d tasks in your project ended. No reply is needed: read on if it changes your plans, then end your turn.\n", len(batch))
+	}
+	app := c.appName()
+	for _, e := range batch {
+		r := e.run
+		title := r.ID
+		if r.Name != "" {
+			title += " (" + r.Name + ")"
+		}
+		outcome := endOutcomes[r.Status]
+		if outcome == "" {
+			outcome = "ended " + r.Status
+		}
+		p("\n## Task %s %s\n\n", title, outcome)
+		p("- Project: %s\n", r.Effort)
+		p("- Task: %s\n", clip(r.Task, 200))
+		if r.Reason != "" {
+			p("- Why: %s\n", clip(r.Reason, 300))
+		}
+		if r.PR != "" {
+			p("- PR: %s\n", r.PR)
+		}
+		if o := lastOutput(e.events); o != nil {
+			p("- Last note, from the %s at %s (outcome %s):\n", o.Role, o.State, o.Outcome)
+			for _, l := range noteHead(o.Note) {
+				p("  > %s\n", l)
+			}
+		}
+		p("- Whole history: `internalappsproxy-client --app %s '/api/events?run=%s'`\n", app, r.ID)
+	}
+	return b.String()
+}
+
+// noteHead is a note's first few non-blank lines, each kept short, with an
+// ellipsis when there was more.
+func noteHead(note string) []string {
+	var out []string
+	more := false
+	for _, l := range strings.Split(strings.TrimSpace(note), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if len(out) == noteLines {
+			more = true
+			break
+		}
+		out = append(out, clip(l, 200))
+	}
+	if more {
+		out = append(out, "...")
+	}
+	return out
 }

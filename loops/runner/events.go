@@ -37,6 +37,7 @@ type Event struct {
 
 	// run_started
 	Task      string              `json:"task,omitempty"`
+	Name      string              `json:"name,omitempty"` // the task's short name, unique in its effort
 	Recipe    string              `json:"recipe,omitempty"`
 	Effort    string              `json:"effort,omitempty"` // a free-text label that groups runs
 	Workspace *provider.Workspace `json:"workspace,omitempty"`
@@ -76,6 +77,9 @@ type Event struct {
 // ErrSeqTaken means the run already has an event with the seq being
 // appended: another runner is writing it.
 var ErrSeqTaken = errors.New("another runner already wrote that event")
+
+// ErrStarted means Begin found the run already started.
+var ErrStarted = errors.New("already started")
 
 // Store keeps one run's event log and turn artifacts. FileStore lets one
 // runner at a time open a run with an flock. A remote store can rely on a

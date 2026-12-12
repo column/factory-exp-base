@@ -1,19 +1,24 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 
 import {
   agentInput,
   deleteNote,
+  deleteProject,
   getNote,
   getNoteHistory,
   LEAD,
   LEAD_HELLO,
   nameInput,
   patchNote,
+  postDeskDone,
+  postRequest,
   projectInput,
   putNote,
   runIdPattern,
+  takenName,
   type Note,
   type NoteFormat,
   type NoteVersion,
@@ -74,7 +79,7 @@ export async function addProject(form: FormData) {
   if (!(await dbRepo.roles(who)).includes(LEAD)) throw new Error(`add a ${LEAD} role (agents/${LEAD}.md) to your repo first`);
   const lead = { role: LEAD, message: field(form, 'message') || LEAD_HELLO };
   if ((await dbRepo.addProject(who, p.name, p.brief, p.repo, lead)) === false) {
-    throw new Error(`you already have a project named ${p.name}`);
+    throw new Error(await takenName(dbRepo, who, p.name));
   }
   revalidatePath('/', 'layout');
 }
@@ -143,4 +148,37 @@ export async function removeNote(id: number, base: number): Promise<{ ok: true }
   const r = await deleteNote(dbRepo, await owner(), String(id), url(`?base_version=${base}`));
   revalidatePath('/', 'layout');
   return failed(r) ?? { ok: true };
+}
+
+// decide settles a decision doc the way POST /api/requests does: it marks
+// the doc decided and records the request that tells the project's lead.
+export async function decide(d: {
+  project: string;
+  note_id: number;
+  note_version: number;
+  choice: string;
+  note: string;
+}): Promise<{ ok: true } | Failed> {
+  const r = await postRequest(dbRepo, await owner(), { kind: 'decide', ...d });
+  revalidatePath('/', 'layout');
+  return failed(r) ?? { ok: true };
+}
+
+// deskDone takes an item off the desk: the desk doc's nth numbered item, on
+// top of the version the page read, or a live PR.
+export async function deskDone(d: { item: number; base_version: number } | { pr: string }): Promise<{ ok: true } | Failed> {
+  const r = await postDeskDone(dbRepo, await owner(), d);
+  revalidatePath('/', 'layout');
+  return failed(r) ?? { ok: true };
+}
+
+// retireProject retires a project through the same handler as DELETE
+// /api/projects/:id, then goes back to the Chief of staff page, closing its panel.
+// It returns the refusal to show, such as the tasks still running.
+export async function retireProject(id: number): Promise<Failed> {
+  const r = await deleteProject(dbRepo, await owner(), String(id));
+  const f = failed(r);
+  if (f) return f;
+  revalidatePath('/', 'layout');
+  redirect('/');
 }

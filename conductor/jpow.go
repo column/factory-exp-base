@@ -93,14 +93,21 @@ func sessionStatus(err error) int {
 	return 0
 }
 
-// Create starts an empty session with the platform's defaults.
-func (s Sessions) Create(ctx context.Context) (string, error) {
+// Create starts an empty session running the agent config's agent. The
+// fields it leaves empty, or all of them, take the platform's defaults.
+func (s Sessions) Create(ctx context.Context, config provider.AgentConfig) (string, error) {
+	var in struct {
+		AgentConfig *provider.AgentConfig `json:"agent_config,omitempty"`
+	}
+	if config != (provider.AgentConfig{}) {
+		in.AgentConfig = &config
+	}
 	var out struct {
 		Session struct {
 			ID string `json:"session_id"`
 		} `json:"session"`
 	}
-	if err := s.call(ctx, "POST", "", struct{}{}, &out); err != nil {
+	if err := s.call(ctx, "POST", "", in, &out); err != nil {
 		return "", err
 	}
 	if out.Session.ID == "" {
@@ -183,7 +190,7 @@ func HomeURL(session string) string {
 const markerPrefix = "factory-turn: "
 
 // JPow runs agent turns as JPow sessions owned by the person: Start creates
-// a session and sends it the hand-off, Resume sends the hand-off to the
+// a session with the role's agent config and sends it the hand-off, Resume sends the hand-off to the
 // role's session from an earlier turn, and Wait reads the session's events
 // until the hand-off's turn completes. The agent ends its reply with one
 // JSON line holding its outcome.
@@ -193,8 +200,9 @@ const markerPrefix = "factory-turn: "
 // talking to the agent in Home, is reported in the result's Interventions.
 type JPow struct {
 	API    Sessions
-	Person string        // whose factory it is, as hand-offs name them
-	Poll   time.Duration // between reads of a session's events in Wait; default 2s
+	Person string            // whose factory it is, as hand-offs name them
+	Vars   map[string]string // more of a role's prompt to fill in: {revert_window} for the mandate
+	Poll   time.Duration     // between reads of a session's events in Wait; default 2s
 
 	mu    sync.Mutex
 	scans map[string]*scan // by handle id: how far Wait has read, kept between passes
@@ -213,7 +221,7 @@ var _ provider.Provider = (*JPow)(nil)
 func (j *JPow) Start(ctx context.Context, in provider.Handoff) (provider.Handle, error) {
 	sctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 	defer cancel()
-	id, err := j.API.Create(sctx)
+	id, err := j.API.Create(sctx, in.Agent)
 	if err != nil {
 		return provider.Handle{}, fmt.Errorf("create a session: %w", timedOut(sctx, err))
 	}
@@ -230,7 +238,8 @@ func timedOut(ctx context.Context, err error) error {
 	return err
 }
 
-// Resume sends the hand-off to the role's earlier session. It fails when
+// Resume sends the hand-off to the role's earlier session, which keeps the
+// agent config it was created with. It fails when
 // the session has closed or is busy, and the runner then starts a fresh one.
 func (j *JPow) Resume(ctx context.Context, session string, in provider.Handoff) (provider.Handle, error) {
 	sctx, cancel := context.WithTimeout(ctx, sessionTimeout)
@@ -252,7 +261,7 @@ func (j *JPow) Resume(ctx context.Context, session string, in provider.Handoff) 
 func (j *JPow) send(ctx context.Context, session, since string, in provider.Handoff) (provider.Handle, error) {
 	t := jpowTurn{Session: session, Since: since, Outcomes: in.Outcomes,
 		Marker: fmt.Sprintf("%s%s/%d/%s", markerPrefix, in.Run, in.Turn, nonce())}
-	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person)); err != nil {
+	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, j.Vars)); err != nil {
 		return provider.Handle{}, fmt.Errorf("send the hand-off to %s: %w", session, err)
 	}
 	data, _ := json.Marshal(t)

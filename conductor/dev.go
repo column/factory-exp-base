@@ -54,11 +54,20 @@ type devState struct {
 	Heartbeats map[string]json.RawMessage `json:"heartbeats,omitempty"` // by source
 	Agents     []Agent                    `json:"agents,omitempty"`
 	Asks       []Ask                      `json:"asks,omitempty"`
+	Retired    []string                   `json:"retired,omitempty"` // the names of retired projects
+	Notes      []Note                     `json:"notes,omitempty"`
+	// Interventions and merges seeded without their runs' events, which
+	// GET /api/interventions lists beside the ones it derives. Tests add
+	// them with AddIntervention and AddMerged.
+	Interventions []Intervention `json:"interventions,omitempty"`
+	Merged        []time.Time    `json:"merged,omitempty"`
 }
 
 var (
 	appliedPath      = regexp.MustCompile(`^/api/requests/(\d+)/applied$`)
 	agentSessionPath = regexp.MustCompile(`^/api/agents/(\d+)/session$`)
+	notePath         = regexp.MustCompile(`^/api/notebook/(\d+)$`)
+	noteScopePattern = regexp.MustCompile(`^(factory|project:.+|agent:\d+)$`)
 )
 
 // Do serves one API call.
@@ -78,7 +87,7 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 	}
 	var out any
 	switch route := method + " " + u.Path; {
-	case route == "GET /api/requests":
+	case route == "GET /api/requests" && u.Query().Get("pending") == "1":
 		pending := []Request{}
 		for _, r := range st.Requests {
 			if r.AppliedAt == nil {
@@ -86,6 +95,12 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			}
 		}
 		out = map[string]any{"requests": pending}
+	case route == "GET /api/requests":
+		recent := []devRequest{}
+		for i := len(st.Requests) - 1; i >= 0 && len(recent) < 100; i-- {
+			recent = append(recent, st.Requests[i])
+		}
+		out = map[string]any{"requests": recent}
 	case method == "POST" && appliedPath.MatchString(u.Path):
 		id, _ := strconv.ParseInt(appliedPath.FindStringSubmatch(u.Path)[1], 10, 64)
 		var in struct{ Error string }
@@ -151,8 +166,77 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			st.Asks = append(st.Asks, in)
 		}
 		out = map[string]bool{"ok": true}
+	case route == "POST /api/asks/leave":
+		var in struct {
+			RunID   string `json:"run_id"`
+			WaitSeq int    `json:"wait_seq"`
+			Why     string `json:"why"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil || in.RunID == "" || in.WaitSeq < 1 || in.Why == "" {
+			return nil, &StatusError{Status: 400, Body: "run_id, wait_seq and why are required"}
+		}
+		i := slices.IndexFunc(st.Asks, func(a Ask) bool { return a.RunID == in.RunID && a.WaitSeq == in.WaitSeq })
+		if i < 0 {
+			return nil, &StatusError{Status: 404, Body: "no such question"}
+		}
+		now := time.Now().UTC()
+		st.Asks[i].LeftAt, st.Asks[i].Why = &now, in.Why
+		out = map[string]bool{"ok": true}
+	case route == "GET /api/notebook":
+		scope := u.Query().Get("scope")
+		if scope != "" && !noteScopePattern.MatchString(scope) {
+			return nil, &StatusError{Status: 400, Body: "bad scope"}
+		}
+		notes := []Note{}
+		for _, n := range st.Notes {
+			if scope == "" || n.Scope == scope {
+				n.Body = ""
+				notes = append(notes, n)
+			}
+		}
+		out = map[string]any{"notes": notes}
+	case method == "GET" && notePath.MatchString(u.Path):
+		id, _ := strconv.ParseInt(notePath.FindStringSubmatch(u.Path)[1], 10, 64)
+		i := slices.IndexFunc(st.Notes, func(n Note) bool { return n.ID == id })
+		if i < 0 {
+			return nil, &StatusError{Status: 404, Body: "no such document"}
+		}
+		out = st.Notes[i]
+	case route == "PUT /api/notebook":
+		// Writes by scope and name only, the way the conductor does.
+		var in struct {
+			Scope, Name string
+			Body        json.RawMessage
+			Base        *int `json:"base_version"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil || !noteScopePattern.MatchString(in.Scope) || in.Name == "" || in.Body == nil {
+			return nil, &StatusError{Status: 400, Body: "scope, name and body are required"}
+		}
+		var text string
+		if json.Unmarshal(in.Body, &text) != nil {
+			text = string(in.Body)
+		}
+		i := slices.IndexFunc(st.Notes, func(n Note) bool { return n.Scope == in.Scope && n.Name == in.Name })
+		switch {
+		case in.Base != nil && i < 0 && *in.Base != 0, in.Base != nil && i >= 0 && st.Notes[i].Version != *in.Base:
+			return nil, &StatusError{Status: 409, Body: "the document changed since that version: read it again"}
+		case i < 0:
+			st.Notes = append(st.Notes, Note{ID: int64(len(st.Notes) + 1), Scope: in.Scope, Name: in.Name})
+			i = len(st.Notes) - 1
+		}
+		st.Notes[i].Body = text
+		st.Notes[i].Version++
+		out = map[string]any{"ok": true, "id": st.Notes[i].ID, "version": st.Notes[i].Version}
 	case route == "GET /api/agents":
-		out = map[string]any{"agents": append([]Agent{}, st.Agents...)}
+		// A retired project's agents are gone from the list, so none of
+		// them gets a session or a question.
+		agents := []Agent{}
+		for _, a := range st.Agents {
+			if a.Project == nil || !slices.Contains(st.Retired, a.Project.Name) {
+				agents = append(agents, a)
+			}
+		}
+		out = map[string]any{"agents": agents}
 	case method == "POST" && agentSessionPath.MatchString(u.Path):
 		id, _ := strconv.ParseInt(agentSessionPath.FindStringSubmatch(u.Path)[1], 10, 64)
 		var in struct {
@@ -165,6 +249,8 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			return nil, &StatusError{Status: 404, Body: "no such agent"}
 		case in.Session == "":
 			return nil, &StatusError{Status: 400, Body: "session_id is required"}
+		case st.Agents[i].Project != nil && slices.Contains(st.Retired, st.Agents[i].Project.Name):
+			return nil, &StatusError{Status: 409, Body: "the agent's project is retired"}
 		case st.Agents[i].Session != "" && st.Agents[i].Session != in.Session:
 			return nil, &StatusError{Status: 409, Body: "the agent has another session"}
 		}
@@ -181,6 +267,7 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 			}
 		}
 		list, merged := deriveInterventions(st.Events, since, now)
+		list, merged = withSeeded(st, list, merged, since, now)
 		out = map[string]any{"since": since.UTC().Format(time.RFC3339Nano), "interventions": list, "merged_prs": merged}
 	default:
 		return nil, &StatusError{Status: 404, Body: "no route " + route}
@@ -235,6 +322,41 @@ func (d *DevApp) AddAgent(a Agent, message string) (Agent, Request, error) {
 	}
 	r, err := d.AddRequest("create_agent", "", map[string]any{"agent_id": a.ID, "message": message})
 	return a, r, err
+}
+
+// AddIntervention records an intervention dev mode can't derive from
+// events, such as a hand fix or a closed PR.
+func (d *DevApp) AddIntervention(iv Intervention) error {
+	return d.update(func(st *devState) { st.Interventions = append(st.Interventions, iv) })
+}
+
+// AddMerged records that a PR merged at a time.
+func (d *DevApp) AddMerged(at time.Time) error {
+	return d.update(func(st *devState) { st.Merged = append(st.Merged, at) })
+}
+
+// RetireProject retires a project by name, as DELETE /api/projects/:id
+// would once its tasks have finished.
+func (d *DevApp) RetireProject(name string) error {
+	return d.update(func(st *devState) {
+		if !slices.Contains(st.Retired, name) {
+			st.Retired = append(st.Retired, name)
+		}
+	})
+}
+
+func (d *DevApp) update(f func(*devState)) error {
+	unlock, err := d.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := d.load()
+	if err != nil {
+		return err
+	}
+	f(&st)
+	return d.save(st)
 }
 
 // NewRunID makes a run id: the time, then random hex. app/lib/api.ts makes
@@ -304,7 +426,7 @@ func deriveRuns(events []devEvent) []Run {
 			Kind string `json:"kind"`
 			PR   string `json:"pr"`
 		}
-		if row.Type == leadStalled || json.Unmarshal(row.Data, &ev) != nil {
+		if row.Type == leadTold || row.Type == leadStalled || json.Unmarshal(row.Data, &ev) != nil {
 			continue // a note on the run, not a step of it
 		}
 		i, ok := at[row.RunID]
@@ -331,7 +453,7 @@ func deriveRuns(events []devEvent) []Run {
 		}
 		switch ev.Type {
 		case runner.RunStarted:
-			r.Recipe, r.Task, r.Effort = ev.Recipe, ev.Task, ev.Effort
+			r.Recipe, r.Task, r.Name, r.Effort = ev.Recipe, ev.Task, ev.Name, ev.Effort
 		case runner.StateEntered:
 			r.State, r.Reason = ev.State, ev.Reason
 		case runner.Waiting:
@@ -360,8 +482,9 @@ func deriveRuns(events []devEvent) []Run {
 	return runs
 }
 
-// Intervention is one entry of GET /api/interventions.
-type Intervention struct {
+// devIntervention is one entry of GET /api/interventions, as the app
+// writes it; Intervention (mandate.go) is how the conductor reads it.
+type devIntervention struct {
 	Kind    string  `json:"kind"` // answer, interrupt, hand_fix, closed_pr, failed or stalled
 	RunID   string  `json:"run_id"`
 	Project *string `json:"project"`
@@ -379,9 +502,9 @@ const (
 // deriveInterventions lists the interventions since `since` and counts the
 // PRs merged since, as GET /api/interventions does: see interventions in
 // app/lib/api.ts.
-func deriveInterventions(events []devEvent, since, now time.Time) ([]Intervention, int) {
+func deriveInterventions(events []devEvent, since, now time.Time) ([]devIntervention, int) {
 	type item struct {
-		Intervention
+		devIntervention
 		at time.Time
 	}
 	var items []item
@@ -405,7 +528,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 			if at.Before(since) || at.After(now) {
 				return
 			}
-			items = append(items, item{Intervention{kind, id, project, at.UTC().Format(time.RFC3339Nano), optional(pr), oneLine(detail)}, at})
+			items = append(items, item{devIntervention{kind, id, project, at.UTC().Format(time.RFC3339Nano), optional(pr), oneLine(detail)}, at})
 		}
 		for _, row := range rows {
 			var ev struct {
@@ -417,7 +540,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 			if json.Unmarshal(row.Data, &ev) != nil {
 				continue
 			}
-			if !prCheckEvent(ev.Type) && ev.Type != leadStalled && !ev.Time.IsZero() {
+			if !prCheckEvent(ev.Type) && row.Type != leadTold && row.Type != leadStalled && !ev.Time.IsZero() {
 				updated = ev.Time
 			}
 			switch ev.Type {
@@ -478,14 +601,33 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]Interventio
 		default:
 			continue
 		}
-		items = append(items, item{Intervention{"stalled", id, project, at.UTC().Format(time.RFC3339Nano), optional(run.PR), oneLine(detail)}, at})
+		items = append(items, item{devIntervention{"stalled", id, project, at.UTC().Format(time.RFC3339Nano), optional(run.PR), oneLine(detail)}, at})
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
-	out := make([]Intervention, len(items))
+	out := make([]devIntervention, len(items))
 	for i, it := range items {
-		out[i] = it.Intervention
+		out[i] = it.devIntervention
 	}
 	return out, merged
+}
+
+// withSeeded adds what AddIntervention and AddMerged seeded, within since
+// and now, to the derived interventions and merge count, sorted by time.
+func withSeeded(st devState, list []devIntervention, merged int, since, now time.Time) ([]devIntervention, int) {
+	in := func(at time.Time) bool { return !at.Before(since) && !at.After(now) }
+	for _, iv := range st.Interventions {
+		if in(iv.At) {
+			list = append(list, devIntervention{iv.Kind, iv.RunID, optional(iv.Project), iv.At.UTC().Format(time.RFC3339Nano), optional(iv.PR), oneLine(iv.Detail)})
+		}
+	}
+	for _, at := range st.Merged {
+		if in(at) {
+			merged++
+		}
+	}
+	at := func(iv devIntervention) time.Time { t, _ := time.Parse(time.RFC3339Nano, iv.At); return t }
+	sort.SliceStable(list, func(i, j int) bool { return at(list[i]).Before(at(list[j])) })
+	return list, merged
 }
 
 func optional(s string) *string {

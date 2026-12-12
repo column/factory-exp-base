@@ -152,12 +152,8 @@ type stall struct {
 	lineErr error // why the session's events couldn't be read
 }
 
-func (c *Conductor) clock() time.Time {
-	if c.now != nil {
-		return c.now()
-	}
-	return time.Now()
-}
+// clock is the time checkStalls reads: Now when set (see now in mandate.go).
+func (c *Conductor) clock() time.Time { return c.now() }
 
 // checkStalls tells each project's lead about its tasks stalled inside a
 // turn, once per turn and kind. Runs with no project, or whose project has

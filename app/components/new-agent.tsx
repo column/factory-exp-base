@@ -28,7 +28,7 @@ export function NewAgent({ roles, projects }: { roles: string[]; projects: Proje
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="secondary" size="sm">
+        <Button variant="secondary" size="xs">
           <Bot />
           New agent
         </Button>

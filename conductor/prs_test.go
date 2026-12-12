@@ -150,8 +150,8 @@ func TestPRCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct {
-		Interventions []Intervention `json:"interventions"`
-		MergedPRs     int            `json:"merged_prs"`
+		Interventions []devIntervention `json:"interventions"`
+		MergedPRs     int               `json:"merged_prs"`
 	}
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
@@ -243,8 +243,8 @@ func TestPRCheckUsesGitHubTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct {
-			Interventions []Intervention `json:"interventions"`
-			MergedPRs     int            `json:"merged_prs"`
+			Interventions []devIntervention `json:"interventions"`
+			MergedPRs     int               `json:"merged_prs"`
 		}
 		if err := json.Unmarshal(b, &got); err != nil {
 			t.Fatal(err)

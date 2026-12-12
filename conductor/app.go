@@ -39,11 +39,12 @@ func (e *StatusError) Error() string {
 // App is the factory app's API as the conductor uses it.
 type App struct{ Do Do }
 
-// Request is a start, answer or stop that a person asked for in the app.
+// Request is a start, answer, stop, create_agent or decide that a person
+// asked for in the app. A decide has no run.
 type Request struct {
 	ID        int64           `json:"id"`
 	RunID     string          `json:"run_id"`
-	Kind      string          `json:"kind"` // start, answer or stop
+	Kind      string          `json:"kind"` // start, answer, stop, create_agent or decide
 	Data      json.RawMessage `json:"data"`
 	CreatedAt time.Time       `json:"created_at"`
 }
@@ -55,6 +56,20 @@ type RecipeInfo struct {
 	Start       string      `json:"start"`
 	Escalate    string      `json:"escalate,omitempty"`
 	States      []StateInfo `json:"states"`
+	Roles       []RoleInfo  `json:"roles,omitempty"`
+}
+
+// RoleInfo is one of a recipe's roles, as the app shows it.
+type RoleInfo struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider,omitempty"`
+	Access   string `json:"access,omitempty"`
+	// The session's agent config, when the role sets it (jpow roles only).
+	Agent         string `json:"agent,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	ModelProvider string `json:"model_provider,omitempty"`
+	Fast          *bool  `json:"fast,omitempty"`
 }
 
 // StateInfo is one state of a recipe's graph.
@@ -64,6 +79,7 @@ type StateInfo struct {
 	Max   int               `json:"max,omitempty"`
 	Final string            `json:"final,omitempty"` // how a final state ends the run
 	On    map[string]string `json:"on,omitempty"`    // outcome to the next state
+	Actor string            `json:"actor,omitempty"` // the role that takes an agent state's turns
 }
 
 // Heartbeat is a tick's or a watcher's report that the conductor is alive.
@@ -79,6 +95,7 @@ type Run struct {
 	ID      string `json:"run_id"`
 	Recipe  string `json:"recipe"`
 	Task    string `json:"task"`
+	Name    string `json:"name,omitempty"`   // the task's short name, unique in its project
 	Effort  string `json:"effort,omitempty"` // its project's name
 	Status  string `json:"status"`           // running, waiting, or how it ended
 	State   string `json:"state"`
@@ -86,7 +103,6 @@ type Run struct {
 	PR      string `json:"pr,omitempty"`
 	PRState string `json:"pr_state,omitempty"`   // merged or closed, once the PR check saw it
 	WaitSeq int    `json:"wait_seq,omitempty"`   // the waiting event's seq, when waiting
-	Name    string `json:"name,omitempty"`       // the task's short name, when it has one
 	Updated string `json:"updated_at,omitempty"` // its last event's time, RFC 3339
 	// Turn is the turn running now, if any.
 	Turn *RunTurn `json:"turn,omitempty"`
@@ -141,6 +157,22 @@ func (a App) Requests(ctx context.Context) ([]Request, error) {
 	return out.Requests, err
 }
 
+// AppliedRequest is a request as the app lists its recent ones: with when
+// it was applied, and why it couldn't apply, if it couldn't.
+type AppliedRequest struct {
+	Request
+	AppliedAt *time.Time `json:"applied_at,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// RecentRequests returns the person's latest requests, applied or not,
+// newest first.
+func (a App) RecentRequests(ctx context.Context) ([]AppliedRequest, error) {
+	var out struct{ Requests []AppliedRequest }
+	err := a.call(ctx, "GET", "/api/requests", nil, &out)
+	return out.Requests, err
+}
+
 // Applied marks a request applied. A non-empty failure says why it could
 // never apply.
 func (a App) Applied(ctx context.Context, id int64, failure string) error {
@@ -173,10 +205,13 @@ func (a App) Agents(ctx context.Context) ([]Agent, error) {
 }
 
 // Ask is a question the conductor put to a project's lead: a run's wait.
+// LeftAt and Why are set when the lead left it for the person.
 type Ask struct {
-	RunID   string `json:"run_id"`
-	WaitSeq int    `json:"wait_seq"`
-	AgentID int64  `json:"agent_id"`
+	RunID   string     `json:"run_id"`
+	WaitSeq int        `json:"wait_seq"`
+	AgentID int64      `json:"agent_id"`
+	LeftAt  *time.Time `json:"left_at,omitempty"`
+	Why     string     `json:"why,omitempty"`
 }
 
 // Asks returns the questions put to leads.
@@ -189,6 +224,36 @@ func (a App) Asks(ctx context.Context) ([]Ask, error) {
 // AddAsk records that a lead was asked about a wait.
 func (a App) AddAsk(ctx context.Context, ask Ask) error {
 	return a.call(ctx, "PUT", "/api/asks", ask, nil)
+}
+
+// Note is a notebook document. Notes lists them without their bodies.
+type Note struct {
+	ID      int64  `json:"id"`
+	Scope   string `json:"scope"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	Body    string `json:"body,omitempty"`
+}
+
+// Notes lists the documents in a notebook scope.
+func (a App) Notes(ctx context.Context, scope string) ([]Note, error) {
+	var out struct{ Notes []Note }
+	err := a.call(ctx, "GET", "/api/notebook?scope="+url.QueryEscape(scope), nil, &out)
+	return out.Notes, err
+}
+
+// Note reads a document with its body.
+func (a App) Note(ctx context.Context, id int64) (Note, error) {
+	var n Note
+	err := a.call(ctx, "GET", "/api/notebook/"+strconv.FormatInt(id, 10), nil, &n)
+	return n, err
+}
+
+// PutJSONNote writes a JSON document by scope and name, on top of version
+// base: 0 only makes one, and a write on top of a version the caller hasn't
+// read fails with a 409.
+func (a App) PutJSONNote(ctx context.Context, scope, name, body string, base int) error {
+	return a.call(ctx, "PUT", "/api/notebook", map[string]any{"scope": scope, "name": name, "format": "json", "body": body, "base_version": base}, nil)
 }
 
 // SetAgentSession records the session created for an agent.

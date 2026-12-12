@@ -1,7 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { FolderPlus } from 'lucide-react';
 
 import { addProject } from '@/app/actions';
@@ -20,15 +19,13 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input';
 
 // NewProject makes a project, a name its tasks are filed under, a short
-// brief and the repo its tasks work in, together with its lead, and opens
-// it. It needs the lead role in the person's repo (canLead).
+// brief and the repo its tasks work in, together with its lead. It needs the lead role in the person's repo (canLead).
 export function NewProject({ canLead }: { canLead: boolean }) {
   const [open, setOpen] = useState(false);
-  const router = useRouter();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="secondary" size="sm">
+        <Button variant="secondary" size="xs">
           <FolderPlus />
           New project
         </Button>
@@ -38,7 +35,6 @@ export function NewProject({ canLead }: { canLead: boolean }) {
           action={async (form) => {
             await addProject(form);
             setOpen(false);
-            router.push(`/?project=${encodeURIComponent(String(form.get('name')).trim())}`);
           }}
         >
           <DialogHeader>

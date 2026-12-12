@@ -4,6 +4,10 @@ import { Inter } from 'next/font/google';
 import { FileDropGuard } from '@/components/file-drop-guard';
 import { Nav } from '@/components/nav';
 import { Toaster } from '@/components/ui/sonner';
+import { desk } from '@/lib/api';
+import logger from '@/lib/logger';
+import { dbRepo } from '@/lib/repo';
+import { getCurrentSession } from '@/lib/session';
 
 import './globals.css';
 
@@ -30,11 +34,24 @@ export const viewport: Viewport = {
   themeColor: '#FFFFFF', // the kit's --color-background, as in manifest.ts
 };
 
-export default function RootLayout({
+// deskCount is the nav's badge, worked out on the server on every page;
+// none when there's no person or no database.
+async function deskCount(): Promise<number> {
+  try {
+    const session = await getCurrentSession();
+    return session ? (await desk(dbRepo, session.user)).count : 0;
+  } catch (err) {
+    logger.warn({ err }, 'failed to count the desk');
+    return 0;
+  }
+}
+
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const count = await deskCount();
   return (
     <html lang="en" className={inter.variable}>
       <head>
@@ -46,7 +63,7 @@ export default function RootLayout({
         <link rel="manifest" href={`${BP}/manifest.webmanifest`} crossOrigin="use-credentials" />
       </head>
       <body className="flex min-h-svh bg-background text-foreground">
-        <Nav />
+        <Nav desk={count} />
         <main className="min-w-0 flex-1">{children}</main>
         <Toaster />
         <FileDropGuard />

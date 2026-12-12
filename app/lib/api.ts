@@ -7,9 +7,12 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
-import { tree } from './view';
+import { agentLink, nameFromTask, nameRuns, projectLink, takenNames, taskLink, taskNamePattern, uniqueName } from './names';
+import { BRIEFING, choices, DECISIONS, markDecided, parseDecision, type Decision } from './briefing';
+import { DESK, DESK_DONE, deskCount, deskItems, donePrs, parseDesk, removeDeskItem, type DeskItem } from './desk';
+import { active, needsYou, tree } from './view';
 
-export type Kind = 'start' | 'answer' | 'stop' | 'create_agent';
+export type Kind = 'start' | 'answer' | 'stop' | 'create_agent' | 'decide';
 
 // EventRow is one runner event as the conductor posts it: data is the whole
 // event, seq, type and time included.
@@ -36,12 +39,35 @@ export type StateInfo = {
   max?: number;
   final?: string; // how a final state ends the run
   on?: Record<string, string>; // outcome to the next state
+  actor?: string; // the role that takes an agent state's turns
+};
+
+// RoleInfo is one of a recipe's roles: who takes its agent turns, through
+// which provider and with what access, and the agent, model and effort its
+// sessions run when the recipe sets them. Every field but the name is
+// optional, since conductors post what they know.
+export type RoleInfo = {
+  name: string;
+  provider?: string; // the turn's provider, such as jpow or shell
+  access?: string; // read or write
+  agent?: string; // such as claude-code or codex
+  model?: string;
+  effort?: string;
+  model_provider?: string; // where the model runs, when not its maker
+  fast?: boolean;
 };
 
 // RecipeInfo is a recipe in the person's repo. start is empty for a recipe
 // posted by a conductor older than graphs, which the app can offer and
-// answer but not draw.
-export type RecipeInfo = { name: string; description?: string; start: string; escalate?: string; states: StateInfo[] };
+// answer but not draw. roles is empty from a conductor older than roles.
+export type RecipeInfo = {
+  name: string;
+  description?: string;
+  start: string;
+  escalate?: string;
+  states: StateInfo[];
+  roles?: RoleInfo[];
+};
 
 export type Source = 'tick' | 'watch';
 
@@ -56,8 +82,10 @@ export type Heartbeat = {
 
 // Project is what a person's tasks belong to: a run's effort is its
 // project's name, and its tasks work in its repo (owner/name) unless they
-// name another. Its lead is its newest agent with the lead role.
-export type Project = { id: number; name: string; brief: string; repo: string | null; created_at: Date };
+// name another. Its lead is its newest agent with the lead role. A retired
+// one (retired_at set) is gone from the pages and lists, it and its agents,
+// but its runs and notebooks stay readable.
+export type Project = { id: number; name: string; brief: string; repo: string | null; created_at: Date; retired_at: Date | null };
 
 // Agent is a long-lived JPow session the person started from the app, with
 // a role from their repo's agents/ and maybe a project. session_id is null
@@ -155,8 +183,9 @@ export interface Repo {
   // heartbeats returns the latest heartbeat from each source.
   heartbeats(owner: string): Promise<Heartbeat[]>;
   beat(owner: string, hb: Heartbeat): Promise<void>;
-  // projects returns the owner's projects that are not archived, oldest first.
-  projects(owner: string): Promise<Project[]>;
+  // projects returns the owner's projects that are not archived, oldest
+  // first: retired ones only when retired is set.
+  projects(owner: string, retired?: boolean): Promise<Project[]>;
   // addProject returns the new project's id, or false when the owner
   // already has a project by that name. With a lead, it records the
   // project's lead agent and its create_agent request in the same
@@ -168,8 +197,12 @@ export interface Repo {
     repo: string | null,
     lead?: { role: string; message: string },
   ): Promise<number | false>;
-  // agents returns the owner's agents that are not archived, oldest first.
-  agents(owner: string): Promise<Agent[]>;
+  // agents returns the owner's agents that are not archived, oldest first:
+  // those of a retired project only when retired is set.
+  agents(owner: string, retired?: boolean): Promise<Agent[]>;
+  // retireProject sets a project's retired_at; false when the owner has no
+  // such project or it is retired already.
+  retireProject(owner: string, id: number, at: Date): Promise<boolean>;
   // addAgent records an agent and the create_agent request that starts its
   // session, together, and returns the agent's id.
   addAgent(owner: string, role: string, projectId: number | null, message: string): Promise<number>;
@@ -204,7 +237,8 @@ export interface Repo {
   // writeNote returns the document's id and new version; 'missing' when
   // there is no document with that id, 'conflict' when base isn't its
   // version, and 'taken' when two writers made the same name at once.
-  writeNote(owner: string, w: NoteWrite): Promise<{ id: number; version: number } | 'missing' | 'conflict' | 'taken'>;
+  // With a request, it records that too, in the same transaction.
+  writeNote(owner: string, w: NoteWrite, request?: { kind: Kind; data: unknown }): Promise<{ id: number; version: number } | 'missing' | 'conflict' | 'taken'>;
   // renameNote and deleteNote refuse with 'conflict' when base is given
   // and isn't the document's version.
   renameNote(owner: string, id: number, name: string, by: string, base?: number): Promise<{ version: number } | 'missing' | 'taken' | 'conflict'>;
@@ -238,9 +272,14 @@ export type Turn = {
   interventions?: string[]; // what the person did in the agent's session besides the hand-off
 };
 
-// Run is one run, folded from its events.
+// Run is one run, folded from its events. name is the task's short name,
+// unique in its project, and description its whole text (task, as before
+// names); link opens it in the app.
 export type Run = {
   run_id: string;
+  name: string;
+  description: string;
+  link: string;
   recipe: string;
   task: string;
   effort: string;
@@ -283,8 +322,24 @@ const recipeBody = z.object({
       max: z.number().int().min(0).optional(),
       final: z.string().max(32).optional(),
       on: z.record(z.string().max(64), z.string().max(64)).optional(),
+      actor: z.string().max(64).optional(),
     }),
   ),
+  roles: z
+    .array(
+      z.object({
+        name,
+        provider: z.string().max(64).optional(),
+        access: z.string().max(32).optional(),
+        agent: z.string().max(64).optional(),
+        model: z.string().max(128).optional(),
+        effort: z.string().max(32).optional(),
+        model_provider: z.string().max(64).optional(),
+        fast: z.boolean().optional(),
+      }),
+    )
+    .max(50)
+    .optional(),
 });
 
 // legacyRecipe is what conductors posted before graphs: state names and
@@ -444,14 +499,14 @@ export function nameInput(name: string): string | null | { error: string } {
 }
 
 // AgentInfo is an agent as the conductor and other agents read it, named,
-// with its project.
-export type AgentInfo = Omit<Agent, 'name'> & { name: string; project?: { name: string; brief: string; repo: string | null } };
+// with its link and its project.
+export type AgentInfo = Omit<Agent, 'name'> & { name: string; link: string; project?: { name: string; brief: string; repo: string | null } };
 
 // GET /api/agents: the person's agents, each named and with its project.
 export async function getAgents(repo: Repo, owner: string): Promise<Result> {
   const [agents, projects] = await Promise.all([repo.agents(owner), repo.projects(owner)]);
   const out: AgentInfo[] = agents.map((a) => {
-    const named = { ...a, name: agentName(a, projects) };
+    const named = { ...a, name: agentName(a, projects), link: agentLink(a.id) };
     const p = projects.find((p) => p.id === a.project_id);
     return p ? { ...named, project: { name: p.name, brief: p.brief, repo: p.repo } } : named;
   });
@@ -480,14 +535,19 @@ const agentSessionBody = z.object({ session_id: z.string().refine((s) => session
 
 // POST /api/agents/:id/session: the conductor records the session it
 // created for an agent. Recording the same one again is fine; another is a
-// 409, so an agent never changes sessions under the person.
+// 409, so an agent never changes sessions under the person. So is one for
+// an agent of a retired project, which gets none.
 export async function postAgentSession(repo: Repo, owner: string, id: string, body: unknown): Promise<Result> {
   const n = Number(id);
   if (!Number.isSafeInteger(n) || n < 1) return bad('bad agent id');
   const p = agentSessionBody.safeParse(body);
   if (!p.success) return bad(p.error);
+  const live = (await repo.agents(owner)).some((a) => a.id === n);
+  if (!live && (await repo.agents(owner, true)).some((a) => a.id === n)) {
+    return { status: 409, body: { error: "the agent's project is retired" } };
+  }
   if (await repo.setAgentSession(owner, n, p.data.session_id)) return ok({ ok: true });
-  const exists = (await repo.agents(owner)).some((a) => a.id === n);
+  const exists = (await repo.agents(owner, true)).some((a) => a.id === n);
   return exists ? { status: 409, body: { error: 'the agent has another session' } } : { status: 404, body: { error: 'no such agent' } };
 }
 
@@ -530,6 +590,7 @@ type EventData = {
   time?: string;
   recipe?: string;
   task?: string;
+  name?: string;
   effort?: string;
   state?: string;
   reason?: string;
@@ -586,6 +647,9 @@ export const LEAD_STOP = "stopped by the project's lead";
 
 // fold applies one event to a run and its history.
 function fold(f: Folded, row: EventRow) {
+  // The conductor's note that it told the run's end to the project's lead:
+  // not a step of the run, and it must not reopen it.
+  if (row.type === 'lead_told') return;
   const ev = (row.data ?? {}) as EventData;
   const at = ev.time ?? '';
   const r = f.run;
@@ -603,7 +667,8 @@ function fold(f: Folded, row: EventRow) {
   switch (row.type) {
     case 'run_started':
       r.recipe = ev.recipe ?? '';
-      r.task = ev.task ?? '';
+      r.task = r.description = ev.task ?? '';
+      r.name = ev.name && taskNamePattern.test(ev.name) ? ev.name : '';
       r.effort = ev.effort ?? '';
       r.started_at = at;
       f.steps.push({ kind: 'start', at, task: r.task, effort: r.effort });
@@ -694,6 +759,9 @@ function fold(f: Folded, row: EventRow) {
 function newRun(id: string): Folded {
   const run: Run = {
     run_id: id,
+    name: '',
+    description: '',
+    link: '',
     recipe: '',
     task: '',
     effort: '',
@@ -708,7 +776,7 @@ function newRun(id: string): Folded {
 }
 
 // deriveRuns folds events, in the order they were written, into one line per
-// run.
+// run, each named (see nameRuns).
 export function deriveRuns(events: EventRow[]): Run[] {
   const runs = new Map<string, Folded>();
   for (const row of events) {
@@ -716,14 +784,18 @@ export function deriveRuns(events: EventRow[]): Run[] {
     if (!f) runs.set(row.run_id, (f = newRun(row.run_id)));
     fold(f, row);
   }
-  return [...runs.values()].map((f) => f.run);
+  return nameRuns([...runs.values()].map((f) => f.run));
 }
 
-// history folds one run's events into the run and its steps.
+// history folds one run's events into the run and its steps. A run from
+// before names gets one from its task alone: deriveRuns' is the one that
+// counts the project's other tasks.
 export function history(events: EventRow[]): { run: Run; steps: Step[] } | undefined {
   if (events.length === 0) return undefined;
   const f = newRun(events[0].run_id);
   for (const row of events) fold(f, row);
+  f.run.name ||= nameFromTask(f.run.task);
+  f.run.link = taskLink(f.run.name, f.run.effort);
   return { run: f.run, steps: f.steps };
 }
 
@@ -874,8 +946,18 @@ const startBody = z.object({
   kind: z.literal('start'),
   recipe: z.string().min(1).max(64),
   task: z.string().trim().min(1).max(4000),
+  name: z.string().trim().max(64).optional(),
   project: z.string().max(64).optional(),
   by: z.literal(LEAD).optional(),
+});
+
+const decideBody = z.object({
+  kind: z.literal('decide'),
+  project: z.string().min(1).max(64),
+  note_id: z.number().int().min(1),
+  note_version: z.number().int().min(1),
+  choice: z.string().trim().min(1).max(64),
+  note: z.string().max(4000).optional(),
 });
 
 const stopBody = z.object({
@@ -886,12 +968,16 @@ const stopBody = z.object({
 });
 
 // POST /api/requests: a request from outside the pages, such as a project's
-// lead's. A start runs a recipe on a task, filed under a project and in its
-// repo, and returns the new task's id. A stop ends a task that hasn't ended.
-// An answer must answer the wait the run is in now, with an outcome the step
-// takes; the first answer wins, so one is refused while another is pending
-// or once the run moved on.
+// lead's. A decide settles a decision doc (see postDecide). A stop ends a
+// task that hasn't ended. A start runs a recipe on a task, filed under a
+// project and in its repo, and returns the new task's id, name and link. Its
+// name is the one given, which must be free in the project (409), or else
+// one made from the task, with -2, -3 on until it is. An answer must answer
+// the wait the run is in now, with an outcome the step takes; the first
+// answer wins, so one is refused while another is pending or once the run
+// moved on.
 export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
+  if ((body as { kind?: unknown } | null)?.kind === 'decide') return postDecide(repo, owner, body);
   const stop = stopBody.safeParse(body);
   if (stop.success) {
     const { run_id, note, by } = stop.data;
@@ -905,14 +991,31 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
   }
   const s = startBody.safeParse(body);
   if (s.success) {
-    const { recipe, task, project, by } = s.data;
-    const [recipes, projects] = await Promise.all([repo.recipes(owner), repo.projects(owner)]);
+    const { recipe, task, name: given, project, by } = s.data;
+    if (given && !taskNamePattern.test(given)) {
+      return bad('a name is 2 to 40 lowercase letters, digits and dashes, such as screenshot-paste');
+    }
+    const [recipes, projects, events, pending] = await Promise.all([
+      repo.recipes(owner),
+      repo.projects(owner, true),
+      repo.events(owner),
+      repo.pendingRequests(owner),
+    ]);
     if (!recipes.some((r) => r.name === recipe)) return bad(`no recipe ${recipe}: one of ${recipes.map((r) => r.name).join(', ')}`);
     const p = project ? projects.find((x) => x.name === project) : undefined;
     if (project && !p) return bad(`no project ${project}`);
+    if (p?.retired_at) return { status: 409, body: { error: `project ${p.name} is retired: it takes no new tasks` } };
+    const effort = p?.name ?? '';
+    // ponytail: two starts at once can both take a free name. Add a unique
+    // key if that happens.
+    const taken = takenNames(deriveRuns(events), pending, effort);
+    if (given && taken.has(given)) {
+      return { status: 409, body: { error: `${effort || 'Unfiled'} already has a task named ${given}: pick another name` } };
+    }
+    const name = given || uniqueName(nameFromTask(task), taken);
     const run_id = newRunId(now);
-    await repo.addRequest(owner, 'start', run_id, { recipe, task, effort: p?.name ?? '', repo: p?.repo ?? '', ...(by ? { by } : {}) });
-    return { status: 202, body: { ok: true, run_id } };
+    await repo.addRequest(owner, 'start', run_id, { recipe, task, name, effort, repo: p?.repo ?? '', ...(by ? { by } : {}) });
+    return { status: 202, body: { ok: true, run_id, name, link: taskLink(name, effort) } };
   }
   const p = answerBody.safeParse(body);
   if (!p.success) return bad(p.error);
@@ -930,6 +1033,165 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
   if (!allowed.includes(outcome)) return bad(`outcome must be one of: ${allowed.join(', ')}`);
   await repo.addRequest(owner, 'answer', run_id, { outcome, note: note ?? '', wait_seq, ...(by ? { by } : {}) });
   return { status: 202, body: { ok: true } };
+}
+
+// postDecide is the person's choice on a decision doc: {project, note_id,
+// note_version, choice, note?}. It marks the doc decided with the choice,
+// through the notebook so its history keeps it, and records a decide
+// request, together, which the conductor applies by telling the project's
+// lead. 409 when the
+// doc is decided already or has moved past note_version.
+async function postDecide(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = decideBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  const { project, note_id, note_version, choice, note } = p.data;
+  const proj = (await repo.projects(owner)).find((x) => x.name === project || String(x.id) === project);
+  if (!proj) return bad(`no project ${project}`);
+  const doc = await repo.note(owner, note_id);
+  const d = doc && doc.scope === `project:${proj.id}` && doc.name.startsWith(DECISIONS) ? parseDecision(doc.body) : undefined;
+  if (!doc || !d) return { status: 404, body: { error: `no decision ${note_id} in ${proj.name}` } };
+  if (d.status !== 'open') return { status: 409, body: { error: `already ${d.status}${d.choice ? `: ${d.choice}` : ''}` } };
+  if (doc.version !== note_version) return changed;
+  const allowed = choices(d);
+  if (!allowed.includes(choice)) return bad(`choice must be one of: ${allowed.join(', ')}`);
+  const w = await repo.writeNote(
+    owner,
+    { id: doc.id, format: doc.format, body: markDecided(doc.body, choice), by: 'person', base: note_version },
+    { kind: 'decide', data: { project: proj.name, note_id, note_version, choice, note: note?.trim() ?? '' } },
+  );
+  if (w === 'conflict' || w === 'taken') return changed;
+  if (w === 'missing') return { status: 404, body: { error: `no decision ${note_id} in ${proj.name}` } };
+  return { status: 202, body: { ok: true, version: w.version } };
+}
+
+// OpenDecision is a decision doc still waiting on the person.
+export type OpenDecision = { project: Pick<Project, 'id' | 'name'>; note: Pick<Note, 'id' | 'name' | 'version' | 'updated_at'>; decision: Decision };
+
+// Briefing is what the briefing draws: the chief of staff's doc, if they
+// wrote one yet, and every open decision across projects.
+export type Briefing = { doc?: Pick<Note, 'id' | 'body' | 'version' | 'updated_at' | 'updated_by'>; decisions: OpenDecision[] };
+
+// briefing reads the briefing doc and the open decisions, oldest first.
+//
+// ponytail: reads every decision doc's body on each load. Keep the status
+// in a column when projects pile up decided ones.
+export async function briefing(repo: Repo, owner: string): Promise<Briefing> {
+  const [notes, projects] = await Promise.all([repo.notes(owner), repo.projects(owner)]);
+  const info = notes.find((n) => n.scope === BRIEFING.scope && n.name === BRIEFING.name);
+  const [doc, decisions] = await Promise.all([info ? repo.note(owner, info.id) : undefined, openDecisions(repo, owner, notes, projects)]);
+  return { doc: doc ? { id: doc.id, body: doc.body, version: doc.version, updated_at: doc.updated_at, updated_by: doc.updated_by } : undefined, decisions };
+}
+
+// openDecisions reads every project's decision docs and keeps the open
+// ones, oldest first.
+async function openDecisions(repo: Repo, owner: string, notes: NoteInfo[], projects: Project[]): Promise<OpenDecision[]> {
+  const byScope = new Map(projects.map((p) => [`project:${p.id}`, p]));
+  const docs = notes.filter((n) => byScope.has(n.scope) && n.name.startsWith(DECISIONS) && n.format === 'markdown');
+  const bodies = await Promise.all(docs.map((n) => repo.note(owner, n.id)));
+  const decisions: OpenDecision[] = [];
+  for (const n of bodies) {
+    const d = n && parseDecision(n.body);
+    if (!n || !d || d.status !== 'open') continue;
+    const p = byScope.get(n.scope)!;
+    decisions.push({ project: { id: p.id, name: p.name }, note: { id: n.id, name: n.name, version: n.version, updated_at: n.updated_at }, decision: d });
+  }
+  return decisions.sort((a, b) => +new Date(a.note.updated_at) - +new Date(b.note.updated_at));
+}
+
+// Desk is what explicitly needs the person: the chief of staff's desk doc,
+// if there is one, and every item on the desk, the doc's and live ones.
+export type Desk = { doc?: Pick<Note, 'id' | 'body' | 'version' | 'updated_at'>; items: DeskItem[]; count: number };
+
+// desk reads the desk doc, the PRs marked done, and what waits on the
+// person: tasks, PRs ready to merge and open decisions.
+//
+// ponytail: folds every event and reads every decision doc on each page,
+// for the nav's badge. Keep a count when that gets slow.
+export async function desk(repo: Repo, owner: string, now = new Date()): Promise<Desk> {
+  const [notes, projects, events, recipes, asks, pending] = await Promise.all([
+    repo.notes(owner),
+    repo.projects(owner),
+    repo.events(owner),
+    repo.recipes(owner),
+    repo.asks(owner),
+    repo.pendingRequests(owner),
+  ]);
+  const find = (d: { scope: string; name: string }) => notes.find((n) => n.scope === d.scope && n.name === d.name);
+  const [deskInfo, doneInfo] = [find(DESK), find(DESK_DONE)];
+  const [doc, done, decisions] = await Promise.all([
+    deskInfo ? repo.note(owner, deskInfo.id) : undefined,
+    doneInfo ? repo.note(owner, doneInfo.id) : undefined,
+    openDecisions(repo, owner, notes, projects),
+  ]);
+  const runs = deriveRuns(events);
+  const items = deskItems({
+    doc: doc?.format === 'markdown' ? doc.body : undefined,
+    done: donePrs(done?.body),
+    waiting: needsYou(runs, recipes, pending, [], now, asks).waiting,
+    runs,
+    decisions,
+  });
+  return {
+    doc: doc ? { id: doc.id, body: doc.body, version: doc.version, updated_at: doc.updated_at } : undefined,
+    items,
+    count: deskCount(items),
+  };
+}
+
+// GET /api/desk: the desk as the page shows it, for agents to read.
+export async function getDesk(repo: Repo, owner: string): Promise<Result> {
+  return ok(await desk(repo, owner));
+}
+
+const deskDoneBody = z.union([
+  z.object({ item: z.number().int().min(0), base_version: z.number().int().min(1) }),
+  z.object({ pr: z.string().max(400) }),
+]);
+
+const deskChanged = { status: 409, body: { error: 'the desk changed: reload' } };
+
+// postDeskDone takes something off the desk as the person. {item,
+// base_version} removes the doc's nth numbered item, through the notebook
+// on top of that version, so history keeps it; 409 when the doc moved on.
+// When the item names a PR, or for {pr}, the PR is marked done first, so
+// it doesn't come back as a live item.
+export async function postDeskDone(repo: Repo, owner: string, body: unknown): Promise<Result> {
+  const p = deskDoneBody.safeParse(body);
+  if (!p.success) return bad(p.error);
+  if (!('item' in p.data)) {
+    const pr = prUrl(p.data.pr);
+    if (!pr) return bad('pr is a GitHub pull request link');
+    return (await markPrDone(repo, owner, pr)) ? ok({ ok: true }) : deskChanged;
+  }
+  const info = (await repo.notes(owner, DESK.scope)).find((n) => n.name === DESK.name);
+  const doc = info && (await repo.note(owner, info.id));
+  if (!doc) return { status: 404, body: { error: 'no desk doc' } };
+  if (doc.version !== p.data.base_version) return deskChanged;
+  const entry = parseDesk(doc.body).items[p.data.item];
+  const next = removeDeskItem(doc.body, p.data.item);
+  if (!entry || next === undefined) return { status: 404, body: { error: 'no such item on the desk' } };
+  if (entry.pr && !(await markPrDone(repo, owner, entry.pr))) return deskChanged;
+  const w = await repo.writeNote(owner, { id: doc.id, format: doc.format, body: next, by: 'person', base: doc.version });
+  if (typeof w !== 'object') return deskChanged;
+  return ok({ ok: true, version: w.version });
+}
+
+// markPrDone adds a PR to DESK_DONE. The list is the app's, so a write
+// that loses a race tries again; false when it keeps losing.
+async function markPrDone(repo: Repo, owner: string, pr: string): Promise<boolean> {
+  for (let tries = 0; tries < 3; tries++) {
+    const info = (await repo.notes(owner, DESK_DONE.scope)).find((n) => n.name === DESK_DONE.name);
+    const cur = info && (await repo.note(owner, info.id));
+    const prs = donePrs(cur?.body);
+    if (prs.includes(pr)) return true;
+    const next = JSON.stringify({ prs: [...prs, pr] }, null, 2);
+    const w = await repo.writeNote(
+      owner,
+      cur ? { id: cur.id, format: 'json', body: next, by: 'person', base: cur.version } : { ...DESK_DONE, format: 'json', body: next, by: 'person', base: 0 },
+    );
+    if (typeof w === 'object') return true;
+  }
+  return false;
 }
 
 const askBody = z.object({ run_id: z.string().regex(runIdPattern), wait_seq: z.number().int().min(1), agent_id: z.number().int().min(1) });
@@ -963,9 +1225,9 @@ export async function postLeave(repo: Repo, owner: string, body: unknown): Promi
 // task's agent and step, with a dot where something needs them and each
 // brief's one-line status.
 export async function getTree(repo: Repo, owner: string, now = new Date()): Promise<Result> {
-  const [events, projects, agents, recipes, pending, recent, asks, briefs] = await Promise.all([
+  const [events, all, agents, recipes, pending, recent, asks, briefs] = await Promise.all([
     repo.events(owner),
-    repo.projects(owner),
+    repo.projects(owner, true),
     repo.agents(owner),
     repo.recipes(owner),
     repo.pendingRequests(owner),
@@ -973,18 +1235,31 @@ export async function getTree(repo: Repo, owner: string, now = new Date()): Prom
     repo.asks(owner),
     repo.briefs(owner),
   ]);
-  return ok(tree(deriveRuns(events), projects, agents, recipes, pending, recent, asks, now, briefs));
+  const { projects, runs } = unretired(all, deriveRuns(events));
+  return ok(tree(runs, projects, agents, recipes, pending, recent, asks, now, briefs));
 }
 
-// ProjectInfo is a project with its lead, as agents read it.
-export type ProjectInfo = Project & { lead?: { id: number; name: string; session_id: string | null } };
+// unretired is what the pages and the tree show: the projects that aren't
+// retired, and the runs not filed under one that is, so a retired project's
+// runs don't come back as an effort of their own. GET /api/runs and
+// /api/events still have them.
+export function unretired(all: Project[], runs: Run[]): { projects: Project[]; runs: Run[] } {
+  const retired = new Set(all.filter((p) => p.retired_at).map((p) => p.name));
+  return { projects: all.filter((p) => !p.retired_at), runs: runs.filter((r) => !retired.has(r.effort)) };
+}
+
+// ProjectInfo is a project with its link and its lead, as agents read it.
+export type ProjectInfo = Project & { link: string; lead?: { id: number; name: string; session_id: string | null; link: string } };
 
 // GET /api/projects: the person's projects, each with its lead.
 export async function getProjects(repo: Repo, owner: string): Promise<Result> {
   const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
   const out: ProjectInfo[] = projects.map((p) => {
     const lead = leadOf(agents, p.id);
-    return lead ? { ...p, lead: { id: lead.id, name: agentName(lead, projects), session_id: lead.session_id } } : p;
+    const linked = { ...p, link: projectLink(p.name) };
+    return lead
+      ? { ...linked, lead: { id: lead.id, name: agentName(lead, projects), session_id: lead.session_id, link: agentLink(lead.id) } }
+      : linked;
   });
   return ok({ projects: out });
 }
@@ -1011,9 +1286,58 @@ export async function postProject(repo: Repo, owner: string, body: unknown): Pro
   if (typeof p === 'string') return bad(p);
   if (!(await repo.roles(owner)).includes(LEAD)) return bad(`add a ${LEAD} role (agents/${LEAD}.md) to your repo first`);
   const id = await repo.addProject(owner, p.name, p.brief, p.repo, { role: LEAD, message: b.data.message?.trim() || LEAD_HELLO });
-  if (id === false) return { status: 409, body: { error: `you already have a project named ${p.name}` } };
+  if (id === false) return { status: 409, body: { error: await takenName(repo, owner, p.name) } };
   const lead = leadOf(await repo.agents(owner), id);
   return { status: 201, body: { ok: true, id, lead_agent_id: lead?.id } };
+}
+
+// takenName says why a new project can't have a name: another project has
+// it, or a retired one, which keeps its name so its runs stay filed under
+// it.
+export async function takenName(repo: Repo, owner: string, name: string): Promise<string> {
+  // The unique key compares names without case, as MySQL does.
+  const p = (await repo.projects(owner, true)).find((p) => p.name.toLowerCase() === name.toLowerCase());
+  return p?.retired_at
+    ? `${name} belongs to a retired project: pick another name`
+    : `you already have a project named ${name}`;
+}
+
+// DELETE /api/projects/:id: retires a project. It and its agents, lead
+// included, leave the lists and pages; its runs, events and notebooks stay,
+// so nothing that names it by name or id is orphaned. Refused while any of
+// its tasks isn't finished, waiting on a person included, or is about to
+// start. Retiring a retired project again changes nothing. The project's
+// agents that have no session yet never get one: their create_agent requests
+// are dropped, again on a retry.
+//
+// ponytail: a start that checks the project just before it is retired can
+// still land just after. Lock the project row in both if that ever happens.
+export async function deleteProject(repo: Repo, owner: string, id: string, now = new Date()): Promise<Result> {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n < 1) return bad('bad project id');
+  const p = (await repo.projects(owner, true)).find((p) => p.id === n);
+  if (!p) return { status: 404, body: { error: 'no such project' } };
+  // Pending requests first: the conductor posts a run's first event before
+  // it marks the start applied, so a start is in one or the other.
+  const pending = await repo.pendingRequests(owner);
+  if (!p.retired_at) {
+    const open = deriveRuns(await repo.events(owner))
+      .filter((r) => r.effort === p.name && active(r))
+      .map((r) => r.run_id);
+    for (const q of pending) {
+      const effort = (q.data as { effort?: string } | null)?.effort;
+      if (q.kind === 'start' && effort === p.name && q.run_id && !open.includes(q.run_id)) open.push(q.run_id);
+    }
+    if (open.length) {
+      return { status: 409, body: { error: `${p.name} has tasks that aren't finished: ${open.join(', ')}. Stop them or let them end first`, runs: open } };
+    }
+    await repo.retireProject(owner, p.id, now);
+  }
+  const mine = new Set((await repo.agents(owner, true)).filter((a) => a.project_id === p.id).map((a) => a.id));
+  for (const q of pending) {
+    if (q.kind === 'create_agent' && mine.has((q.data as { agent_id?: number } | null)?.agent_id ?? 0)) await repo.markApplied(owner, q.id, null);
+  }
+  return ok({ ok: true, retired_at: p.retired_at ?? now });
 }
 
 // MAX_NOTE is the most a document's body holds, in bytes.
@@ -1021,7 +1345,8 @@ export const MAX_NOTE = 512 * 1024;
 
 // noteScope makes a notebook scope canonical: 'factory', 'project:<id>'
 // (or the project's name) or 'agent:<id>', for a project or agent the owner
-// has.
+// has. Callers pass retired projects and their agents too: their notebooks
+// stay readable.
 export function noteScope(raw: string, projects: Pick<Project, 'id' | 'name'>[], agents: Pick<Agent, 'id'>[]): string | { error: string } {
   raw = raw.trim();
   if (raw === 'factory') return raw;
@@ -1072,7 +1397,7 @@ const by = z.union([z.number().int().min(1), z.literal('person')]).optional();
 // or else the person.
 async function writer(repo: Repo, owner: string, b: number | 'person' | undefined): Promise<string | Result> {
   if (typeof b !== 'number') return 'person';
-  return (await repo.agents(owner)).some((a) => a.id === b) ? `agent:${b}` : bad(`by: you have no agent ${b}`);
+  return (await repo.agents(owner, true)).some((a) => a.id === b) ? `agent:${b}` : bad(`by: you have no agent ${b}`);
 }
 
 const changed = { status: 409, body: { error: 'the document changed since that version: read it again' } };
@@ -1097,7 +1422,7 @@ const noteId = (id: string) => {
 export async function getNotes(repo: Repo, owner: string, url: URL): Promise<Result> {
   const raw = url.searchParams.get('scope');
   if (!raw) return ok({ notes: await repo.notes(owner) });
-  const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+  const [projects, agents] = await Promise.all([repo.projects(owner, true), repo.agents(owner, true)]);
   const scope = noteScope(raw, projects, agents);
   if (typeof scope !== 'string') return bad(scope.error);
   return ok({ scope, notes: await repo.notes(owner, scope) });
@@ -1139,7 +1464,7 @@ export async function putNote(repo: Repo, owner: string, body: unknown): Promise
   if (d.id) target = { id: d.id };
   else {
     if (!d.scope || d.name === undefined) return bad('a write names a document: its id, or its scope and name');
-    const [projects, agents] = await Promise.all([repo.projects(owner), repo.agents(owner)]);
+    const [projects, agents] = await Promise.all([repo.projects(owner, true), repo.agents(owner, true)]);
     const scope = noteScope(d.scope, projects, agents);
     if (typeof scope !== 'string') return bad(scope.error);
     const name = noteName(d.name);

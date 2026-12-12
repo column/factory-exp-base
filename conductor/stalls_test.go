@@ -170,7 +170,7 @@ func stallWorld(t *testing.T) (*Conductor, *DevApp, *fakeSessions, *time.Time) {
 	f.sessions["lead-1"] = &fakeSession{status: "idle"}
 	dev.Do(context.Background(), "POST", "/api/requests/1/applied", []byte(`{}`)) // the lead exists already
 	now := time.Now()
-	c.now = func() time.Time { return now }
+	c.Now = func() time.Time { return now }
 	return c, dev, f, &now
 }
 
@@ -239,7 +239,7 @@ func TestStalledTurnIsTold(t *testing.T) {
 	tick(t, c)
 	tick(t, c)
 	// A restarted conductor reads what was told from the app.
-	c2 := &Conductor{Repo: c.Repo, State: c.State, App: c.App, Drive: c.Drive, Out: c.Out, JPow: c.JPow, now: c.now}
+	c2 := &Conductor{Repo: c.Repo, State: c.State, App: c.App, Drive: c.Drive, Out: c.Out, JPow: c.JPow, Now: c.Now}
 	tick(t, c2)
 	if n := len(stalledSent(f, "lead-1")); n != 1 {
 		t.Fatalf("told %d times", n)

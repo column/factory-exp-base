@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ const usage = `usage:
   conductor watch [-dev] [-repo DIR] [-state DIR] [-drive DURATION] [-every DURATION]
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor check [-repo DIR]
+  conductor mandate brief|gate
   conductor request [-state DIR] start <recipe> <task>
   conductor request [-state DIR] answer <run> <outcome> [note]
   conductor request [-state DIR] stop <run> [note]
@@ -36,6 +38,12 @@ exists only in a JPow session. With -dev the app is a file, <state>/app.json,
 check loads every recipe and agent role in -repo the way a tick reads them,
 lists them, and fails when one doesn't load.
 
+mandate runs a step of the daily mandate recipe, as its scripts do: brief
+prints the last day's interventions and the mandate's own recent PRs, and
+gate checks the PR the run opened. The conductor gives script turns what they
+need in FACTORY_CONDUCTOR, FACTORY_REPO_DIR, FACTORY_STATE and FACTORY_DEV.
+gate exits 1 when the run broke a rule, and both exit 2 when they can't look.
+
 watch does a tick's work every few seconds until it is stopped, so answers
 and stops apply within seconds. scripts/conductor-tick.sh keeps one running.
 
@@ -47,9 +55,22 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "conductor:", err)
+		var ee exitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.code)
+		}
 		os.Exit(1)
 	}
 }
+
+// exitError is an error that exits with its own status.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string { return e.err.Error() }
+func (e exitError) Unwrap() error { return e.err }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
@@ -74,6 +95,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if cmd == "request" {
 		*dev = true
+	}
+	if cmd == "mandate" {
+		// A script turn of the conductor that started it: the same repo,
+		// state and app.
+		*repo, *state = cmp.Or(*repo, os.Getenv("FACTORY_REPO_DIR")), cmp.Or(*state, os.Getenv("FACTORY_STATE"))
+		*dev = *dev || os.Getenv("FACTORY_DEV") == "1"
 	}
 	if cmd == "check" {
 		// Only reads the repo: no app, no state.
@@ -102,14 +129,21 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		cfg.Tick = 10 * time.Minute
 	}
 	c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out,
-		Interval: cfg.Tick}
+		Interval: cfg.Tick, Config: cfg}
+	env, err := scriptEnv(*dev, *repo, *state)
+	if err != nil {
+		return err
+	}
+	c.ScriptEnv = env
 	if *engine != "" && !*dev && cfg.EngineRef == "main" && cfg.AppDeploy == "conductor" {
 		c.Engine, c.AppName, c.Exec = *engine, cfg.App, conductor.RunCommand
 	}
 	if !*dev {
-		c.JPow = &conductor.JPow{API: conductor.SessionsAPI(conductor.RunCommand), Person: cfg.Person}
+		c.JPow = &conductor.JPow{API: conductor.SessionsAPI(conductor.RunCommand), Person: cfg.Person,
+			Vars: map[string]string{"revert_window": conductor.RevertWindowText(cfg)}}
 		c.AppName = cfg.App
 		c.GH = conductor.RunCommand
+		c.NotifyChief = cfg.NotifyChief == "on"
 	}
 
 	switch cmd {
@@ -131,8 +165,61 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	case "request":
 		return request(ctx, devApp, app, fs.Args(), out)
+	case "mandate":
+		return mandate(ctx, app, cfg, fs.Args(), out)
 	}
 	return errors.New(usage)
+}
+
+// mandate runs a step of the mandate recipe in a script turn. The run's
+// workspace comes from the runner's LOOP_ variables, and the PR the agent
+// reported from $PR.
+func mandate(ctx context.Context, app conductor.App, cfg conductor.Config, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New(usage)
+	}
+	repo := os.Getenv("LOOP_REPO")
+	if repo == "" {
+		return exitError{2, errors.New("LOOP_REPO is not set: run this from the mandate recipe")}
+	}
+	var err error
+	switch args[0] {
+	case "brief":
+		b := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}
+		err = b.Write(ctx, out)
+	case "gate":
+		g := conductor.Gate{Exec: conductor.RunCommand, Repo: repo, Run: os.Getenv("LOOP_RUN"),
+			Branch: os.Getenv("LOOP_BRANCH"), PR: os.Getenv("PR")}
+		if err = g.Check(ctx, out); errors.Is(err, conductor.ErrGate) {
+			return exitError{1, err}
+		}
+	default:
+		return errors.New(usage)
+	}
+	if err != nil {
+		return exitError{2, err}
+	}
+	return nil
+}
+
+// scriptEnv tells script turns how to reach this conductor: its binary, and
+// the repo, state and app it runs with.
+func scriptEnv(dev bool, repo, state string) ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if repo, err = filepath.Abs(repo); err != nil {
+		return nil, err
+	}
+	if state, err = filepath.Abs(state); err != nil {
+		return nil, err
+	}
+	env := []string{"FACTORY_CONDUCTOR=" + exe, "FACTORY_REPO_DIR=" + repo, "FACTORY_STATE=" + state, "FACTORY_DEV="}
+	if dev {
+		env[len(env)-1] += "1"
+	}
+	return env, nil
 }
 
 // watch runs the watcher, and runs it again from the new binary when the

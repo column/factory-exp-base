@@ -33,6 +33,7 @@ type Runner struct {
 	Providers map[string]provider.Provider // by name; "shell" runs run: states
 	Out       io.Writer                    // progress lines
 	Effort    string                       // Begin records it in run_started
+	Name      string                       // the task's short name; Begin records it in run_started
 	// RetryDelay is the backoff unit between attempts of a failed agent turn.
 	RetryDelay time.Duration
 	// Go, when set, may take a turn's start off the drive. It is called once
@@ -66,9 +67,9 @@ func (r *Runner) Begin(ctx context.Context, task string, ws provider.Workspace) 
 	}
 	return r.locked(ctx, func(d *drive) error {
 		if len(d.events) > 0 {
-			return fmt.Errorf("run %s already started", r.ID)
+			return fmt.Errorf("run %s: %w", r.ID, ErrStarted)
 		}
-		return d.emit(&Event{Type: RunStarted, Task: task, Recipe: r.Recipe.Name, Effort: r.Effort, Workspace: &ws})
+		return d.emit(&Event{Type: RunStarted, Task: task, Name: r.Name, Recipe: r.Recipe.Name, Effort: r.Effort, Workspace: &ws})
 	})
 }
 
@@ -525,6 +526,10 @@ func (d *drive) handoff(turn int, st recipe.State, timeout time.Duration) provid
 	}
 	role := d.Recipe.Roles[st.Actor]
 	in.Role, in.Prompt, in.Access = st.Actor, role.PromptText, role.Access
+	in.Agent = provider.AgentConfig{Agent: role.Agent, Provider: role.ModelProvider, EffortLevel: role.Effort, FastMode: role.Fast}
+	if role.Model != nil {
+		in.Agent.Model = strings.TrimSpace(*role.Model)
+	}
 	in.Outcomes = append(st.Outcomes(), recipe.Stuck)
 	for i, e := range h[since:] {
 		switch {

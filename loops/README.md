@@ -54,6 +54,22 @@ from the design (a Claude builder and a read-only Codex reviewer, gated by
 | `codex` | `codex exec --output-schema` | `-s read-only`; on resume `-c sandbox_mode="read-only"` | `-s workspace-write` |
 | `human` | built in: the run waits until `loop answer` | | |
 
+A role for the conductor's `jpow` provider may also pick its session's agent:
+
+| Field | Value |
+| --- | --- |
+| `agent` | `claude-code` or `codex` |
+| `model` | the model's id, such as `claude-fable-5-1`; not empty |
+| `effort` | the agent's effort level, such as `high` |
+| `model_provider` | `openai`, `openrouter`, `fireworks` or `baseten` |
+| `fast` | `true` or `false` |
+
+Each is optional; one left out takes the platform's default. The field is
+`model_provider` because `provider` already names the turn's provider. A
+`codex` agent can't take a `claude-*` model, nor `claude-code` a `gpt-*`
+model or `openrouter`, and the loader says so, as it does for these fields
+on a role with any other provider.
+
 After a write turn the provider commits what the agent left in the worktree
 (`loop: turn <n> (<state>)`), so the next hand-off can name the head commit.
 A read turn gets the branch diff (base to head) in its prompt.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -42,6 +43,14 @@ type Role struct {
 	Provider string `yaml:"provider"`
 	Access   string `yaml:"access"` // read (default) or write
 	Resume   bool   `yaml:"resume"`
+
+	// The session's agent config, for the jpow provider. Each is optional:
+	// one left out takes the platform's default.
+	Agent         string  `yaml:"agent"`          // claude-code or codex
+	Model         *string `yaml:"model"`          // such as claude-fable-5-1
+	Effort        string  `yaml:"effort"`         // the agent's effort level
+	ModelProvider string  `yaml:"model_provider"` // openai, openrouter, fireworks or baseten
+	Fast          *bool   `yaml:"fast"`
 
 	// PromptText is the content of the Prompt file.
 	PromptText string `yaml:"-"`
@@ -147,6 +156,9 @@ func (r *Recipe) validate() error {
 		if role.Prompt == "" || !filepath.IsLocal(role.Prompt) {
 			return fmt.Errorf("role %s: prompt must be a file next to the recipe", name)
 		}
+		if err := role.validateConfig(); err != nil {
+			return fmt.Errorf("role %s: %w", name, err)
+		}
 		switch role.Access {
 		case "":
 			role.Access = "read"
@@ -162,6 +174,42 @@ func (r *Recipe) validate() error {
 		}
 	}
 	return r.checkCycles()
+}
+
+var (
+	agents         = []string{"claude-code", "codex"}
+	modelProviders = []string{"openai", "openrouter", "fireworks", "baseten"}
+)
+
+// validateConfig checks a role's agent config, so a typo fails `conductor
+// check` rather than a session.
+func (role Role) validateConfig() error {
+	model := ""
+	if role.Model != nil {
+		model = strings.TrimSpace(*role.Model)
+		if model == "" {
+			return fmt.Errorf("model is empty")
+		}
+	}
+	set := role.Agent != "" || role.Model != nil || role.Effort != "" || role.ModelProvider != "" || role.Fast != nil
+	if set && role.Provider != "jpow" {
+		return fmt.Errorf("agent, model, effort, model_provider and fast need provider jpow")
+	}
+	if role.Agent != "" && !slices.Contains(agents, role.Agent) {
+		return fmt.Errorf("agent must be one of %v", agents)
+	}
+	if role.ModelProvider != "" && !slices.Contains(modelProviders, role.ModelProvider) {
+		return fmt.Errorf("model_provider must be one of %v", modelProviders)
+	}
+	switch {
+	case role.Agent == "codex" && strings.HasPrefix(model, "claude-"):
+		return fmt.Errorf("agent codex can't run model %s", model)
+	case role.Agent == "claude-code" && strings.HasPrefix(model, "gpt-"):
+		return fmt.Errorf("agent claude-code can't run model %s", model)
+	case role.Agent == "claude-code" && role.ModelProvider == "openrouter":
+		return fmt.Errorf("agent claude-code can't use model_provider openrouter")
+	}
+	return nil
 }
 
 func (r *Recipe) validateState(s State) error {
