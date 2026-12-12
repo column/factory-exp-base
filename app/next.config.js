@@ -6,6 +6,9 @@ const nextConfig = {
   // and warns on. Mark it external so the runtime resolves it from
   // node_modules in the standalone output instead.
   serverExternalPackages: ['pino'],
+  // The basePath inlined at build for client code (components/sw-register.tsx).
+  // Server code reads BASE_PATH at runtime, where it may be unset.
+  env: { NEXT_PUBLIC_BASE_PATH: process.env.BASE_PATH || '' },
   // public/sw.js sits at <basePath>/sw.js, so by default it may control only
   // <basePath>/. The manifest's scope is the bare basePath (no trailing
   // slash), so allow that. Sources here are basePath-relative.
