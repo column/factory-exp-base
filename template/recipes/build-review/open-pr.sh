@@ -51,11 +51,11 @@ if [ -z "$pr" ]; then
 	if [ -n "${LOOP_BASE:-}" ]; then
 		set -- "$@" --base "$LOOP_BASE"
 	fi
-	out=$(gh pr create "$@" 2>&1) || cant "$out"
+	out=$(gh pr create "$@" 2>&1) || cant "$out" # bot-write-ok: pr_author bot opens vibe-repo PRs; a failure goes to the builder
 	pr=$(echo "$out" | tail -n 1)
 	echo "opened $pr"
 elif [ -n "${PR_BODY:-}" ]; then
-	out=$(gh pr edit "$pr" --repo "$LOOP_REPO" --body "$PR_BODY" 2>&1) || cant "$out"
+	out=$(gh pr edit "$pr" --repo "$LOOP_REPO" --body "$PR_BODY" 2>&1) || cant "$out" # bot-write-ok: as above
 	echo "updated the body of $pr"
 fi
 echo "pr: $pr"

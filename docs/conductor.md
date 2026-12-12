@@ -79,6 +79,37 @@ write new recipes in the person's repo when none fits. `conductor check
 fails when one doesn't load, so a lead can check a recipe before merging
 it.
 
+`conductor canary -repo DIR [-recipes a,b]` goes further, for the recipes
+named (all without `-recipes`):
+
+- **One turn per role.** Each jpow role gets a new session with its
+  agent config, is sent "reply with the single word ok", and has 3 minutes
+  to reply (creating the session has the usual 5). A session that closes,
+  errors or replies anything else fails, with the session's text. The
+  Sessions API can't close a session, so the canary aborts it after and it
+  idles out.
+- **Outcome lint.** Every outcome a `run:` script can produce (its
+  `outcome: X` lines; exit 0 ok, 1 fail, 2 or more error) must be in the
+  state's `on:`. stuck and error are implicit only in a recipe with
+  `escalate:`: the runner sends them there, and without one it ends the
+  run failed.
+- **GitHub-write lint.** A `run:` script calling `gh pr
+  create|ready|merge|comment|edit`, or `gh api` with a non-GET method (or
+  fields, which make it POST, outside graphql), fails: the bot may only
+  push. Printed `factory-do:` lines are the agent's to run and don't count;
+  a line that must write says `# bot-write-ok: <reason>`, as open-pr.sh's
+  create and edit do.
+
+`vibe-check.sh` runs the canary on the merged checkout when the diff
+touches `recipes/**`, `template/recipes/**`, `agents/**` or
+`template/agents/**`, with `-repo` the directory holding them and
+`-recipes` the recipes touched; an `agents/<role>.md` change canaries each
+recipe with a role of that name. A failing canary fails the check (exit 1,
+back to the builder) with its output, so a recipe, prompt or model change
+can't merge until each changed role has taken one real turn. The
+conductor's own merge-time runs of `vibe-check.sh` (auto-merge and branch
+mode) get `FACTORY_CONDUCTOR` for it too.
+
 ## Questions go to the lead first
 
 When a task waits on a person and its project has a lead, the conductor
@@ -612,7 +643,8 @@ review requesting changes. In a vibe repo, build-review's `checks.sh` and
 vibe-build's `gate.sh` run `vibe-check.sh` instead: on the conductor's box
 it fails on a conflict, an unresolved thread, or `go test`, the app's `npm
 run check` or `next build` on the PR merged onto its base, each run when
-the PR touches it. Without go or node it escalates; it never passes
+the PR touches it, and `conductor canary` on a recipe or agents/ change
+(see Agents). Without go or node it escalates; it never passes
 unchecked.
 
 Each tick's PR check also records a `pr_state` event (mergeable, checks,

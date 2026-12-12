@@ -150,9 +150,7 @@
         {
           "name": "reviewer",
           "provider": "jpow",
-          "access": "read",
-          "agent": "claude-code",
-          "model": "claude-fable-5-1"
+          "access": "read"
         }
       ]
     },
