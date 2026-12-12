@@ -9,7 +9,7 @@ import { PANELS } from '@/components/param-link';
 import { ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { Status } from '@/lib/brief';
-import { taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/view';
+import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/view';
 
 // FactoryTree is the person's factory as a hierarchy to explore: them and
 // their chief of staff at the root, then each project with its lead, its
@@ -160,18 +160,23 @@ const FOLDS = 'factory-tree-folds';
 
 // ancestors are the nodes to unfold to show what the params select: a
 // task's agent (?turn=) under its task, a task (?run=) under its project,
-// and a project or agent under the root.
+// and its project's done fold if it finished, and a project or agent under
+// the root.
 function ancestors(tree: Tree, params: URLSearchParams): string[] {
   const turn = params.get('turn');
   const id = turn ?? params.get('run');
   const p = id ? tree.projects.find((p) => p.tasks.some((t) => t.run_id === id)) : undefined;
-  if (p) return ['root', `p:${p.effort}`, ...(turn ? [`t:${turn}`] : [])];
+  if (p) {
+    const done = foldTasks(p.tasks).done.some((t) => t.run_id === id);
+    return ['root', `p:${p.effort}`, ...(done ? [`d:${p.effort}`] : []), ...(turn ? [`t:${turn}`] : [])];
+  }
   return params.get('proj') || params.get('agent') ? ['root'] : [];
 }
 
 function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n: NodeProps) => React.ReactNode; now: Date }) {
   const key = `p:${p.effort}`;
   const busy = p.tasks.some((t) => t.dot);
+  const { live, done } = foldTasks(p.tasks);
   return node({
     id: key,
     dot: p.dot,
@@ -193,7 +198,19 @@ function ProjectNode({ project: p, node, now }: { project: TreeProject; node: (n
     ) : null,
     meta: p.tasks.length ? `${p.tasks.length} ${p.tasks.length === 1 ? 'task' : 'tasks'}` : 'no tasks',
     children: p.tasks.length
-      ? p.tasks.map((t) => <TaskNode key={t.run_id} task={t} node={node} now={now} />)
+      ? [
+          ...live.map((t) => <TaskNode key={t.run_id} task={t} node={node} now={now} />),
+          ...(done.length
+            ? [
+                node({
+                  id: `d:${p.effort}`,
+                  dot: done.some((t) => t.dot === 'failed') ? 'failed' : undefined,
+                  label: <span className="text-muted-foreground">done ({done.length})</span>,
+                  children: done.map((t) => <TaskNode key={t.run_id} task={t} node={node} now={now} />),
+                }),
+              ]
+            : []),
+        ]
       : null,
     after: p.older ? (
       <p className="py-1 pl-7 text-paragraph-sm text-muted-foreground">
@@ -315,7 +332,7 @@ function Node({
             <StatusText status={status} />
           </Link>
         ) : (
-          <span data-node tabIndex={0} className={rowLink(false, 'min-w-0 flex-1')}>
+          <span data-node tabIndex={0} onClick={has ? () => fold(id, !expanded) : undefined} className={rowLink(false, 'min-w-0 flex-1')}>
             <span className={`flex min-w-0 items-center gap-1.5 ${status ? 'max-w-[55%] shrink-0' : ''}`}>{label}</span>
             <StatusText status={status} />
           </span>
