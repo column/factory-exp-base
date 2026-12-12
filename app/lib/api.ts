@@ -1293,7 +1293,10 @@ export async function getTree(repo: Repo, owner: string, now = new Date()): Prom
 // runs don't come back as an effort of their own. GET /api/runs and
 // /api/events still have them.
 export function unretired(all: Project[], runs: Run[]): { projects: Project[]; runs: Run[] } {
-  const retired = new Set(all.filter((p) => p.retired_at).map((p) => p.name));
+  // By name, or by id unless a live project goes by it, so no retired
+  // project's run lands in another lane.
+  const live = new Set(all.filter((p) => !p.retired_at).map((p) => p.name));
+  const retired = new Set(all.filter((p) => p.retired_at).flatMap((p) => [p.name, String(p.id)]).filter((e) => !live.has(e)));
   return { projects: all.filter((p) => !p.retired_at), runs: runs.filter((r) => !retired.has(r.effort)) };
 }
 
