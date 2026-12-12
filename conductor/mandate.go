@@ -1,6 +1,8 @@
 package conductor
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,11 +33,19 @@ import (
 // never gets two: a pass that finds the run's events in the app starts
 // nothing, and two passes racing to start it (a tick and the watcher, or two
 // boxes) both append its first event, where the app's unique (run, seq) lets
-// only one through. Its runs are filed under no project: the person, not a
-// lead, answers when it waits, since a lead answering for the mandate would
-// be the factory grading its own change, and a lead's answer doesn't count as
-// an intervention.
+// only one through. Its runs are filed under no project: the person answers
+// when it waits, unless factory.yaml's mandate_lead_project names a project
+// whose lead gets its waits instead (see project).
 const mandateRecipe = "mandate"
+
+// project is the project whose lead a run's waits, stalls, endings and
+// merges go to: its own, or for the mandate, mandate_lead_project.
+func (c *Conductor) project(r Run) string {
+	if r.Effort == "" && strings.HasPrefix(r.ID, mandateRecipe+"-") {
+		return c.Config.MandateLeadProject
+	}
+	return r.Effort
+}
 
 // mandateWindow is how far back the mandate reads interventions.
 const mandateWindow = 24 * time.Hour
@@ -273,6 +283,8 @@ type Brief struct {
 	// Sessions reads the agents' sessions for the person's messages; without
 	// it the brief says they're unknown.
 	Sessions *Sessions
+	// GatherTimeout bounds each part of the brief; zero is gatherTimeout.
+	GatherTimeout time.Duration
 }
 
 // The agent's hand-off keeps a script's last 40 lines, so the brief stays
@@ -282,29 +294,85 @@ const (
 	briefPRs           = 6
 )
 
-// Write prints the brief. It fails only when the interventions can't be
-// read; without the mandate's PRs it says so and goes on.
+// gatherTimeout bounds each of the brief's gathers by default: the step's
+// own timeout is 10m, and a gather past this is skipped so the rest print.
+const gatherTimeout = 3 * time.Minute
+
+// gather is one part of the brief, printed under its name's skip line if it
+// runs too long.
+type gather struct {
+	name string
+	run  func(ctx context.Context, out io.Writer)
+}
+
+// Write prints the brief. Its parts are read at once and printed in order;
+// one that fails or runs past its timeout says so, and the rest go on.
 func (b Brief) Write(ctx context.Context, out io.Writer) error {
 	weight := b.Config.closedPRWeight()
+	var gs []gather
+	// The headline, today's then yesterday's.
+	for i, day := range []string{"Today", "Yesterday"} {
+		end := b.Now.Add(-time.Duration(i) * mandateWindow)
+		gs = append(gs, gather{day + "'s attention", func(ctx context.Context, out io.Writer) {
+			a, err := b.attention(ctx, end.Add(-mandateWindow), end)
+			if err != nil {
+				fmt.Fprintf(out, "%s: attention unknown: %v\n", day, err)
+				return
+			}
+			fmt.Fprintf(out, "%s: attention %s. Merge lag (task end to merge): %s.\n", day, a, a.LagString())
+		}})
+	}
+	gs = append(gs,
+		gather{"Interventions", func(ctx context.Context, out io.Writer) { b.writeInterventions(ctx, out, weight) }},
+		gather{"Your PRs", func(ctx context.Context, out io.Writer) { b.writePRs(ctx, out, weight) }},
+		gather{"The retro's reading", b.writeRetro})
+	b.gatherAll(ctx, out, gs)
+	return nil
+}
+
+// gatherAll runs the gathers at once, each within the brief's gather
+// timeout, and prints their output in the order given.
+func (b Brief) gatherAll(ctx context.Context, out io.Writer, gs []gather) {
+	limit := cmp.Or(b.GatherTimeout, gatherTimeout)
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	done := make([]chan []byte, len(gs))
+	for i, g := range gs {
+		done[i] = make(chan []byte, 1)
+		go func() {
+			var buf bytes.Buffer
+			g.run(ctx, &buf)
+			done[i] <- buf.Bytes()
+		}()
+	}
+	for i, g := range gs {
+		select {
+		case got := <-done[i]:
+			out.Write(got)
+			continue
+		default:
+		}
+		select {
+		case got := <-done[i]:
+			out.Write(got)
+		case <-ctx.Done():
+			fmt.Fprintf(out, "%s: skipped, not read within %s.\n", g.name, limit)
+		}
+	}
+}
+
+// writeInterventions prints the window's interventions and score.
+func (b Brief) writeInterventions(ctx context.Context, out io.Writer, weight int) {
+	p := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
 	since := b.Now.Add(-mandateWindow)
 	got, err := b.App.Interventions(ctx, since)
 	if err != nil {
-		return fmt.Errorf("read interventions: %w", err)
+		p("Interventions since %s: could not read them: %v", since.UTC().Format(time.RFC3339), err)
+		return
 	}
 	ivs := slices.DeleteFunc(got.Interventions, func(iv Intervention) bool { return !counts(iv) })
 	sort.SliceStable(ivs, func(i, j int) bool { return ivs[i].At.After(ivs[j].At) })
 	s := score(ivs, got.MergedPRs, weight)
-	p := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
-	// The headline, today's then yesterday's.
-	for i, day := range []string{"Today", "Yesterday"} {
-		end := b.Now.Add(-time.Duration(i) * mandateWindow)
-		a, err := b.attention(ctx, end.Add(-mandateWindow), end)
-		if err != nil {
-			p("%s: attention unknown: %v", day, err)
-			continue
-		}
-		p("%s: attention %s. Merge lag (task end to merge): %s.", day, a, a.LagString())
-	}
 	p("Interventions since %s (the last %s): %s.", since.UTC().Format(time.RFC3339), days(mandateWindow), s)
 	p("A closed PR weighs %d. Your own runs are left out, except a PR of yours that a person closed.", weight)
 	if len(ivs) > 0 {
@@ -325,9 +393,6 @@ func (b Brief) Write(ctx context.Context, out io.Writer) error {
 			p("- %s", ivLine(iv))
 		}
 	}
-	b.writePRs(ctx, out, weight)
-	b.writeRetro(ctx, out)
-	return nil
 }
 
 func ivLine(iv Intervention) string {

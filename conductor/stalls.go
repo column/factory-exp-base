@@ -181,7 +181,7 @@ func (c *Conductor) checkStalls(ctx context.Context, runs []Run) error {
 		}
 		key := r.ID + "/" + strconv.Itoa(t.Turn)
 		open[key] = true
-		if r.Effort == "" {
+		if c.project(r) == "" {
 			continue
 		}
 		found = append(found, &stall{run: r, turn: *t, ran: now.Sub(started)})
@@ -233,7 +233,7 @@ func (c *Conductor) checkStalls(ctx context.Context, runs []Run) error {
 			}
 			agentsRead = true
 		}
-		lead := c.leadOf(agents, s.run.Effort)
+		lead := c.leadOf(agents, c.project(s.run))
 		if lead == nil {
 			continue
 		}
@@ -479,7 +479,7 @@ func (c *Conductor) stalledMessage(s *stall, now time.Time) string {
 		}
 	}
 	p("factory-stalled: %s/%d\n\n", r.ID, t.Turn)
-	p("A task in your project %s looks stuck inside a turn: %s. Look at the worker's session, then nudge it, or stop the task and start it again with a better one. Don't sleep-wait on it.\n\n", r.Effort, strings.Join(why, ", and "))
+	p("A task in your project %s looks stuck inside a turn: %s. Look at the worker's session, then nudge it, or stop the task and start it again with a better one. Don't sleep-wait on it.\n\n", c.project(r), strings.Join(why, ", and "))
 	title := r.ID
 	if r.Name != "" {
 		title += " (" + r.Name + ")"

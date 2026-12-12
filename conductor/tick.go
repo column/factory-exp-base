@@ -59,6 +59,10 @@ type Config struct {
 	// MandateErr says why Mandate didn't parse. The mandate is then off,
 	// and everything else goes on.
 	MandateErr error `yaml:"-"`
+	// MandateLeadProject is the project whose lead gets the mandate's
+	// waits, stalls, endings and merge hand-offs, as if the mandate were
+	// filed under it. Empty (the default) leaves them with the person.
+	MandateLeadProject string `yaml:"mandate_lead_project"`
 	// VibeRepos are the factory's own repos (owner/name): the conductor
 	// opens their task PRs as its own GitHub identity, and their checks run
 	// on the conductor's box (vibe-check.sh). Every other repo is serious:

@@ -241,7 +241,7 @@ func (c *Conductor) handOff(ctx context.Context, r Run, runs []Run, head, base, 
 		return err
 	}
 	session := ""
-	if lead := c.leadOf(agents, r.Effort); lead != nil && c.JPow != nil {
+	if lead := c.leadOf(agents, c.project(r)); lead != nil && c.JPow != nil {
 		msg := fmt.Sprintf("factory-merge: task %s (%s) can't merge: the bot may not push to %s main. Its branch %s is green merged into main; merge it as you.\n\n"+
 			"Task: %s\nLink: %s\nCompare: https://github.com/%s/compare/main...%s\n\n```\n"+
 			"git fetch origin main %s\ngit checkout -B main origin/main\ngit merge --no-ff origin/%s -m \"Merge task %s (%s)\" -m \"Factory-Run: %s\"\n"+
