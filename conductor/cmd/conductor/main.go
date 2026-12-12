@@ -148,6 +148,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		c.AppName = cfg.App
 		c.GH = conductor.RunCommand
 		c.NotifyChief = cfg.NotifyChief == "on"
+		c.NowDoc = cfg.NowDoc == "on"
 	}
 
 	switch cmd {

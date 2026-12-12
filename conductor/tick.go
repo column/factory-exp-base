@@ -42,6 +42,9 @@ type Config struct {
 	// NotifyChief is whether each tick messages the chief of staff's
 	// session about what may need the person: "on" (the default) or "off".
 	NotifyChief string `yaml:"notify_chief"`
+	// NowDoc is whether each tick regenerates the notebook's factory/now
+	// doc (now.go): "on" (the default) or "off".
+	NowDoc string `yaml:"now_doc"`
 	// ChiefHeartbeat and ChiefHeartbeatNight are how long the chief of
 	// staff goes without a message before it gets a digest, by day and
 	// overnight: a duration or off (heartbeat.go). ChiefWakeCap is how many
@@ -106,6 +109,13 @@ func LoadConfig(repo string) (Config, error) {
 	default:
 		return c, fmt.Errorf("factory.yaml: notify_chief is %q; want on or off", c.NotifyChief)
 	}
+	switch c.NowDoc {
+	case "":
+		c.NowDoc = "on"
+	case "on", "off":
+	default:
+		return c, fmt.Errorf("factory.yaml: now_doc is %q; want on or off", c.NowDoc)
+	}
 	if _, err := parseEvery("chief_heartbeat", c.ChiefHeartbeat, chiefHeartbeat); err != nil {
 		return c, err
 	}
@@ -148,6 +158,8 @@ type Conductor struct {
 	// NotifyChief has each tick message the chief of staff's session about
 	// what may need the person (see notify.go).
 	NotifyChief bool
+	// NowDoc has each tick regenerate factory/now (see now.go).
+	NowDoc bool
 
 	// Config is the person's factory.yaml. Its mandate setting starts the
 	// daily mandate run.
@@ -205,6 +217,7 @@ func (c *Conductor) Tick(ctx context.Context) error {
 	held := c.updates(ctx)
 	err = errors.Join(held, err)
 	c.notifyChief(ctx, held)
+	c.writeNow(ctx)
 	if berr := c.beat(ctx, "tick", c.Interval, start, err); berr != nil {
 		err = errors.Join(err, fmt.Errorf("record the tick: %w", berr))
 	}

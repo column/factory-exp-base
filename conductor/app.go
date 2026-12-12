@@ -228,11 +228,12 @@ func (a App) AddAsk(ctx context.Context, ask Ask) error {
 
 // Note is a notebook document. Notes lists them without their bodies.
 type Note struct {
-	ID      int64  `json:"id"`
-	Scope   string `json:"scope"`
-	Name    string `json:"name"`
-	Version int    `json:"version"`
-	Body    string `json:"body,omitempty"`
+	ID      int64     `json:"id"`
+	Scope   string    `json:"scope"`
+	Name    string    `json:"name"`
+	Version int       `json:"version"`
+	Body    string    `json:"body,omitempty"`
+	Updated time.Time `json:"updated_at,omitzero"`
 }
 
 // Notes lists the documents in a notebook scope.
