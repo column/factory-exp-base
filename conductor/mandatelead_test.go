@@ -96,5 +96,18 @@ func TestMandateStallToLead(t *testing.T) {
 		if !set && len(got) != 0 {
 			t.Fatalf("unset: told %q", got)
 		}
+		// A stall the lead doesn't clear reaches the chief, as a task's does.
+		*now = now.Add(stallClear + time.Minute)
+		runs, err := c.App.Runs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := c.stallItems(context.Background(), runs)
+		if set && (len(items) != 1 || !strings.Contains(items[0].line, "its lead hasn't cleared it")) {
+			t.Fatalf("set: stall items %+v", items)
+		}
+		if !set && len(items) != 0 {
+			t.Fatalf("unset: stall items %+v", items)
+		}
 	}
 }

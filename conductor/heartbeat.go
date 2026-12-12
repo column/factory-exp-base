@@ -119,7 +119,7 @@ func (c *Conductor) stallItems(ctx context.Context, runs []Run) []notice {
 	var items []notice
 	for _, r := range runs {
 		t := r.Turn
-		if r.Status != "running" || t == nil || t.Status != "running" || r.Effort == "" {
+		if r.Status != "running" || t == nil || t.Status != "running" || c.project(r) == "" {
 			continue
 		}
 		events, err := c.App.Events(ctx, r.ID)
