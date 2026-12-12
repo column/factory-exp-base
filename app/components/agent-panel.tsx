@@ -70,7 +70,7 @@ export function AgentPanel({
             value: 'chat',
             label: 'Chat',
             body: url ? (
-              <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1 p-4" />
+              <AgentFrame key={url} href={url} title={name} fill className="min-h-0 flex-1" />
             ) : (
               <p className="p-4 text-paragraph-sm text-muted-foreground">Its chat shows here once the factory has started its session.</p>
             ),
