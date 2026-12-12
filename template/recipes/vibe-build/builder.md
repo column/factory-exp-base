@@ -19,6 +19,10 @@ Read the factory notebook doc `working-with-charles` before you act (`internalap
   fields instead of `pr` (pr_body again only when it should change).
   Everywhere else, commit normally, keep the Factory-Run trailer, and
   open the draft PR yourself.
+- If the open-pr step's output in your hand-off starts with `open-pr:`,
+  the bot couldn't open the PR: open the draft PR yourself with gh, using
+  your pr_title and pr_body, report its URL as `pr` without pr_title or
+  pr_body, and do nothing else this turn.
 - Never request reviewers, assign, or @-mention anyone on a PR.
 - Check only what you touch: run the one test file or type check that
   covers your change, if there is one. Skip full builds, full test suites

@@ -62,6 +62,9 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 			p("### %s: `%s`, outcome %s\n\nLast lines of its output:\n\n```\n%s\n```\n\n", s.State, s.Command, s.Outcome, strings.TrimSpace(s.Tail))
 		}
 	}
+	if n := len(in.Scripts); n > 0 && openPRFailed(in.Scripts[n-1].Tail) {
+		p("## Open the PR yourself\n\nThe factory's bot couldn't open the pull request. Open it as a draft yourself with gh, using your pr_title and pr_body, then report its URL as \"pr\" and leave out pr_title and pr_body. Do nothing else this turn: the next open-pr pass finds your PR.\n\n")
+	}
 	if in.Note != "" {
 		from := person
 		if in.NoteBy != "" {
@@ -88,6 +91,17 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 	p("- Add other string fields when your instructions ask for them, such as \"pr\" with the pull request's URL.\n")
 	p("- Without that line, or with another outcome, the turn counts as an error.\n")
 	return b.String()
+}
+
+// openPRFailed reports whether a script's output carries open-pr.sh's
+// "open-pr:" line, which it prints when the bot can't open or update the PR.
+func openPRFailed(tail string) bool {
+	for _, l := range strings.Split(tail, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "open-pr:") {
+			return true
+		}
+	}
+	return false
 }
 
 func fields(f map[string]string) string {

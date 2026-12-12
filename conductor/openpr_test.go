@@ -12,15 +12,17 @@ import (
 )
 
 // fakeGHScript logs each call to $FIXTURES/calls and answers pr list with
-// $FIXTURES/list, pr create with a new PR's URL (or fails when
-// $FIXTURES/deny exists), and pr view the way gate.sh needs.
+// $FIXTURES/list (or fails when $LIST_FAIL is set), pr create with
+// a new PR's URL and pr edit with nothing (both fail when $FIXTURES/deny
+// exists), and pr view the way gate.sh needs.
 const fakeGHScript = `#!/bin/sh
 echo "$*" >> "$FIXTURES/calls"
 case "$1 $2" in
-"pr list") cat "$FIXTURES/list" 2>/dev/null; exit 0 ;;
+"pr list") [ -n "${LIST_FAIL:-}" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+	cat "$FIXTURES/list" 2>/dev/null; exit 0 ;;
 "pr create") [ -e "$FIXTURES/deny" ] && { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
 	echo "Creating draft pull request"; echo "https://github.com/column/factory-exp-base/pull/9" ;;
-"pr edit") ;;
+"pr edit") if [ -e "$FIXTURES/deny" ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi ;;
 "pr view") echo "OPEN true 12" ;;
 *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
@@ -74,7 +76,11 @@ func TestOpenPRScript(t *testing.T) {
 		{name: "opens the draft", env: []string{bots, "PR_TITLE=Add x", "PR_BODY=Why x"},
 			pr: "https://github.com/column/factory-exp-base/pull/9", calls: list + "|" + create},
 		{name: "no title", env: []string{bots}, code: 1, calls: list},
-		{name: "no grant", env: []string{bots, "PR_TITLE=Add x", "PR_BODY=Why x"}, deny: true, code: 2, calls: list + "|" + create},
+		{name: "no grant", env: []string{bots, "PR_TITLE=Add x", "PR_BODY=Why x"}, deny: true, code: 1, calls: list + "|" + create},
+		// The fix turn opened the PR as the person and dropped pr_title and pr_body.
+		{name: "finds the person's PR", list: open, env: []string{bots, "PR=" + open}, deny: true, pr: open, calls: list},
+		{name: "no grant to edit", list: open, env: []string{bots, "PR_BODY=New"}, deny: true, code: 1,
+			calls: list + "|pr edit " + open + " --repo column/factory-exp-base --body New"},
 		{name: "updates the body", list: open, env: []string{bots, "PR_BODY=New"}, pr: open,
 			calls: list + "|pr edit " + open + " --repo column/factory-exp-base --body New"},
 		{name: "leaves the body", list: open, env: []string{bots, "PR_TITLE=Add x"}, pr: open, calls: list},
@@ -100,6 +106,16 @@ func TestOpenPRScript(t *testing.T) {
 				t.Fatalf("gh calls\n%s\nwant\n%s", got, c.calls)
 			}
 		})
+	}
+	// A failed create sends the builder back with one line naming gh's error.
+	code, out, _ := runScript(t, "build-review/open-pr.sh", "", true, bots, "PR_TITLE=Add x")
+	want := "open-pr: the bot couldn't open the PR (HTTP 403: Resource not accessible by integration); open the draft PR yourself with gh as the person, using your pr_title and pr_body, then report the PR URL as pr and omit pr_title/pr_body"
+	if code != 1 || strings.TrimSpace(out) != want {
+		t.Fatalf("no grant: exit %d\n%s", code, out)
+	}
+	// Only a failed read of GitHub escalates.
+	if code, out, _ := runScript(t, "build-review/open-pr.sh", "", false, bots, "PR_TITLE=Add x", "LIST_FAIL=1"); code != 2 {
+		t.Fatalf("list fails: exit %d\n%s", code, out)
 	}
 	// vibe-build runs the same script.
 	a, _ := os.ReadFile("../template/recipes/build-review/open-pr.sh")
@@ -174,5 +190,21 @@ func TestHandoffPRAuthor(t *testing.T) {
 		!strings.Contains(person, "- Open the pull request in column/factory-exp-base") ||
 		!strings.Contains(person, "keep the Factory-Run trailer, and\n  open the draft PR yourself") {
 		t.Fatalf("person hand-off:\n%s", person)
+	}
+}
+
+// After open-pr's "open-pr:" line, the fix turn's hand-off tells the
+// builder to open the PR itself and do nothing else.
+func TestHandoffOpenPRFailed(t *testing.T) {
+	in := provider.Handoff{Run: "r1", Role: "builder", Access: "write", Outcomes: []string{"done"},
+		Workspace: provider.Workspace{Repo: "column/factory-exp-base", Branch: "factory/r1"},
+		Scripts: []provider.ScriptRun{{State: "open-pr", Outcome: "fail",
+			Tail: "open-pr: the bot couldn't open the PR (HTTP 403); open the draft PR yourself"}}}
+	if got := Handoff(in, "m", "Charles Yu", nil, nil); !strings.Contains(got, "## Open the PR yourself") {
+		t.Fatalf("hand-off after open-pr failed:\n%s", got)
+	}
+	in.Scripts[0].Tail = "no open PR for factory/r1, and the builder reported no pr_title"
+	if got := Handoff(in, "m", "Charles Yu", nil, nil); strings.Contains(got, "## Open the PR yourself") {
+		t.Fatalf("hand-off after another failure:\n%s", got)
 	}
 }
