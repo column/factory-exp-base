@@ -445,6 +445,14 @@ const projectName = /^[\w][\w .&+-]{0,63}$/;
 
 export const repoPattern = /^[\w.-]+\/[\w.-]+$/;
 
+// branchPattern is a base branch a start may name: no leading '-', no '..'
+// or '//', no part that starts with '.' or ends with '.lock', and no '/' or
+// '.' at the end. conductor/tick.go checks the same.
+export const branchPattern = /^(?!.*(\.\.|\/\/|\/\.|\.lock(\/|$)))\w[\w./-]{0,199}(?<![./])$/;
+
+// A start may name its own repo, in the column org only.
+export const repoOrg = 'column';
+
 // projectInput checks a new project as the New project form sends it. The
 // name becomes each task's effort label; the repo is optional.
 export function projectInput(
@@ -948,6 +956,8 @@ const startBody = z.object({
   task: z.string().trim().min(1).max(4000),
   name: z.string().trim().max(64).optional(),
   project: z.string().max(64).optional(),
+  repo: z.string().trim().max(200).optional(),
+  base: z.string().trim().max(200).optional(),
   by: z.literal(LEAD).optional(),
 });
 
@@ -967,15 +977,26 @@ const stopBody = z.object({
   by: z.literal(LEAD).optional(),
 });
 
+// startRepo checks a start's repo, its own or else its project's, and its
+// base branch. An empty base means the repo's default branch.
+export function startRepo(repo = '', base = ''): { repo: string; base: string } | string {
+  const named = repo;
+  repo = repo.replace(/^https:\/\/github\.com\//, '').replace(/\/$/, '');
+  if ((named && !repo) || (repo && !repoPattern.test(repo))) return 'a repo is owner/name, such as column/column';
+  if (repo && repo.split('/')[0].toLowerCase() !== repoOrg) return `a task can only work in a repo in the ${repoOrg} org, not ${repo}`;
+  if (base && !branchPattern.test(base)) return 'a base is a branch name, without .. or a leading -';
+  return { repo, base };
+}
+
 // POST /api/requests: a request from outside the pages, such as a project's
 // lead's. A decide settles a decision doc (see postDecide). A stop ends a
 // task that hasn't ended. A start runs a recipe on a task, filed under a
-// project and in its repo, and returns the new task's id, name and link. Its
-// name is the one given, which must be free in the project (409), or else
-// one made from the task, with -2, -3 on until it is. An answer must answer
-// the wait the run is in now, with an outcome the step takes; the first
-// answer wins, so one is refused while another is pending or once the run
-// moved on.
+// project and in its repo, or in the repo and base it names, and returns the
+// new task's id, name and link. Its name is the one given, which must be free
+// in the project (409), or else one made from the task, with -2, -3 on until
+// it is. An answer must answer the wait the run is in now, with an outcome
+// the step takes; the first answer wins, so one is refused while another is
+// pending or once the run moved on.
 export async function postRequest(repo: Repo, owner: string, body: unknown, now = new Date()): Promise<Result> {
   if ((body as { kind?: unknown } | null)?.kind === 'decide') return postDecide(repo, owner, body);
   const stop = stopBody.safeParse(body);
@@ -1005,6 +1026,8 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
     const p = project ? projects.find((x) => x.name === project) : undefined;
     if (project && !p) return bad(`no project ${project}`);
     if (p?.retired_at) return { status: 409, body: { error: `project ${p.name} is retired: it takes no new tasks` } };
+    const where = startRepo(s.data.repo || (p?.repo ?? ''), s.data.base);
+    if (typeof where === 'string') return bad(where);
     const effort = p?.name ?? '';
     // ponytail: two starts at once can both take a free name. Add a unique
     // key if that happens.
@@ -1014,7 +1037,15 @@ export async function postRequest(repo: Repo, owner: string, body: unknown, now 
     }
     const name = given || uniqueName(nameFromTask(task), taken);
     const run_id = newRunId(now);
-    await repo.addRequest(owner, 'start', run_id, { recipe, task, name, effort, repo: p?.repo ?? '', ...(by ? { by } : {}) });
+    await repo.addRequest(owner, 'start', run_id, {
+      recipe,
+      task,
+      name,
+      effort,
+      repo: where.repo,
+      ...(where.base ? { base: where.base } : {}),
+      ...(by ? { by } : {}),
+    });
     return { status: 202, body: { ok: true, run_id, name, link: taskLink(name, effort) } };
   }
   const p = answerBody.safeParse(body);

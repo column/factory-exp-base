@@ -749,6 +749,55 @@ test('a lead starts a task in its project through the API', async () => {
   assert.deepEqual([q.kind, q.run_id, q.data], ['start', run_id, { recipe: 'heartbeat', task: 'say hello', name: 'say-hello', effort: 'docs', repo: 'column/factory-exp-cyu', by: 'lead' }]);
 });
 
+test('a start may name its own repo and base, in the column org only', async () => {
+  const repo = memRepo();
+  await repo.putRecipes('ann', fixture, []);
+  await repo.addProject('ann', 'docs', '', 'column/factory-exp-cyu');
+  const start = { kind: 'start', recipe: 'heartbeat', task: 'x', project: 'docs', by: 'lead' };
+  const data = async (body: object) => {
+    const r = await postRequest(repo, 'ann', { ...start, ...body });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    const { run_id } = r.body as { run_id: string };
+    return (await repo.pendingRequests('ann')).find((q) => q.run_id === run_id)!.data as Record<string, string>;
+  };
+
+  // Another repo and base, stored on the request; a GitHub URL is trimmed.
+  const other = await data({ repo: 'column/column', base: 'release/2026-12' });
+  assert.deepEqual([other.repo, other.base, other.effort], ['column/column', 'release/2026-12', 'docs']);
+  assert.equal((await data({ repo: ' https://github.com/column/factory-exp-base/ ' })).repo, 'column/factory-exp-base');
+  // Without them, the project's repo and its default branch.
+  const plain = await data({});
+  assert.deepEqual([plain.repo, plain.base], ['column/factory-exp-cyu', undefined]);
+  assert.deepEqual([(await data({ base: 'dev' })).repo, (await data({ base: 'feature/x.y_1' })).base], ['column/factory-exp-cyu', 'feature/x.y_1']);
+  // Without a project, only the repo named.
+  const bare = await data({ project: undefined, repo: 'Column/column' });
+  assert.deepEqual([bare.repo, bare.effort], ['Column/column', '']);
+
+  const refused = async (body: object, want: RegExp) => {
+    const r = await postRequest(repo, 'ann', { ...start, ...body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.match(JSON.stringify(r.body), want);
+  };
+  await refused({ repo: 'someone/column' }, /only work in a repo in the column org/);
+  await refused({ repo: 'column' }, /owner\/name/);
+  await refused({ repo: 'column/a/b' }, /owner\/name/);
+  for (const r of ['https://github.com/', '/']) await refused({ repo: r }, /owner\/name/); // not the project's repo, nor none
+  for (const base of ['-x', 'main..evil', 'a b', '../main', 'main/', 'main.', 'a//b', 'a/.b', 'x.lock', 'x.lock/y']) await refused({ base }, /a base is a branch name/);
+  // A project outside the org can't start tasks in its own repo either.
+  await repo.addProject('ann', 'elsewhere', '', 'someone/thing');
+  await refused({ project: 'elsewhere' }, /only work in a repo in the column org/);
+  assert.equal((await postRequest(repo, 'ann', { ...start, project: 'elsewhere', repo: 'column/column' })).status, 202);
+
+  // A name, a repo and a base together; the name is still unique in the
+  // project, and a retired project still takes no task, whatever its repo.
+  const named = await postRequest(repo, 'ann', { ...start, name: 'any-repo', repo: 'column/column', base: 'dev' });
+  assert.equal(named.status, 202);
+  assert.deepEqual([(named.body as { name: string }).name, (await data({ name: 'any-repo-2', repo: 'column/column' })).name], ['any-repo', 'any-repo-2']);
+  assert.equal((await postRequest(repo, 'ann', { ...start, name: 'any-repo', repo: 'column/column' })).status, 409);
+  await repo.retireProject('ann', (await repo.projects('ann')).find((x) => x.name === 'docs')!.id, new Date());
+  assert.equal((await postRequest(repo, 'ann', { ...start, repo: 'column/column', base: 'dev' })).status, 409);
+});
+
 test('the notebook: named documents under a scope, written by name or id, each version kept', async () => {
   const repo = memRepo();
   await repo.addProject('ann', 'Pay', 'Move ACH', null);

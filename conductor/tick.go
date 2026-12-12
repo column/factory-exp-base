@@ -359,6 +359,45 @@ var (
 	branchName = regexp.MustCompile(`^[\w][\w./-]{0,199}$`)
 )
 
+// repoOrg is the one GitHub org a task may work in. The app refuses others
+// too; the conductor checks again, since a request is data.
+const repoOrg = "column"
+
+// goodBranch is a branch name git takes, without a leading '-' that it
+// could read as an option. app/lib/api.ts checks the same.
+func goodBranch(b string) bool {
+	if !branchName.MatchString(b) || strings.HasSuffix(b, "/") || strings.HasSuffix(b, ".") {
+		return false
+	}
+	for _, bad := range []string{"..", "//", "/."} {
+		if strings.Contains(b, bad) {
+			return false
+		}
+	}
+	for _, part := range strings.Split(b, "/") {
+		if strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// checkWorkspace refuses a start's repo outside repoOrg, its own or its
+// project's, or a base branch git could read as an option or a range, or
+// would refuse. app/lib/api.ts checks the same.
+func checkWorkspace(repo, base string) error {
+	if repo != "" && !repoName.MatchString(repo) {
+		return fmt.Errorf("bad repo %q: want owner/name", repo)
+	}
+	if owner, _, _ := strings.Cut(repo, "/"); repo != "" && !strings.EqualFold(owner, repoOrg) {
+		return fmt.Errorf("repo %s is outside the %s org: a task can only work in a %s repo", repo, repoOrg, repoOrg)
+	}
+	if base != "" && !goodBranch(base) {
+		return fmt.Errorf("bad base branch %q", base)
+	}
+	return nil
+}
+
 // apply carries out one request. Each kind is safe to apply twice, since a
 // crash can come between applying a request and marking it applied.
 func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*recipe.Recipe) error {
@@ -400,11 +439,8 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 			return nil // started by an earlier tick
 		}
 		fmt.Fprintf(c.Out, "request %d: start %s as %s\n", req.ID, d.Recipe, req.RunID)
-		if d.Repo != "" && !repoName.MatchString(d.Repo) {
-			return fmt.Errorf("bad repo %q: want owner/name", d.Repo)
-		}
-		if d.Base != "" && !branchName.MatchString(d.Base) {
-			return fmt.Errorf("bad base branch %q", d.Base)
+		if err := checkWorkspace(d.Repo, d.Base); err != nil {
+			return err
 		}
 		if d.Name != "" && !taskName.MatchString(d.Name) {
 			return fmt.Errorf("bad task name %q", d.Name)

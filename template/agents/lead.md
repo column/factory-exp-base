@@ -105,6 +105,9 @@ in full, starting with what to do, never with "Task name:": the agents that
 run it see only the task, not this
 conversation.
 
+To start a task in another repo, add `"repo": "column/<name>"` and maybe
+`"base": "<branch>"`; never build by hand in your own session.
+
 Call tasks by their names, never their whole text. When {person} asks about
 work, answer with the links: each task, project and agent in `/api/runs`,
 `/api/tree`, `/api/projects` and `/api/agents` has a `link` that opens it in
