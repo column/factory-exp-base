@@ -92,9 +92,10 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 		return err
 	}
 	items = append(items, c.stallItems(ctx, runs)...)
+	// The new sources never hold back the notices: their failures are logged.
 	docs, err := c.openDocs(ctx)
 	if err != nil {
-		return err
+		fmt.Fprintf(c.Out, "%s tell the chief of staff about open docs: %v\n", stamp(), err)
 	}
 	items = append(items, docs...)
 	leads := c.leads(ctx, agents)
@@ -104,13 +105,17 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 			continue
 		}
 		full, err := c.App.Note(ctx, n.ID)
+		if err != nil && n.Name == chiefQueueDoc {
+			fmt.Fprintf(c.Out, "%s read %s: %v\n", stamp(), n.Name, err)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read %s: %w", n.Name, err)
 		}
 		if n.Name == chiefQueueDoc {
 			q, err := queueItems(full.Body, leads)
 			if err != nil {
-				return fmt.Errorf("%s in %s: %w", chiefQueueDoc, scope, err)
+				fmt.Fprintf(c.Out, "%s %s in %s: %v\n", stamp(), chiefQueueDoc, scope, err)
 			}
 			items = append(items, q...)
 			continue
@@ -164,10 +169,8 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 			// Never interrupt: the items wait, and the next tick folds them into one message.
 			doc.Busy++
 			doc.Sent = kept
-			if werr := c.putNotices(ctx, scope, doc, base); werr != nil {
-				fmt.Fprintf(c.Out, "%s %v\n", stamp(), werr)
-			}
-			return fmt.Errorf("its session %s is busy or closed; the %d new items wait for the next tick", chief.Session, len(fresh))
+			err := fmt.Errorf("its session %s is busy or closed; the %d new items wait for the next tick", chief.Session, len(fresh))
+			return errors.Join(err, c.putNotices(ctx, scope, doc, base))
 		}
 		if err != nil {
 			return fmt.Errorf("send %d new items: %w", len(fresh), err)

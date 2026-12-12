@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"factory/loops/runner"
 )
 
@@ -149,26 +151,24 @@ func (c *Conductor) openDocs(ctx context.Context) ([]notice, error) {
 			continue
 		}
 		link := "https://internalapps.column.com/" + c.appName() + "/?proj=" + id + "&tab=notebook"
-		items = append(items, notice{fmt.Sprintf("doc:%d:%d", n.ID, n.Version), fmt.Sprintf("Open: %s (version %d) in %s: %s", n.Name, n.Version, n.Scope, link)})
+		items = append(items, notice{fmt.Sprintf("doc:%d:%d", n.ID, full.Version), fmt.Sprintf("Open: %s (version %d) in %s: %s", n.Name, full.Version, n.Scope, link)})
 	}
 	return items, nil
 }
 
-// docStatus is the status in a document's front matter, if any.
+// docStatus is the status in a document's YAML front matter, if any.
 func docStatus(body string) string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
 	rest, ok := strings.CutPrefix(strings.TrimLeft(body, " \n"), "---\n")
 	if !ok {
 		return ""
 	}
-	for _, line := range strings.Split(rest, "\n") {
-		if strings.TrimSpace(line) == "---" {
-			break
-		}
-		if v, ok := strings.CutPrefix(line, "status:"); ok {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
+	front, _, ok := strings.Cut(rest, "\n---")
+	var fm struct{ Status string }
+	if !ok || yaml.Unmarshal([]byte(front), &fm) != nil {
+		return ""
 	}
-	return ""
+	return fm.Status
 }
 
 // queued is one message in the chief's queue doc: to is the lead's agent id.

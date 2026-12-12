@@ -3,6 +3,7 @@ package conductor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -336,5 +337,31 @@ func TestChiefHeartbeatSettings(t *testing.T) {
 		if night(at) != want {
 			t.Errorf("night(%v) = %v", at, !want)
 		}
+	}
+}
+
+func TestDocStatus(t *testing.T) {
+	for body, want := range map[string]string{
+		"---\nstatus: open\n---\n# x":              "open",
+		"---\r\nstatus: open # for now\r\n---\r\n": "open",
+		"---\nstatus: \"decided\"\n---\n":          "decided",
+		"---\nnested:\n  status: open\n---\n":      "",
+		"# x\nstatus: open\n":                      "",
+		"---\nstatus: open\n":                      "",
+	} {
+		if got := docStatus(body); got != want {
+			t.Errorf("docStatus(%q) = %q, want %q", body, got, want)
+		}
+	}
+}
+
+// A queue doc that doesn't parse is logged, and the rest still goes.
+func TestChiefBadQueue(t *testing.T) {
+	c, dev, f, _ := heartbeatWorld(t)
+	putNote(t, dev, "agent:1", chiefQueueDoc, `{"not": "a list"}`)
+	addRun(t, dev, "a", "first", "", waitAt("you")...)
+	notifyNow(t, c)
+	if got := told(f, "chief-1"); len(got) != 1 || !strings.Contains(got[0], "task a (first)") || !strings.Contains(fmt.Sprint(c.Out), "queue in agent:1") {
+		t.Fatalf("told %q\n%s", got, c.Out)
 	}
 }
