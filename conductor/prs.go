@@ -33,6 +33,7 @@ const (
 	evPRMerged     = "pr_merged"
 	evPRState      = "pr_state"
 	evBranchMerged = "branch_merged" // auto-merge merged a task's branch, with no PR
+	evMergeHandoff = "merge_handoff" // it couldn't push that merge: the lead has it
 )
 
 var prURL = regexp.MustCompile(`^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$`)
@@ -119,7 +120,10 @@ type prEvent struct {
 	Kind    string    `json:"kind,omitempty"` // an intervention's: hand_fix or closed_pr
 	SHA     string    `json:"sha,omitempty"`
 	PR      string    `json:"pr"`
-	Branch  string    `json:"branch,omitempty"` // a branch_merged's
+	Branch  string    `json:"branch,omitempty"` // a branch_merged's or merge_handoff's
+	Head    string    `json:"head,omitempty"`   // a merge_handoff's branch head
+	Base    string    `json:"base,omitempty"`   // and main's sha it merged onto
+	Reason  string    `json:"reason,omitempty"` // and the push's error
 	Detail  string    `json:"detail,omitempty"`
 	*PRGate           // a pr_state's
 }
@@ -127,7 +131,7 @@ type prEvent struct {
 // prCheckEvent reports whether an event is the PR check's, which the runner
 // and the answers it applies look past.
 func prCheckEvent(typ string) bool {
-	return typ == evIntervention || typ == evPRMerged || typ == evPRState || typ == evBranchMerged
+	return typ == evIntervention || typ == evPRMerged || typ == evPRState || typ == evBranchMerged || typ == evMergeHandoff
 }
 
 // checkPRs runs the PR check on every run with a GitHub PR the check hasn't

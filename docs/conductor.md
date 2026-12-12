@@ -695,8 +695,15 @@ GitHub. Serious repos are unchanged.
   on the same branch, whose text starts `factory-integrate: <run>`: merge
   origin/main in and pass the gates; auto-merge then merges it, and
   records the merge on both tasks. When that task fails or conflicts
-  again, or the checks fail, the lead gets one `factory-automerge:`
-  message per head.
+  again, or the checks fail, or a push fails twice, the lead gets one
+  `factory-automerge:` message per head.
+- When GitHub denies the bot the push (403, `Permission to … denied`,
+  `Authentication failed`, `Resource not accessible`), it doesn't retry or
+  fail the tick: it records `merge_handoff {branch, head, base, reason}`
+  and the lead gets one `factory-merge:` message per task, with the compare
+  link and the commands to make the same merge as a person. Later ticks
+  record `branch_merged` with the merge on main once the branch is gone
+  and its head is on main.
 - `GET /api/runs` has each task's `repo`, `branch`, `compare` (the branch
   against main, or the merge commit) and `merge_sha`; factory/now shows
   "merged <sha>" for them, and they never show as PR-ready.
