@@ -109,6 +109,47 @@ the lead answers, Needs you shows the task "with lead"; the person can
 answer at any time, and the first answer wins: the app refuses an answer
 while another is pending or once the task moved on.
 
+## Stalled turns go to the lead
+
+Nothing else wakes a lead for a task stuck inside a turn, so each pass
+looks at every running turn of a task with a project (`conductor/stalls.go`).
+A turn is stalled when either:
+
+- **time**: it has run past `max(15m, 2 × p90)` of its recipe step's turns
+  that completed in the last 30 days, or past 30m when the step has fewer
+  than 5 of them. The finished turns of ended runs are cached in
+  `stall-samples.json` in the state directory, and a step's limit for 10
+  minutes, so only the runs still open are read again.
+- **quiet**: its session's newest event (Sessions API, `created_at_ns`) is
+  10 minutes old while the turn still runs. Only sessions of running agent
+  turns are read, at most once a minute each; script steps stall only by
+  time.
+
+The project's lead gets one message per turn and kind, starting
+`factory-stalled: <task>/<turn>`: the task (id and name), the step and role
+(or the script), how long it has run against the step's normal, the session
+link and its last 5 events one line each, and what the lead can do: message
+the worker's session to nudge it (a session mid-turn refuses that with a
+409), or stop the task and start it again with a better one:
+
+```sh
+internalappsproxy-client --app factory-exp --data @- /api/requests <<'EOF'
+{"kind": "stop", "run_id": "...", "note": "why", "by": "lead"}
+EOF
+```
+
+A lead's stop ends the run with "stopped by the project's lead", which
+doesn't count as the person stepping in.
+
+Each stall is recorded in the run's events as `lead_stalled`: under the
+run's `drive.lock`, a pass appends it with outcome `telling` before it
+sends, so the app's unique (run, seq) lets one pass claim it across a tick,
+a watcher and a restart; then `told`, or `not_told` when the lead's session
+refused the message, and the next pass tries again. A busy lead is told on
+a later pass; a closed one isn't. The runner, the app's runs and the
+interventions skip these events. Runs with no project or no lead are left
+alone, and so are runs waiting on a person: only a running turn can stall.
+
 ## Agent turns
 
 A role with `provider: jpow` takes its turns in JPow sessions owned by the

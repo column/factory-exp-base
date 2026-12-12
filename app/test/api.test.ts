@@ -13,6 +13,7 @@ import {
   type Run,
   getEvents,
   getInterventions,
+  interventions,
   type Intervention,
   getRecipes,
   getSchema,
@@ -1012,4 +1013,35 @@ test('the PR check\'s events don\'t move a run: a waiting run stays waiting, an 
   const next = 'https://github.com/column/factory-exp-cyu/pull/8';
   await post(repo, 'ann', [ev(9, 'turn_finished', { turn: 2, result: { status: 'completed', fields: { pr: next } } }), ev(10, 'pr_merged', { pr })]);
   assert.deepEqual(pick(await runs(), 'pr', 'pr_state'), [{ pr: next }]);
+});
+
+test('a lead stops a task through the API, and its stop is not a step-in', async () => {
+  const repo = memRepo();
+  await post(repo, 'ann', heartbeat.slice(0, 7)); // waiting in you
+  const stop = { kind: 'stop', run_id: run, note: 'stuck on a flaky test', by: 'lead' };
+  assert.equal((await postRequest(repo, 'bob', stop)).status, 404, 'only the owner\'s tasks');
+  assert.equal((await postRequest(repo, 'ann', { ...stop, by: 'bob' })).status, 400);
+  assert.equal((await postRequest(repo, 'ann', stop)).status, 202);
+  assert.equal((await postRequest(repo, 'ann', stop)).status, 409, 'one stop at a time');
+  const [q] = await repo.pendingRequests('ann');
+  assert.deepEqual([q.kind, q.run_id, q.data], ['stop', run, { note: 'stuck on a flaky test', by: 'lead' }]);
+
+  const done = memRepo();
+  await post(done, 'ann', heartbeat);
+  assert.equal((await postRequest(done, 'ann', stop)).status, 409, 'an ended task');
+
+  const stopped = [
+    ...(heartbeat.slice(0, 7) as EventRow[]),
+    { run_id: run, seq: 8, type: 'run_ended', data: { time: '2099-01-01T00:00:00Z', end: 'cancelled', reason: 'stopped by the project\'s lead: stuck on a flaky test' } },
+  ];
+  assert.deepEqual(stepIns(stopped), []);
+  assert.deepEqual(interventions(stopped, new Date(0), new Date('2099-01-02T00:00:00Z')).interventions.filter((i) => i.kind === 'interrupt'), []);
+});
+
+test('telling the lead a turn stalled neither moves the run nor adds a step', () => {
+  const running = heartbeat.slice(0, 4) as EventRow[]; // mid-turn
+  const last = running.at(-1)!;
+  const told = { run_id: run, seq: last.seq + 1, type: 'lead_stalled', data: { time: '2099-01-01T00:00:00Z', turn: 1, reason: 'time', outcome: 'told' } };
+  assert.deepEqual(history([...running, told]), history(running));
+  assert.deepEqual(deriveRuns([...running, told]), deriveRuns(running));
 });

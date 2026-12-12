@@ -30,8 +30,11 @@ func SessionsAPI(run Exec) Sessions {
 // SessionEvent is one event of a session, as the API lists it.
 type SessionEvent struct {
 	ID           string `json:"event_id"`
+	CreatedAtNS  int64  `json:"created_at_ns,omitempty"`
 	Type         string `json:"type"`
 	Text         string `json:"text,omitempty"`
+	Title        string `json:"title,omitempty"`  // a tool call's
+	Status       string `json:"status,omitempty"` // a tool call's
 	StopReason   string `json:"stop_reason,omitempty"`
 	CancelReason string `json:"cancel_reason,omitempty"`
 }

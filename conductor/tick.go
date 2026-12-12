@@ -96,6 +96,9 @@ type Conductor struct {
 	closed map[string]bool // lead sessions found closed, which are never asked again
 	asked  map[string]bool // run/wait_seq the lead was asked about, as the app said or this process did
 
+	stalls stallCache       // what checkStalls knows of turns and steps (stalls.go)
+	now    func() time.Time // the clock checkStalls reads; time.Now when nil
+
 	quiet  bool   // print a run only when something happened in it
 	posted []byte // the recipe list as last posted
 
@@ -268,6 +271,9 @@ func (c *Conductor) pass(ctx context.Context, post bool) error {
 	if err := c.askLeads(ctx, runs); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.checkStalls(ctx, runs); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -357,6 +363,9 @@ func (c *Conductor) apply(ctx context.Context, req Request, recipes map[string]*
 		drive = func(ctx context.Context) (string, error) { return r.AnswerAs(ctx, d.By, d.Outcome, d.Note) }
 	case "stop":
 		reason := "stopped from the factory app"
+		if d.By == "lead" {
+			reason = leadStop
+		}
 		if d.Note != "" {
 			reason += ": " + d.Note
 		}

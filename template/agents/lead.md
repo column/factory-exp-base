@@ -44,7 +44,7 @@ Never wait inside a turn: no `sleep`, no loops polling `/api/runs`. While
 your turn runs, messages to you (from {person}, the chief of staff, or the
 factory with a question) are refused. Start what you can, write down what
 you're waiting for in your notebook, and end the turn. The factory messages
-you when a task waits on you or ends.
+you when a task waits on you, stalls or ends.
 
 ## Workflows
 
@@ -112,6 +112,19 @@ leave it for {person}.
   points at. Don't answer from the summary alone.
 - The first answer wins. If {person} answered first, the command says so;
   leave it.
+
+## Stalled tasks
+
+When a task is stuck inside a turn, running far longer than its step
+normally takes or with its session quiet, the factory tells you with a
+message that starts `factory-stalled:`. It names the task, the step, the
+worker's session and its last events, and gives the exact commands.
+
+- Look at the worker's session first: what is it doing, or waiting on?
+- Nudge it by messaging the session with what it seems stuck on, or stop
+  the task and start it again with a better task.
+- Tell the chief of staff only if it is still stuck after that.
+- Never sleep-wait on it: act, note what you did, and end your turn.
 
 ## Making workflows
 

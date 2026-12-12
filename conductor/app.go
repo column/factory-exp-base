@@ -84,8 +84,25 @@ type Run struct {
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 	PR      string `json:"pr,omitempty"`
-	PRState string `json:"pr_state,omitempty"` // merged or closed, once the PR check saw it
-	WaitSeq int    `json:"wait_seq,omitempty"` // the waiting event's seq, when waiting
+	PRState string `json:"pr_state,omitempty"`   // merged or closed, once the PR check saw it
+	WaitSeq int    `json:"wait_seq,omitempty"`   // the waiting event's seq, when waiting
+	Name    string `json:"name,omitempty"`       // the task's short name, when it has one
+	Updated string `json:"updated_at,omitempty"` // its last event's time, RFC 3339
+	// Turn is the turn running now, if any.
+	Turn *RunTurn `json:"turn,omitempty"`
+}
+
+// RunTurn is a run's turn as the app folds it.
+type RunTurn struct {
+	Turn     int    `json:"turn"`
+	State    string `json:"state"`
+	Role     string `json:"role,omitempty"` // none for a script
+	Provider string `json:"provider"`
+	Command  string `json:"command,omitempty"` // a script's
+	Session  string `json:"session,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Started  string `json:"started_at"` // RFC 3339
+	Status   string `json:"status"`     // starting, then running once its handle is logged
 }
 
 // eventRow is an event as the app stores it: data is the whole runner.Event.
