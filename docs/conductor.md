@@ -238,7 +238,7 @@ The recipe (`template/recipes/mandate/`) is three steps:
 
 The scripts call the conductor that runs them, `$FACTORY_CONDUCTOR mandate
 brief` and `gate`: every script turn gets `FACTORY_CONDUCTOR`,
-`FACTORY_REPO_DIR`, `FACTORY_STATE`, `FACTORY_DEV` and `FACTORY_BOT_REPOS`
+`FACTORY_REPO_DIR`, `FACTORY_STATE`, `FACTORY_DEV` and `FACTORY_VIBE_REPOS`
 (see "Factory PRs come from the bot"), and an agent's
 outcome fields never set `LOOP_` or `FACTORY_` variables, so an agent
 can't point the gate elsewhere. The rules live in the
@@ -489,18 +489,19 @@ health dot turns red and a red line under the Chief of staff page's header says 
 Worker sessions hold the person's GitHub token, so a PR a builder opens is
 theirs, and GitHub notifies them of every comment, review and merge on it.
 Script steps run on the conductor's box, as `jpow-column[bot]`. So in the
-repos factory.yaml's `bot_repos` lists (owner/name, checked when the
-config loads; the template lists the factory and engine repos), the bot
-opens task PRs:
+repos factory.yaml's `vibe_repos` lists (owner/name, checked when the
+config loads; the template lists the factory and engine repos; `bot_repos`
+is its old name, read for one release), the bot opens task PRs:
 
 - The builder commits as `jpow-column[bot]`, keeping the `Factory-Run`
   trailer and adding `Co-authored-by:` the person, pushes the branch, and
   reports `pr_title` and `pr_body` instead of `pr`. Builders see the list
-  as `{bot_repos}` in their prompt, and in those repos the hand-off leaves
+  as `{vibe_repos}` in their prompt, and in those repos the hand-off leaves
   opening the PR to the role's instructions (the mandate still opens its
   own).
 - The recipes' `open-pr` step (`open-pr.sh`, after `build` and `fix` in
-  build-review and vibe-build) gets the list as `FACTORY_BOT_REPOS`. In a
+  build-review and vibe-build) gets the list as `FACTORY_VIBE_REPOS` (and
+  `FACTORY_BOT_REPOS`, its old name). In a
   listed repo it opens the draft PR for `$LOOP_BRANCH` with `gh pr create
   --draft`, or updates the open one's body when the builder sent a new
   one. A gh failure, such as the bot lacking `pull_requests: write`,
@@ -510,6 +511,26 @@ opens task PRs:
 - A script that passes with a last line `pr: <url>` sets the run's PR, as
   an agent's `pr` field does. `checks.sh` and `gate.sh` find the PR by
   `$LOOP_BRANCH` when the builder reported none.
+
+## Ready means green and conflict-free
+
+Every repo outside `vibe_repos` is serious. Its build-review `checks.sh`
+waits for every GitHub check on the PR's head, required or not, and fails
+on any failure; then waits up to 15 minutes for each review bot
+(`REVIEW_BOTS`) that reviewed one of the repo's last 30 PRs, passing with
+a note when one never posts; then fails on any unresolved review thread or
+review requesting changes. In a vibe repo, build-review's `checks.sh` and
+vibe-build's `gate.sh` run `vibe-check.sh` instead: on the conductor's box
+it fails on a conflict, an unresolved thread, or `go test`, the app's `npm
+run check` or `next build` on the PR merged onto its base, each run when
+the PR touches it. Without go or node it escalates; it never passes
+unchecked.
+
+Each tick's PR check also records a `pr_state` event (mergeable, checks,
+unresolved, at) on a run whose PR is open, when that changed. The chief
+of staff hears of a ready PR only once gh says it is open, mergeable, green
+and has no unresolved thread, and the desk shows the rest as "PR needs
+work" with why.
 - The PR check keys hand fixes on the trailer, not the author, so a bot
   commit with the trailer isn't one, and a commit without it is, whoever
   wrote it.

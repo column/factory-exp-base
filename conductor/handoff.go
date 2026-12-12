@@ -13,9 +13,9 @@ import (
 // factory's. The session starts with no checkout, so it names the repo and
 // the task's branch, and the rules every factory agent works under. person
 // is whose factory it is, and fills in {person} in the role's prompt; vars
-// fills in others, such as {revert_window}. In botRepos, the role's
+// fills in others, such as {revert_window}. In vibeRepos, the role's
 // instructions may leave opening the PR to the factory's bot.
-func Handoff(in provider.Handoff, marker, person string, vars map[string]string, botRepos []string) string {
+func Handoff(in provider.Handoff, marker, person string, vars map[string]string, vibeRepos []string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
@@ -43,7 +43,7 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 		}
 		p("- Repo: %s (https://github.com/%s)\n", ws.Repo, ws.Repo)
 		p("- Branch: %s. If it doesn't exist on GitHub yet, create it from %s. Work only on this branch.\n", ws.Branch, base)
-		if slices.Contains(botRepos, ws.Repo) {
+		if slices.Contains(vibeRepos, ws.Repo) {
 			p("- The pull request goes in %s, against %s. If your instructions say the factory's bot opens it, don't open it yourself: push the branch and report what they ask for.\n\n", ws.Repo, base)
 		} else {
 			p("- Open the pull request in %s, against %s.\n\n", ws.Repo, base)

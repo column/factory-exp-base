@@ -14,15 +14,20 @@ import (
 	"factory/loops/runner"
 )
 
-// fakeGH stands in for gh: `gh pr view <url> --json state,commits` answers
-// from prs, by URL, and records the URLs it was asked about.
+// fakeGH stands in for gh: `gh pr view <url> --json ...` answers from prs,
+// by URL, and records the URLs it was asked about. Every PR has unresolved
+// review threads.
 type fakeGH struct {
-	prs   map[string]*ghPR
-	asked []string
+	prs        map[string]*ghPR
+	asked      []string
+	unresolved int
 }
 
 func (f *fakeGH) exec(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
-	if name != "gh" || len(args) != 5 || args[0] != "pr" || args[1] != "view" || args[3] != "--json" || args[4] != "state,mergedAt,closedAt,commits" {
+	if name == "gh" && len(args) > 1 && args[0] == "api" && args[1] == "graphql" {
+		return []byte(fmt.Sprintln(f.unresolved)), nil, nil
+	}
+	if name != "gh" || len(args) != 5 || args[0] != "pr" || args[1] != "view" || args[3] != "--json" || args[4] != prFields && args[4] != "state,mergeable,statusCheckRollup" {
 		return nil, []byte("unknown command"), errors.New("exit status 1")
 	}
 	f.asked = append(f.asked, args[2])
@@ -108,7 +113,7 @@ func TestPRCheck(t *testing.T) {
 	tick(t, c)
 
 	want := map[string]string{
-		"r1": "intervention hand_fix bbb2222|intervention hand_fix ccc3333",
+		"r1": "intervention hand_fix bbb2222|intervention hand_fix ccc3333|pr_state",
 		"r2": "intervention closed_pr",
 		"r3": "pr_merged",
 		"r4": "",
@@ -129,7 +134,7 @@ func TestPRCheck(t *testing.T) {
 	// A person fixes it once more by hand, then it merges.
 	gh.asked = nil
 	tick(t, c)
-	if strings.Join(gh.asked, " ") != pr(1) || len(prEvents(t, c.App, "r1")) != 2 {
+	if strings.Join(gh.asked, " ") != pr(1) || len(prEvents(t, c.App, "r1")) != 3 {
 		t.Fatalf("asked %q; r1: %q", gh.asked, prEvents(t, c.App, "r1"))
 	}
 	gh.prs[pr(1)].Commits = append(gh.prs[pr(1)].Commits, commit("fff6666", "last fix", "Co-Authored-By: x", "cyu"))
@@ -182,7 +187,7 @@ func TestHandFixIgnoresAuthor(t *testing.T) {
 	}}}}).exec
 	seedRun(t, c.App, "r1", pr, "")
 	tick(t, c)
-	if got := strings.Join(prEvents(t, c.App, "r1"), "|"); got != "intervention hand_fix ccc3333|intervention hand_fix ddd4444" {
+	if got := strings.Join(prEvents(t, c.App, "r1"), "|"); got != "intervention hand_fix ccc3333|intervention hand_fix ddd4444|pr_state" {
 		t.Fatalf("r1: %q", got)
 	}
 }
@@ -279,6 +284,45 @@ func TestPRCheckUsesGitHubTimes(t *testing.T) {
 	kinds, merged := interventions(old.Add(-24 * time.Hour).Format(time.RFC3339))
 	if strings.Join(kinds, "|") != "hand_fix r2|hand_fix r1|closed_pr r2" || merged != 1 {
 		t.Fatalf("since November: %q, merged %d", kinds, merged)
+	}
+}
+
+// While a PR is open, the check records its readiness as a pr_state event
+// when it changes: mergeable, its checks summed up, and unresolved threads.
+func TestPRStateEvent(t *testing.T) {
+	c, _, _ := newConductor(t, "../template")
+	const pr = "https://github.com/o/r/pull/1"
+	gh := &fakeGH{prs: map[string]*ghPR{pr: {State: "OPEN", Mergeable: "MERGEABLE",
+		Checks: []ghCheck{{Status: "COMPLETED", Conclusion: "SUCCESS"}, {State: "PENDING"}}}}, unresolved: 2}
+	c.GH = gh.exec
+	seedRun(t, c.App, "r1", pr, "succeeded")
+	states := func() []string {
+		t.Helper()
+		rows, err := c.App.eventRows(context.Background(), "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, row := range rows {
+			var d map[string]any
+			if row.Type == evPRState && json.Unmarshal(row.Data, &d) == nil {
+				out = append(out, fmt.Sprintf("%v %v %v %v", d["mergeable"], d["checks"], d["unresolved"], d["at"] != nil))
+			}
+		}
+		return out
+	}
+	tick(t, c)
+	tick(t, c) // unchanged: nothing new
+	gh.prs[pr].Mergeable, gh.prs[pr].Checks[1].State = "CONFLICTING", "FAILURE"
+	tick(t, c)
+	gh.prs[pr].Mergeable, gh.prs[pr].Checks, gh.unresolved = "MERGEABLE", gh.prs[pr].Checks[:1], 0
+	tick(t, c)
+	want := "MERGEABLE pending 2 true|CONFLICTING failing 2 true|MERGEABLE green 0 true"
+	if got := strings.Join(states(), "|"); got != want {
+		t.Fatalf("pr_state events %q, want %q", got, want)
+	}
+	if r := runOf(t, c, "r1"); r.Status != "succeeded" || r.PRState != "" {
+		t.Fatalf("pr_state moved the run: %+v", r)
 	}
 }
 

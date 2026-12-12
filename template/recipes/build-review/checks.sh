@@ -1,14 +1,21 @@
 #!/bin/sh
-# The checks step: wait for the run's PR ($PR, or the open one on the
-# branch) to finish its checks.
-# Exit 0 passes, 1 fails. Required checks when the repo has any, else all of
-# them. A PR with no checks passes, since there is nothing to wait for, but
-# only once it has had none for a few looks: checks take a moment to show up
-# after a push. A repo with no workflows has nothing to wait for at all.
+# The checks step: the run's PR ($PR, or the open one on the branch) must be
+# green with nothing left to answer. Exit 0 passes, 1 sends it to fix, 2
+# escalates. In the factory's own repos ($FACTORY_VIBE_REPOS) vibe-check.sh
+# checks it on this box. In every other repo, a serious one, it waits for
+# every check on the PR's head, required or not, and fails on any failure.
+# A PR with no checks gets past them once it has had none for a few looks:
+# checks take a moment to show up after a push. Then it waits up to
+# REVIEW_BOT_WAIT seconds for each review bot that reviewed one of the
+# repo's recent PRs, and passes without one that never posts, saying so.
+# Last, it fails on any unresolved review thread or review requesting
+# changes, from anyone.
 set -u
 looks=${CHECKS_LOOKS:-4}
 first=${CHECKS_FIRST:-10}
 delay=${CHECKS_DELAY:-30}
+botwait=${REVIEW_BOT_WAIT:-900}
+bots=${REVIEW_BOTS:-chatgpt-codex-connector column-reviewbot}
 # Find the PR by its branch when the builder reported none: the open-pr
 # step opened it.
 if [ -z "${PR:-}" ]; then
@@ -18,38 +25,66 @@ if [ -z "$PR" ]; then
 	echo "no open PR for ${LOOP_BRANCH:-the branch}"
 	exit 1
 fi
-repo=$(echo "$PR" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/.*#\1#p')
-head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null)
-if [ -n "$repo" ] && [ -n "$head" ] && gh api "repos/$repo" --jq .full_name >/dev/null 2>&1; then
-	# Only a confirmed absent or empty workflows dir at the PR's head skips the wait.
-	n=$(gh api "repos/$repo/contents/.github/workflows?ref=$head" --jq 'length' 2>&1)
-	case "$n" in
-	0 | *"Not Found"*"404"* | *"HTTP 404"*)
-		echo "$repo has no workflows at $head: nothing to wait for"
-		exit 0
-		;;
-	esac
-fi
+repo=$(echo "$PR" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')
+case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
+*" $repo "*) [ -n "$repo" ] && PR=$PR exec sh "$(dirname "$0")/vibe-check.sh" ;;
+esac
+head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || exit 2
 i=0
 wait=$first
 while :; do
 	sleep "$wait"
 	wait=$delay
-	out=$(gh pr checks "$PR" 2>&1)
+	out=$(gh pr checks "$PR" --json bucket,name,link --jq '.[] | "\(.bucket) \(.name) \(.link)"' 2>&1)
 	case "$out" in
-	*"no checks reported"*) ;;
-	*) break ;;
+	*"no checks reported"*)
+		i=$((i + 1))
+		if [ "$i" -ge "$looks" ]; then
+			echo "no checks on $PR after $looks looks: nothing to wait for"
+			break
+		fi
+		continue
+		;;
 	esac
-	i=$((i + 1))
-	if [ "$i" -ge "$looks" ]; then
-		echo "$out"
-		echo "no checks on $PR after $looks looks: nothing to wait for"
-		exit 0
+	if [ -z "$out" ] || echo "$out" | grep -Evq '^(pass|fail|pending|skipping|cancel) '; then
+		echo "gh pr checks $PR: $out"
+		exit 2
 	fi
+	if echo "$out" | grep -Eq '^(fail|cancel) '; then
+		echo "failing checks on $head; read their logs and fix them:"
+		echo "$out" | grep -E '^(fail|cancel) '
+		exit 1
+	fi
+	echo "$out" | grep -q '^pending ' || break
 done
-required=--required
-case "$(gh pr checks "$PR" --required 2>&1)" in
-*"no required checks"* | *"no checks reported"*) required= ;;
-esac
-gh pr checks "$PR" $required --watch --interval 30 && exit 0
-exit 1
+echo "checks on $head: done"
+gql() {
+	gh api graphql -F o="${repo%/*}" -F n="${repo#*/}" -F p="${PR##*/}" --jq "$1" -f query='
+query($o: String!, $n: String!, $p: Int!) { repository(owner: $o, name: $n) {
+  pullRequests(last: 30) { nodes { reviews(first: 30) { nodes { author { login } } } } }
+  pullRequest(number: $p) {
+    reviews(last: 100) { nodes { state author { login } commit { oid } } }
+    reviewThreads(first: 100) { nodes { isResolved comments(first: 1) { nodes { author { login } url } } } }
+} } }'
+}
+past=$(gql '[.data.repository.pullRequests.nodes[].reviews.nodes[].author.login] | unique | .[]') || exit 2
+waited=0
+for bot in $bots; do
+	echo "$past" | grep -qx "$bot" || continue
+	until [ "$(gql "[.data.repository.pullRequest.reviews.nodes[] | select(.author.login == \"$bot\" and .commit.oid == \"$head\")] | length")" -gt 0 ] 2>/dev/null; do
+		if [ "$waited" -ge "$botwait" ]; then
+			echo "$bot reviewed $repo before but not $head after ${botwait}s: passing without it"
+			break
+		fi
+		sleep "$delay"
+		waited=$((waited + delay))
+	done
+done
+left=$(gql '.data.repository.pullRequest | [(.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0] | "unresolved thread by \(.author.login): \(.url)"),
+  (.reviews.nodes | map(select(.state != "COMMENTED" and .state != "PENDING")) | group_by(.author.login)[] | last | select(.state == "CHANGES_REQUESTED") | "changes requested by \(.author.login)")] | .[]') || exit 2
+if [ -n "$left" ]; then
+	echo "answer each in its thread with the fix commit, and resolve it:"
+	echo "$left"
+	exit 1
+fi
+echo "$PR: every check green, nothing unresolved"

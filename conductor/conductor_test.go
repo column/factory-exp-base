@@ -509,14 +509,17 @@ func TestAppDeploySetting(t *testing.T) {
 	}
 }
 
-func TestBotReposSetting(t *testing.T) {
+// vibe_repos, with bot_repos read as its old name for one release.
+func TestVibeReposSetting(t *testing.T) {
 	for _, tc := range []struct{ line, want, err string }{
 		{"", "", ""},
+		{"vibe_repos: [column/a, column/b]\n", "column/a column/b", ""},
 		{"bot_repos: [column/a, column/b]\n", "column/a column/b", ""},
-		{"bot_repos: [column/a, column/a]\n", "", "bot_repos has \"column/a\""},
-		{"bot_repos: [column]\n", "", "bot_repos has \"column\""},
-		{"bot_repos: [\"column/a b\"]\n", "", "want distinct owner/name"},
-		{"bot_repos: column/a\n", "", "cannot unmarshal"},
+		{"bot_repos: [column/a]\nvibe_repos: [column/a]\n", "", "set only vibe_repos"},
+		{"vibe_repos: [column/a, column/a]\n", "", "vibe_repos has \"column/a\""},
+		{"bot_repos: [column]\n", "", "vibe_repos has \"column\""},
+		{"vibe_repos: [\"column/a b\"]\n", "", "want distinct owner/name"},
+		{"vibe_repos: column/a\n", "", "cannot unmarshal"},
 	} {
 		repo := t.TempDir()
 		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+tc.line), 0o644)
@@ -527,12 +530,12 @@ func TestBotReposSetting(t *testing.T) {
 			}
 			continue
 		}
-		if got := strings.Join(cfg.BotRepos, " "); err != nil || got != tc.want {
+		if got := strings.Join(cfg.VibeRepos, " "); err != nil || got != tc.want || cfg.BotRepos != nil {
 			t.Errorf("%q: %q, %v", tc.line, got, err)
 		}
 	}
-	if cfg, err := LoadConfig("../template"); err != nil || !slices.Contains(cfg.BotRepos, "column/factory-exp-base") {
-		t.Fatalf("template: %v, %v", cfg.BotRepos, err)
+	if cfg, err := LoadConfig("../template"); err != nil || !slices.Contains(cfg.VibeRepos, "column/factory-exp-base") {
+		t.Fatalf("template: %v, %v", cfg.VibeRepos, err)
 	}
 }
 

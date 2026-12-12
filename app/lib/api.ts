@@ -288,6 +288,7 @@ export type Run = {
   reason?: string;
   pr?: string;
   pr_state?: 'merged' | 'closed'; // once the conductor saw its PR merge or close
+  pr_check?: PrCheck; // its open PR's readiness, as the conductor last saw it change
   wait_seq?: number; // the waiting event's seq, when waiting
   started_at: string;
   updated_at: string;
@@ -296,6 +297,11 @@ export type Run = {
   turn?: Turn; // the turn running now
   point?: Turn; // the last agent turn: who is on the run
 };
+
+// PrCheck is a pr_state event: whether the PR merges (MERGEABLE,
+// CONFLICTING or UNKNOWN), its checks (green, pending or failing), its
+// unresolved review threads, and when the conductor read them.
+export type PrCheck = { mergeable: string; checks: string; unresolved: number; at: string };
 
 export type Result = { status: number; body: unknown };
 
@@ -612,6 +618,10 @@ type EventData = {
   note?: string;
   by?: string;
   kind?: string; // an intervention's
+  mergeable?: string; // a pr_state's
+  checks?: string;
+  unresolved?: number;
+  at?: string;
   sha?: string;
   pr?: string;
   detail?: string;
@@ -645,6 +655,8 @@ type Folded = { run: Run; steps: Step[]; open: Map<number, Turn> };
 // They don't move the run.
 export const INTERVENTION = 'intervention';
 export const PR_MERGED = 'pr_merged';
+// PR_STATE is its record of an open PR's readiness, when it changes.
+export const PR_STATE = 'pr_state';
 
 // LEAD_STALLED is the conductor's note that it told the project's lead a
 // turn of the run is stalled: not a step of the run, and it must not move
@@ -666,6 +678,10 @@ function fold(f: Folded, row: EventRow) {
     const mine = !ev.pr || ev.pr === r.pr;
     if (mine && row.type === PR_MERGED) r.pr_state = 'merged';
     if (mine && ev.kind === 'closed_pr') r.pr_state = 'closed';
+    return;
+  }
+  if (row.type === PR_STATE) {
+    if (ev.pr === r.pr) r.pr_check = { mergeable: ev.mergeable ?? '', checks: ev.checks ?? '', unresolved: ev.unresolved ?? 0, at: ev.at ?? at };
     return;
   }
   if (row.type === LEAD_STALLED) return;
@@ -733,6 +749,7 @@ function fold(f: Folded, row: EventRow) {
       if (res.fields?.pr && res.fields.pr !== r.pr) {
         r.pr = res.fields.pr;
         delete r.pr_state; // a new PR, checked afresh
+        delete r.pr_check;
       }
       break;
     }

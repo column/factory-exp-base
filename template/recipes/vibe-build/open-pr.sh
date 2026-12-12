@@ -1,17 +1,18 @@
 #!/bin/sh
-# The open-pr step. In a repo that factory.yaml's bot_repos lists
-# ($FACTORY_BOT_REPOS), the builder pushes its branch and reports pr_title
-# and pr_body, and this opens the draft PR as the conductor's GitHub
-# identity, or updates the open one's body when the builder sent one. Its
-# last line, "pr: <url>", records the run's PR. It never falls back to the
-# builder's identity: a gh failure exits 2 and escalates. In other repos the
-# builder opened the PR itself, and this passes its $PR on to the next step.
+# The open-pr step. In a repo that factory.yaml's vibe_repos lists
+# ($FACTORY_VIBE_REPOS, or $FACTORY_BOT_REPOS, its old name), the builder
+# pushes its branch and reports pr_title and pr_body, and this opens the
+# draft PR as the conductor's GitHub identity, or updates the open one's
+# body when the builder sent one. Its last line, "pr: <url>", records the
+# run's PR. It never falls back to the builder's identity: a gh failure
+# exits 2 and escalates. In other repos the builder opened the PR itself,
+# and this passes its $PR on to the next step.
 set -u
-case " ${FACTORY_BOT_REPOS:-} " in
+case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
 *" ${LOOP_REPO:-} "*) [ -n "${LOOP_REPO:-}" ] ;;
 *) false ;;
 esac || {
-	echo "${LOOP_REPO:-the repo} is not in bot_repos: the builder opens its own PR"
+	echo "${LOOP_REPO:-the repo} is not in vibe_repos: the builder opens its own PR"
 	if [ -n "${PR:-}" ]; then
 		echo "pr: $PR"
 	fi
