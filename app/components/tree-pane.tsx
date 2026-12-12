@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PanelRightClose, PanelRightOpen } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,12 @@ import { cn } from '@/lib/utils';
 import type { Dot } from '@/lib/view';
 
 const Collapse = createContext<(() => void) | null>(null);
+
+// TOGGLE is the event that folds or unfolds the TreePane (toggleTree).
+const TOGGLE = 'factory:toggle-tree';
+
+// toggleTree folds the TreePane on the page to a rail, or unfolds it.
+export const toggleTree = () => window.dispatchEvent(new Event(TOGGLE));
 
 // apply puts the pane on <html>, where the page's inline script (paneScript)
 // put it before paint: the width variable, and whether it is a rail.
@@ -54,6 +60,11 @@ export function TreePane({ dot, children }: { dot?: Dot; children: React.ReactNo
     const w = clampWidth(width, max);
     update({ width: w >= max ? undefined : w, collapsed: false }, save);
   };
+  useEffect(() => {
+    const toggle = () => update({ ...pane, collapsed: !pane.collapsed });
+    window.addEventListener(TOGGLE, toggle);
+    return () => window.removeEventListener(TOGGLE, toggle);
+  });
   const current = () => ref.current?.getBoundingClientRect().width ?? maxWidth(window.innerWidth);
 
   return (
