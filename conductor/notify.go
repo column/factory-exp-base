@@ -38,7 +38,7 @@ const noticesDoc = "conductor/notices"
 type notice struct{ key, line, pr string }
 
 // notices is the document's body: each item's key and when it was sent, or
-// seeded when the chief was first told anything.
+// the zero time when it was seeded as the chief was first told anything.
 type notices struct {
 	Sent  map[string]time.Time `json:"sent"`
 	Wake  time.Time            `json:"wake,omitzero"`   // the chief's last message from the conductor
@@ -145,17 +145,25 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	var fresh []notice
 	kept := map[string]time.Time{}   // the keys still current, so the document doesn't grow with every wait
 	states := map[string]*prStatus{} // each PR's state, asked of gh once a tick
-	pending := false                 // whether anything is still the chief's to judge
+	pending := false                 // whether a judgment item the chief wasn't told of waits on it
+	var unseen []string
 	for _, it := range items {
 		if at, ok := doc.Sent[it.key]; ok {
-			// A held tick is told once: it alone never keeps the digest going.
-			kept[it.key], pending = at, pending || !strings.HasPrefix(it.key, "tick:")
+			kept[it.key] = at
+			// Told and unchanged, it never keeps the digest going; seeded
+			// (sent at the zero time), it was never told.
+			if judgment(it) && at.IsZero() {
+				pending, unseen = true, append(unseen, it.key)
+			}
 		} else if base > 0 && it.pr != "" && c.prSettled(ctx, it.pr, states) {
 			kept[it.key] = now // merged or closed already: settled, and never told
 		} else if base > 0 && it.pr != "" && !c.prReady(ctx, it.pr, states) {
 			// Not green, conflict-free and answered yet: told once it is.
-		} else if pending = true; base == 0 || !atCap || capExempt(it) {
-			fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
+		} else {
+			pending = pending || judgment(it)
+			if base == 0 || !atCap || capExempt(it) {
+				fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
+			}
 		}
 	}
 	recovered := false
@@ -175,9 +183,13 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 	case len(fresh) > 0:
 		msg = c.noticeMessage(fresh)
 	case pending && !atCap && every > 0 && quiet >= every && !(night(now) && !slices.ContainsFunc(runs, func(r Run) bool { return r.Status == "running" || r.Status == "waiting" })):
-		// A digest only while something waits on the chief, when no event
-		// goes, and never overnight with nothing to report.
+		// A digest only while a judgment item it wasn't told of waits on
+		// the chief, when no event goes, and never overnight with nothing
+		// to report.
 		msg = c.digest(ctx, runs, leads, docs, quiet, states)
+		for _, k := range unseen {
+			kept[k] = now // told now, by the digest
+		}
 	}
 	if msg != "" {
 		msg += c.sinceLines(ctx, doc, runs)
@@ -203,7 +215,9 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 		doc.Wake, doc.Wakes, doc.Busy, doc.Auto = now, doc.Wakes+1, 0, 0
 	}
 	for _, it := range fresh {
-		kept[it.key] = now
+		if kept[it.key] = now; base == 0 {
+			kept[it.key] = time.Time{} // seeded: recorded, never told
+		}
 	}
 	doc.Sent = kept
 	if b, _ := json.Marshal(doc); string(b) == old {
