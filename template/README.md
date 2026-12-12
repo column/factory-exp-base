@@ -21,7 +21,9 @@ Recipes:
 
 - `heartbeat`: a shell turn, then a wait in the inbox. It proves the conductor.
 - `build-review`: a JPow builder and reviewer, gated by the PR's required checks.
-  The reviewer runs Claude Fable 5.1 (`agent` and `model` on its role); the builder takes JPow's defaults.
+  Both take JPow's defaults. A role can pin `agent` and `model` (Claude Fable 5.1
+  is `agent: claude-code, model: claude-fable-5-1`), but Fable needs data
+  retention enabled on the org, so the recipe doesn't use it.
 - `mandate`: the daily mandate. With `mandate:` in factory.yaml set to a time
   of day and a zone (it ships `off`), the conductor starts it once a day: a
   script lists the last day's interventions and the score (weighted
