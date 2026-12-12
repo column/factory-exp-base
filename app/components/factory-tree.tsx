@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { Bot, ChevronRight, FolderClosed, NotebookPen, UserRound } from 'lucide-react';
+import { Bot, ChevronRight, FolderClosed } from 'lucide-react';
 
 import { PANELS } from '@/components/param-link';
 import { ago } from '@/lib/time';
@@ -11,8 +11,8 @@ import { cn } from '@/lib/utils';
 import type { Status } from '@/lib/brief';
 import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTask } from '@/lib/tree-rows';
 
-// FactoryTree is the person's factory as a hierarchy to explore: them and
-// their chief of staff at the root, then each project with its lead, its
+// FactoryTree is the person's factory as a hierarchy to explore: their
+// chief of staff at the root, then each project with its lead, its
 // tasks; a task's agent shows when it is opened. Every level folds; a dot shows
 // the most urgent thing under a node, so a task waiting on the person
 // marks its project and the root. Each node reads in a line: its brief's
@@ -20,7 +20,7 @@ import { foldTasks, taskRow, type Dot, type Tree, type TreeProject, type TreeTas
 // Arrow keys move between nodes and fold them; Enter opens one. A node
 // opened from a link, such as ?turn=, is unfolded to and scrolled into
 // view. actions sit in the header, such as the pane's collapse.
-export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person: string; at: string; actions?: React.ReactNode }) {
+export function FactoryTree({ tree, at, actions }: { tree: Tree; at: string; actions?: React.ReactNode }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const [folds, setFolds] = useState<Record<string, boolean>>({});
@@ -54,6 +54,10 @@ export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person:
     for (const [k, v] of Object.entries(set)) p.set(k, v);
     return `${pathname}?${p}`;
   };
+  // The root is the chief of staff's chat, the main page with no panel open.
+  const rest = new URLSearchParams(params);
+  for (const k of [...PANELS, 'project']) rest.delete(k);
+  const home = rest.size ? `/?${rest}` : '/';
   const current = (set: Record<string, string>) => Object.entries(set).every(([k, v]) => params.get(k) === v);
   // A node is open by default when something under it is moving or needs
   // the person; the person's own folds win, and are kept.
@@ -113,32 +117,10 @@ export function FactoryTree({ tree, person, at, actions }: { tree: Tree; person:
               <ChevronRight className={cn('size-3.5 transition-transform duration-150', rootOpen && 'rotate-90')} />
             </button>
             <DotMark dot={tree.dot} />
-            <Link
-              data-node
-              href={href({ notebook: 'factory' })}
-              scroll={false}
-              title="Your factory's notebook"
-              className={rowLink(current({ notebook: 'factory' }))}
-            >
-              <UserRound className="size-3.5 text-muted-foreground" />
-              <span className="font-medium">{person}</span>
-              <NotebookPen className="size-3 text-muted-foreground" />
+            <Link data-node href={home} scroll={false} className={rowLink(!PANELS.some((k) => params.get(k)))}>
+              <span className="font-medium">{tree.chief?.name ?? 'Factory'}</span>
+              {tree.chief && !tree.chief.session_id ? <span className="text-muted-foreground">starting</span> : null}
             </Link>
-            {tree.chief ? (
-              <>
-                <span className="h-px w-3 bg-border" aria-hidden />
-                <Link
-                  data-node
-                  href={href({ agent: String(tree.chief.id) })}
-                  scroll={false}
-                  className={rowLink(current({ agent: String(tree.chief.id) }))}
-                >
-                  <Bot className="size-3.5 text-muted-foreground" />
-                  <span>{tree.chief.name}</span>
-                  {tree.chief.session_id ? null : <span className="text-muted-foreground">starting</span>}
-                </Link>
-              </>
-            ) : null}
             <StatusText status={tree.status} />
           </div>
           {!rootOpen ? null : tree.projects.length ? (
