@@ -114,7 +114,7 @@
     },
     {
       "name": "mandate",
-      "description": "The daily mandate, which the conductor starts on its own once a day when factory.yaml's mandate setting names a time: read the last day's interventions and propose at most one change to this repo, as a draft PR with the evidence, or none. Not for tasks.",
+      "description": "The daily mandate, which the conductor starts on its own once a day when factory.yaml's mandate setting names a time: a retro of the last day, housekeeping, and at most one change to this repo, as a draft PR with the evidence, or none. Not for tasks.",
       "start": "brief",
       "escalate": "you",
       "states": [
@@ -122,7 +122,7 @@
           "name": "brief",
           "kind": "script",
           "on": {
-            "ok": "propose"
+            "ok": "retro"
           }
         },
         {
@@ -145,6 +145,24 @@
           }
         },
         {
+          "name": "housekeeping",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "done": "housekeeping-check"
+          },
+          "actor": "housekeeping"
+        },
+        {
+          "name": "housekeeping-check",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "fail": "housekeeping",
+            "ok": "propose"
+          }
+        },
+        {
           "name": "propose",
           "kind": "agent",
           "max": 3,
@@ -154,17 +172,37 @@
           "actor": "mandate"
         },
         {
+          "name": "retro",
+          "kind": "agent",
+          "max": 3,
+          "on": {
+            "done": "housekeeping"
+          },
+          "actor": "retro"
+        },
+        {
           "name": "you",
           "kind": "human",
           "on": {
             "drop": "cancelled",
+            "housekeeping": "housekeeping",
             "retry": "propose"
           }
         }
       ],
       "roles": [
         {
+          "name": "housekeeping",
+          "provider": "jpow",
+          "access": "write"
+        },
+        {
           "name": "mandate",
+          "provider": "jpow",
+          "access": "write"
+        },
+        {
+          "name": "retro",
           "provider": "jpow",
           "access": "write"
         }
