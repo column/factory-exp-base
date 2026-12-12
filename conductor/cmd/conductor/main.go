@@ -26,6 +26,7 @@ const usage = `usage:
   conductor runs [-dev] [-repo DIR] [-state DIR]
   conductor check [-repo DIR]
   conductor mandate brief|housekeeping-check|gate
+  conductor merge-ok
   conductor request [-state DIR] [-task-repo OWNER/NAME] [-task-base BRANCH] start <recipe> <task>
   conductor request [-state DIR] answer <run> <outcome> [note]
   conductor request [-state DIR] stop <run> [note]
@@ -46,6 +47,9 @@ retro reads, housekeeping-check checks the actions logged in the day's retro
 doc, and gate checks the PR the run opened. The conductor gives script turns what they
 need in FACTORY_CONDUCTOR, FACTORY_REPO_DIR, FACTORY_STATE and FACTORY_DEV.
 housekeeping-check and gate exit 1 when the run broke a rule, and all three exit 2 when they can't look.
+
+merge-ok, from build-review's merge step, prints the note of the task's
+answer or request that OK'd merging its PR, and exits 1 when there is none.
 
 watch does a tick's work every few seconds until it is stopped, so answers
 and stops apply within seconds. scripts/conductor-tick.sh keeps one running.
@@ -101,7 +105,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if cmd == "request" {
 		*dev = true
 	}
-	if cmd == "mandate" {
+	if cmd == "mandate" || cmd == "merge-ok" {
 		// A script turn of the conductor that started it: the same repo,
 		// state and app.
 		*repo, *state = cmp.Or(*repo, os.Getenv("FACTORY_REPO_DIR")), cmp.Or(*state, os.Getenv("FACTORY_STATE"))
@@ -177,6 +181,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return request(ctx, devApp, app, fs.Args(), *taskRepo, *taskBase, out)
 	case "mandate":
 		return mandate(ctx, app, cfg, fs.Args(), out)
+	case "merge-ok":
+		note, err := conductor.MergeOK(ctx, app, os.Getenv("LOOP_RUN"))
+		if err != nil {
+			return exitError{2, err}
+		}
+		if note == "" {
+			return exitError{1, errors.New("nobody OK'd merging this task's PR")}
+		}
+		fmt.Fprintln(out, note)
+		return nil
 	}
 	return errors.New(usage)
 }

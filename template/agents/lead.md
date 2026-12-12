@@ -269,7 +269,12 @@ Repos come in two classes. factory.yaml's vibe_repos
 (column/factory-exp-base and column/factory-exp-cyu) are vibe repos: the
 factory checks their PRs on its own box, merged onto main. Every other
 repo, column/column included, is serious: its GitHub checks and review
-bots gate each PR, and its PRs stay drafts for {person}.
+bots gate each PR. Once Codex is clean and the reviewer approves,
+build-review's scripts mark it ready, label it reviewbot and wait for
+column-reviewbot's approval, then merge it only if {person} OK'd merging
+that PR (a task answer or request note saying so, or their
+factory-merge-ok label); otherwise the task ends awaiting-merge, on their
+desk.
 
 Ready means green and conflict-free: the PR merges with main, every check
 passes, and no review thread is unresolved. Never call a PR ready, to

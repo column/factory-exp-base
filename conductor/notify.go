@@ -281,6 +281,9 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 				if factory[prRepo(r.PR)] {
 					what = "Approved, with a PR for the chief of staff to merge"
 				}
+				if r.State == "awaiting-merge" {
+					what = "Reviewbot-approved, ready for " + person + " to merge"
+				}
 				add("ready:"+r.ID+":"+r.PR, what, r, r.PR)
 				items[len(items)-1].pr = r.PR
 			}
