@@ -3,6 +3,7 @@ package conductor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -167,7 +168,7 @@ func TestChiefIsTold(t *testing.T) {
 		"- Waits on Charles at you, with no lead to ask: task nolead (fix the docs): https://internalapps.column.com/factory-exp/?run=nolead",
 		"- Failed (build: turn 3 failed): task broke (build it), project docs: https://internalapps.column.com/factory-exp/?run=broke",
 		"- Ran out of turns: task long (loop forever), project docs:",
-		"- Approved, with a PR for Charles to merge: task shipped (tighten the README), project docs: https://github.com/o/r/pull/7",
+		"- Approved, with a PR for Charles to review: task shipped (tighten the README), project docs: https://github.com/o/r/pull/7",
 		fmt.Sprintf("- A start request couldn't apply (no recipe \"nope\" in ../template): https://internalapps.column.com/factory-exp/?run=%s", nope.RunID),
 		"- The tick is held back: engine abc123 failed its checks; def456 keeps running: go test failed",
 	} {
@@ -281,5 +282,77 @@ func TestNotifyChiefSetting(t *testing.T) {
 	}
 	if cfg, err := LoadConfig("../template"); err != nil || cfg.NotifyChief != "on" {
 		t.Fatalf("template: %q, %v", cfg.NotifyChief, err)
+	}
+}
+
+// A ready item is told only while its PR is open, or when gh can't say:
+// merged and closed ones are settled without a word, and gh is asked once.
+// The factory's own PRs are the chief's to merge; others are for Charles.
+func TestChiefReadyPRs(t *testing.T) {
+	c, dev, f := chiefWorld(t)
+	addAgent(t, dev, f, "chief_of_staff", "", "chief-1")
+	tick(t, c) // seeds nothing
+	states := map[string]string{
+		"https://github.com/o/r/pull/1":                     "MERGED",
+		"https://github.com/o/r/pull/2":                     "CLOSED",
+		"https://github.com/o/r/pull/3":                     "OPEN",
+		"https://github.com/column/factory-exp-base/pull/4": "OPEN",
+	}
+	asked := map[string]int{}
+	c.GH = func(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
+		if name != "gh" || len(args) != 5 || args[1] != "view" || args[4] != "state,isDraft" {
+			return []byte("{}"), nil, nil // the tick's own PR check
+		}
+		asked[args[2]]++
+		st, ok := states[args[2]]
+		if !ok {
+			return nil, []byte("HTTP 502"), errors.New("exit status 1")
+		}
+		return []byte(fmt.Sprintf(`{"state":%q,"isDraft":false}`, st)), nil, nil
+	}
+	ship := func(run, pr string) {
+		addRun(t, dev, run, "ship "+run, "",
+			runner.Event{Type: runner.TurnFinished, Turn: 1, Role: "builder", Result: &provider.Result{Status: provider.Completed, Fields: map[string]string{"pr": pr}}},
+			runner.Event{Type: runner.RunEnded, End: "succeeded"})
+	}
+	ship("merged", "https://github.com/o/r/pull/1")
+	ship("closed", "https://github.com/o/r/pull/2")
+	ship("open", "https://github.com/o/r/pull/3")
+	ship("open2", "https://github.com/o/r/pull/3")
+	ship("ours", "https://github.com/column/factory-exp-base/pull/4")
+	ship("ghdown", "https://github.com/o/r/pull/5")
+	c.Tick(context.Background())
+	got := told(f, "chief-1")
+	if len(got) != 1 {
+		t.Fatalf("told %q\n%s", got, c.Out)
+	}
+	msg := got[0]
+	for _, want := range []string{
+		"factory-notice: 4 new",
+		"- Approved, with a PR for Charles to review: task open (ship open): https://github.com/o/r/pull/3",
+		"- Approved, with a PR for the chief of staff to merge: task ours (ship ours): https://github.com/column/factory-exp-base/pull/4",
+		"- Approved, with a PR for Charles to review: task ghdown (ship ghdown): https://github.com/o/r/pull/5",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q:\n%s", want, msg)
+		}
+	}
+	for _, not := range []string{"task merged", "task closed"} {
+		if strings.Contains(msg, not) {
+			t.Errorf("message names %s:\n%s", not, msg)
+		}
+	}
+	if asked["https://github.com/o/r/pull/3"] != 1 {
+		t.Errorf("gh asked about pull/3 %d times", asked["https://github.com/o/r/pull/3"])
+	}
+	keys := strings.Join(sentKeys(t, dev), " ")
+	if !strings.Contains(keys, "ready:merged:") || !strings.Contains(keys, "ready:closed:") {
+		t.Fatalf("not settled: %s", keys)
+	}
+	// Settled keys aren't asked about again.
+	f.reply("chief-1", "ok")
+	c.Tick(context.Background())
+	if asked["https://github.com/o/r/pull/1"] != 1 || asked["https://github.com/o/r/pull/2"] != 1 || len(told(f, "chief-1")) != 1 {
+		t.Fatalf("second tick: asked %v, told %q", asked, told(f, "chief-1"))
 	}
 }
