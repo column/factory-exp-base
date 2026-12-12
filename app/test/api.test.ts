@@ -48,6 +48,7 @@ import {
   putRecipes,
   runIdPattern,
   stepIns,
+  unretired,
 } from '../lib/api';
 import {
   type Note,
@@ -919,6 +920,29 @@ test('the tree: chief at the root, projects with leads, tasks with their agent a
   assert.equal(t.projects[0].tasks.find((x) => x.run_id === 'r-wait')!.dot, 'lead');
   assert.equal(t.dot, 'failed');
   assert.deepEqual(tree([], [], [], [], [], [], [], now), { chief: undefined, projects: [], status: undefined, dot: undefined });
+});
+
+test('the tree shows Unfiled only while it has live tasks, and only those; a retired project never lands there', () => {
+  const now = new Date('2026-12-11T12:00:00Z');
+  const r = (id: string, effort: string, status: string): Run => ({
+    run_id: id, name: id, description: id, link: '', recipe: 'heartbeat', task: id, effort, status, state: 'beat',
+    started_at: '2026-12-11T11:00:00Z', updated_at: '2026-12-11T11:59:00Z', turns: 1, trail: ['beat'],
+  });
+  const project = (id: number, name: string, retired: boolean): Project => ({
+    id, name, brief: '', repo: null, created_at: new Date('2026-12-01T00:00:00Z'), retired_at: retired ? now : null,
+  });
+  const lanesOf = (runs: Run[], all: Project[] = []) => {
+    const u = unretired(all, runs);
+    return tree(u.runs, u.projects, [], [], [], [], [], now).projects.map((p) => [p.effort, p.tasks.map((t) => t.run_id), p.older]);
+  };
+  assert.deepEqual(lanesOf([r('a', '', 'succeeded'), r('b', '', 'failed')]), [], 'only ended unfiled tasks: no Unfiled lane');
+  assert.deepEqual(lanesOf([r('a', '', 'running'), r('b', '', 'succeeded')]), [['', ['a'], 0]], 'just the running one');
+  const all = [project(1, 'pay', false), project(2, 'old', true)];
+  assert.deepEqual(
+    lanesOf([r('a', 'old', 'running'), r('b', 'old', 'succeeded'), r('c', '2', 'waiting'), r('d', 'pay', 'succeeded')], all),
+    [['pay', ['d'], 0]],
+    "a retired project's tasks, by name or id, show nowhere, Unfiled included",
+  );
 });
 
 test('foldTasks: waiting then running, newest first; finished apart, newest first', () => {

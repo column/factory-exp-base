@@ -159,7 +159,12 @@ export function tree(
     if (needs.ended.some((x) => x.run_id === r.run_id)) return 'failed';
     return active(r) ? 'working' : undefined;
   };
-  const out = lanes(runs, projects, now, false, agents).map((l): TreeProject => {
+  // Unfiled (effort '') shows only its running and waiting tasks, and only
+  // while it has one: ended unfiled tasks stay in the data, not the tree.
+  const shown = lanes(runs, projects, now, false, agents)
+    .map((l) => (l.effort ? l : { ...l, runs: l.runs.filter(active), older: 0 }))
+    .filter((l) => l.effort || l.runs.length);
+  const out = shown.map((l): TreeProject => {
     const tasks = l.runs.map((r): TreeTask => {
       const t = active(r) ? (r.turn ?? r.point) : undefined;
       return {
