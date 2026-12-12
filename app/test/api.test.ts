@@ -62,7 +62,7 @@ import {
 } from '../lib/api';
 import { status as briefStatus, parseBrief } from '../lib/brief';
 import { briefing, desk, getDesk, postDeskDone } from '../lib/api';
-import { deskCount, deskItems, deskLine, FACTORY_REPOS, parseDesk, prNeeds, removeDeskItem } from '../lib/desk';
+import { deskCount, deskItems, deskLine, FACTORY_REPOS, newDeskItems, parseDesk, prNeeds, removeDeskItem } from '../lib/desk';
 import { linkTarget, markDecided, parseDecision, sanitizeSvg, splitNeedsYou, svgImage, taskHref } from '../lib/briefing';
 import { RECENT, activity, foldTasks, fromCommand, health, lanes, needsYou, span, taskLabel, tree, type Tree, type TreeTask } from '../lib/view';
 import { agentLink, nameFromTask, nameRuns, projectLink, resolveLink, taskLink, taskNamePattern, uniqueName } from '../lib/names';
@@ -1120,7 +1120,92 @@ test('interventions: answers, interrupts, hand fixes, closed PRs, failures and s
     assert.equal((await getInterventions(repo, 'ann', url(`since=${since}`), now)).status, 400, since);
   }
   assert.deepEqual((await get('', 'bob')).interventions.map((i) => [i.kind, i.run_id]), [['answer', 'z']]);
-  assert.deepEqual(await get('', 'carl'), { since: t(24), interventions: [], merged_prs: 0 });
+  assert.deepEqual(await get('', 'carl'), {
+    since: t(24),
+    until: now.toISOString(),
+    interventions: [],
+    merged_prs: 0,
+    merge_lag: { p50_s: null, p90_s: null, merged: 0, unmerged: 0 },
+    person_answers: 0,
+    desk_items: 0,
+  });
+});
+
+test('interventions: a hand fix counts once per sha; merge lag p50/p90 from task end to merge, with unmerged tasks apart', async () => {
+  const now = new Date('2026-12-12T12:00:00Z');
+  const t = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
+  const ev = (run: string, seq: number, type: string, data: object): EventRow => ({ run_id: run, seq, type, data: { seq, type, ...data } });
+  const pr = (n: number) => `https://github.com/column/factory-exp-cyu/pull/${n}`;
+  // A task that ended `end` minutes ago with a PR merged `merged` minutes ago.
+  const task = (run: string, end: number, merged?: number, rest: EventRow[] = []) => [
+    ev(run, 1, 'run_started', { time: t(end + 10), recipe: 'build-review', task: 'x' }),
+    ev(run, 2, 'turn_finished', { time: t(end), turn: 1, state: 'build', result: { status: 'completed', fields: { pr: pr(run.length) } } }),
+    ev(run, 3, 'run_ended', { time: t(end), end: 'succeeded' }),
+    ...rest,
+    ...(merged === undefined ? [] : [ev(run, 9, 'pr_merged', { time: t(merged), pr: pr(run.length) })]),
+  ];
+  const fix = (run: string, seq: number, sha: string) => ev(run, seq, 'intervention', { time: t(30), kind: 'hand_fix', sha, detail: `${sha} by cyu: fix` });
+  const events = [
+    // Lags of 1, 2, 3, ..., 10 minutes.
+    ...Array.from({ length: 10 }, (_, i) => task('m'.repeat(i + 1), 100 + i + 1, 100)).flat(),
+    // The same hand fix carried by two tasks' branches, and one more.
+    ...task('fa', 50, undefined, [fix('fa', 4, 'aaa'), fix('fa', 5, 'bbb')]),
+    ...task('fb', 50, undefined, [fix('fb', 4, 'aaa')]),
+    // A branch task in a factory repo, merged by the conductor 4 minutes later
+    // and integrated (the same merge again: one).
+    ev('br', 1, 'run_started', { time: t(60), recipe: 'vibe-build', workspace: { repo: 'column/factory-exp-base', branch: 'factory/br' } }),
+    ev('br', 2, 'run_ended', { time: t(40), end: 'succeeded' }),
+    ev('br', 3, 'branch_merged', { time: t(36), sha: 'm1' }),
+    ev('in', 1, 'run_started', { time: t(60), recipe: 'integrate', workspace: { repo: 'column/factory-exp-base', branch: 'factory/in' } }),
+    ev('in', 2, 'run_ended', { time: t(40), end: 'succeeded' }),
+    ev('in', 3, 'branch_merged', { time: t(36), sha: 'm1' }),
+    // Merged after the window's end; failed; a serious repo's branch with no PR.
+    ...task('late', 20),
+    ev('late', 9, 'pr_merged', { time: new Date(now.getTime() + 60_000).toISOString(), pr: pr(4) }),
+    ev('x', 1, 'run_started', { time: t(20), recipe: 'build-review', workspace: { repo: 'column/column', branch: 'factory/x' } }),
+    ev('x', 2, 'run_ended', { time: t(10), end: 'failed' }),
+    ev('y', 1, 'run_started', { time: t(20), recipe: 'build-review', workspace: { repo: 'column/column', branch: 'factory/y' } }),
+    ev('y', 2, 'run_ended', { time: t(10), end: 'succeeded' }),
+  ];
+  const got = interventions(events, new Date(t(24 * 60)), now);
+  assert.deepEqual(got.interventions.filter((i) => i.kind === 'hand_fix').map((i) => i.detail), ['aaa by cyu: fix', 'bbb by cyu: fix']);
+  assert.equal(got.merged_prs, 11);
+  // 10 PR lags of 60..600s and the branch's 240s: p50 is the 6th of 11, p90 the 10th.
+  assert.deepEqual(got.merge_lag, { p50_s: 300, p90_s: 540, merged: 11, unmerged: 3 }); // fa, fb, late
+
+  // A window ending before the merges at t(100): all ten are unmerged at its end.
+  const before = interventions(events, new Date(t(24 * 60)), new Date(t(100.5)));
+  assert.deepEqual(before.merge_lag, { p50_s: null, p90_s: null, merged: 0, unmerged: 10 });
+  const mid = interventions(events, new Date(t(24 * 60)), new Date(t(100)));
+  assert.deepEqual(mid.merge_lag, { p50_s: 300, p90_s: 540, merged: 10, unmerged: 0 });
+});
+
+test('new desk items: first seen in the window, by bold title, across renumbering and edits', () => {
+  const at = (h: number) => new Date(Date.UTC(2026, 11, 12, h));
+  const doc = (...items: string[]) => `# Desk\n\n## On the desk\n${items.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n`;
+  const versions = [
+    { at: at(1), body: doc('**Keys**: answer A-E', '**DMs**: set the flag') },
+    { at: at(3), body: doc('**DMs**: set the flag', '**Deploy** home') }, // Keys done, Deploy new
+    { at: at(4), body: doc('**DMs**: set the flag (Ashley next week)', '**Deploy** home', '**Keys**: answer A-E') }, // edited, renumbered, back
+    { at: at(5), body: doc('**DMs**', '**Deploy** home', 'plain item\n   more') },
+    { at: at(9), body: doc('**Later**') },
+  ];
+  assert.equal(newDeskItems(versions, at(2), at(6)), 2); // Deploy, plain item
+  assert.equal(newDeskItems(versions, at(0), at(6)), 4);
+  assert.equal(newDeskItems(versions, at(6), at(10)), 1);
+});
+
+test('GET /api/interventions: until bounds the window, and the desk doc\'s new items count', async () => {
+  const repo = memRepo();
+  await repo.writeNote('ann', { scope: 'factory', name: 'desk', format: 'markdown', body: '## On the desk\n1. **A**\n', by: 'agent:2' });
+  await repo.writeNote('ann', { scope: 'factory', name: 'desk', format: 'markdown', body: '## On the desk\n1. **A**\n2. **B**\n', by: 'agent:2' });
+  const now = new Date();
+  const q = (since: Date, until: Date) => url(`since=${encodeURIComponent(since.toISOString())}&until=${encodeURIComponent(until.toISOString())}`);
+  const body = (await getInterventions(repo, 'ann', q(new Date(now.getTime() - 3600_000), new Date(now.getTime() + 1000)))).body as { desk_items: number; until: string };
+  assert.equal(body.desk_items, 2);
+  const old = (await getInterventions(repo, 'ann', q(new Date(now.getTime() - 7200_000), new Date(now.getTime() - 3600_000)))).body as { desk_items: number };
+  assert.equal(old.desk_items, 0);
+  assert.equal((await getInterventions(repo, 'ann', url('until=tomorrow'))).status, 400);
 });
 
 test('the PR check\'s events don\'t move a run: a waiting run stays waiting, an ended one ended', async () => {

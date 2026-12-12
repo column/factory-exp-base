@@ -237,8 +237,13 @@ person closes, which counts as a closed PR.
 The recipe (`template/recipes/mandate/`) is a retro, then housekeeping, then
 at most one fix:
 
-- **brief** (`brief.sh`) reads `GET /api/interventions?since=` for the last
-  day and prints the score: weighted interventions per merged PR, a closed
+- **brief** (`brief.sh`) leads with the headline, today's and yesterday's:
+  attention per merge (the person's messages in agents' sessions, which the
+  brief reads through the Sessions API, plus new desk items plus their
+  answers, over the PRs and branches merged) and merge lag p50/p90 (task
+  end to merge, with the tasks still unmerged counted apart), from `GET
+  /api/interventions?since=&until=`. Then it reads the last day's
+  interventions and prints the score: weighted interventions per merged PR, a closed
   PR weighing `closed_pr_weight`. It lists the interventions, and the
   mandate's own PRs from the last `revert_window` with the score over equal
   spans before and after each merged. Then, a line each, what the retro
@@ -509,10 +514,11 @@ state,mergedAt,closedAt,commits`, until the PR merges or closes. Only ticks chec
 per open PR per tick. It appends to the run, through `POST /api/events` with
 the run's next seq:
 
-- `intervention` with `kind: "hand_fix"` for each commit on the PR without
-  a `Factory-Run: <task id>` trailer naming the run, once per sha. Builders
-  add the trailer to every commit, so a commit without it is a fix made by
-  hand.
+- `intervention` with `kind: "hand_fix"` for each commit on the PR with no
+  `Factory-Run:` trailer, once per sha, unless jpow-column[bot] wrote it.
+  Builders add the trailer to every commit, so a commit without it is a fix
+  made by hand. A commit with another task's trailer is that task's, merged
+  in. `GET /api/interventions` counts a sha once across tasks.
 - `intervention` with `kind: "closed_pr"` when the PR closed without
   merging, and `pr_merged` when it merged. Either one ends the check for the
   run (`GET /api/runs` shows it as `pr_state`).
@@ -620,9 +626,9 @@ unresolved, at) on a run whose PR is open, when that changed. The chief
 of staff hears of a ready PR only once gh says it is open, mergeable, green
 and has no unresolved thread, and the desk shows the rest as "PR needs
 work" with why.
-- The PR check keys hand fixes on the trailer, not the author, so a bot
-  commit with the trailer isn't one, and a commit without it is, whoever
-  wrote it.
+- The PR check keys hand fixes on the trailer and the bot: a commit with
+  any task's trailer, or by jpow-column[bot], isn't one; a commit by anyone
+  else without a trailer is.
 
 No factory PR requests reviewers, assigns or @-mentions anyone.
 
@@ -681,7 +687,7 @@ GitHub. Serious repos are unchanged.
   onto origin/main in a temp clone and runs the same checks, with no
   threads to read. `gate.sh` sizes `git diff origin/main...$LOOP_BRANCH`.
 - The PR check reads the branch's commits (GitHub's compare with main):
-  each without the task's trailer is a `hand_fix`, until it merges or the
+  each without a trailer or the bot as author is a `hand_fix`, until it merges or the
   task fails or is cancelled.
 - With `auto_merge: on`, each tick merges the branch of each build-review
   or vibe-build task that succeeded (`conductor/branchmerge.go`): clone main, skip on the brakes

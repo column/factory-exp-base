@@ -102,14 +102,16 @@ const threadsQuery = `query($o: String!, $n: String!, $p: Int!) { repository(own
   pullRequest(number: $p) { reviewThreads(first: 100) { nodes { isResolved } } } } }`
 
 type ghCommit struct {
-	OID       string    `json:"oid"`
-	Headline  string    `json:"messageHeadline"`
-	Body      string    `json:"messageBody"`
-	Committed time.Time `json:"committedDate"`
-	Authors   []struct {
-		Login string `json:"login"`
-		Name  string `json:"name"`
-	} `json:"authors"`
+	OID       string     `json:"oid"`
+	Headline  string     `json:"messageHeadline"`
+	Body      string     `json:"messageBody"`
+	Committed time.Time  `json:"committedDate"`
+	Authors   []ghAuthor `json:"authors"`
+}
+
+type ghAuthor struct {
+	Login string `json:"login"`
+	Name  string `json:"name"`
 }
 
 // prEvent is an event the PR check appends.
@@ -217,8 +219,7 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 	// Hand fixes go first, so one that lands just before the PR merges or
 	// closes is still counted.
 	for _, cm := range pr.Commits {
-		if cm.OID == "" || seen[cm.OID] || hasTrailer(cm.Body, run.ID) || hasTrailer(cm.Body, run.ID+"-integrate") ||
-			integrated(run) != "" && hasTrailer(cm.Body, integrated(run)) {
+		if cm.OID == "" || seen[cm.OID] || agentCommit(cm) {
 			continue
 		}
 		by := "someone"
@@ -248,13 +249,17 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 	return nil
 }
 
-// hasTrailer reports whether a commit message's body names the run in a
-// Factory-Run trailer.
-func hasTrailer(body, run string) bool {
-	for _, line := range strings.Split(body, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && k == "Factory-Run" && strings.TrimSpace(v) == run {
+// agentCommit reports whether a commit is an agent's, not a hand fix: it
+// has a Factory-Run trailer, any task's (a task's branch carries other
+// tasks' commits once it merges main), or the factory's bot wrote it.
+func agentCommit(cm ghCommit) bool {
+	for _, line := range strings.Split(cm.Body, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok && k == "Factory-Run" && strings.TrimSpace(v) != "" {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(cm.Authors, func(a ghAuthor) bool { return a.Login == botLogin || a.Name == botLogin })
 }
+
+// botLogin is the factory's bot, which commits merges and agents' work.
+const botLogin = "jpow-column[bot]"

@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 import { agentLink, nameFromTask, nameRuns, projectLink, takenNames, taskLink, taskNamePattern, uniqueName } from './names';
 import { BRIEFING, choices, DECISIONS, markDecided, parseDecision, type Decision } from './briefing';
-import { DESK, DESK_DONE, deskCount, deskItems, donePrs, parseDesk, removeDeskItem, type DeskItem } from './desk';
+import { DESK, DESK_DONE, FACTORY_REPOS, deskCount, deskItems, donePrs, newDeskItems, parseDesk, removeDeskItem, type DeskItem } from './desk';
 import { active, needsYou, tree } from './view';
 
 export type Kind = 'start' | 'answer' | 'stop' | 'create_agent' | 'decide';
@@ -908,8 +908,14 @@ const oneLine = (s: string, max = 200) => {
 // since then, and every run stalled now: open with no event for
 // STALLED_RUN, or succeeded with its PR unmerged STALLED_PR after. A stall
 // is at the time it began, which may be before since. merged_prs counts the
-// run PRs that merged since.
-export function interventions(events: EventRow[], since: Date, now = new Date()): { interventions: Intervention[]; merged_prs: number } {
+// run PRs that merged since. A hand fix counts once per sha, however many
+// tasks' branches carry it. merge_lag is how long a task's merge waited
+// after it ended.
+export function interventions(
+  events: EventRow[],
+  since: Date,
+  now = new Date(),
+): { interventions: Intervention[]; merged_prs: number; merge_lag: MergeLag } {
   const byRun = new Map<string, EventRow[]>();
   for (const row of events) {
     const list = byRun.get(row.run_id) ?? [];
@@ -919,6 +925,9 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
   const out: Intervention[] = [];
   let merged = 0;
   const branchShas = new Set<string>();
+  const fixShas = new Set<string>();
+  const lags: number[] = [];
+  let unmerged = 0;
   const inWindow = (at: string) => {
     const t = Date.parse(at);
     return t >= since.getTime() && t <= now.getTime();
@@ -930,10 +939,13 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
       if (inWindow(at)) out.push({ kind, ...base, at, pr: pr || null, detail: oneLine(detail) });
     };
     let state = '';
+    let ended: string | undefined;
+    let mergedAt: string | undefined;
     for (const row of rows) {
       const ev = (row.data ?? {}) as EventData;
       const at = ev.time ?? '';
       if (row.type === 'state_entered') state = ev.state ?? '';
+      if (row.type === 'run_ended') ended = ev.end === 'succeeded' ? at : undefined;
       if (row.type === 'answer' && ev.by !== LEAD) {
         add('answer', at, `answered ${ev.state ?? state} with ${ev.outcome ?? ''}${ev.note ? `: ${ev.note}` : ''}`);
       }
@@ -946,16 +958,23 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
       if (row.type === 'run_ended' && (ev.end === 'failed' || ev.end === 'exhausted')) {
         add('failed', at, `${ev.end}${ev.reason ? `: ${ev.reason}` : ''}`);
       }
-      if (row.type === INTERVENTION && (ev.kind === 'hand_fix' || ev.kind === 'closed_pr')) {
+      if (row.type === INTERVENTION && (ev.kind === 'closed_pr' || (ev.kind === 'hand_fix' && !(ev.sha && fixShas.has(ev.sha))))) {
+        if (ev.sha && inWindow(at)) fixShas.add(ev.sha);
         add(ev.kind, at, ev.detail ?? ev.kind, ev.pr || run.pr);
       }
-      if (row.type === PR_MERGED && inWindow(at)) merged++;
+      if (row.type !== PR_MERGED && row.type !== BRANCH_MERGED) continue;
+      mergedAt ??= at;
       // An integrate task's merge is on its task too: one merge.
-      if (row.type === BRANCH_MERGED && inWindow(at) && !branchShas.has(ev.sha ?? '')) {
-        branchShas.add(ev.sha ?? '');
-        merged++;
-      }
+      if (!inWindow(at) || (row.type === BRANCH_MERGED && branchShas.has(ev.sha ?? ''))) continue;
+      if (row.type === BRANCH_MERGED) branchShas.add(ev.sha ?? '');
+      merged++;
+      if (ended) lags.push(Math.max(0, Date.parse(at) - Date.parse(ended)) / 1000);
     }
+    // Ended in the window with a PR, or a branch in a factory repo, and not
+    // merged by its end.
+    const work = run.pr || (run.branch && FACTORY_REPOS.includes(`github.com/${run.repo}`));
+    const open = !mergedAt || Date.parse(mergedAt) > now.getTime();
+    if (ended && inWindow(ended) && work && run.pr_state !== 'closed' && open) unmerged++;
     const last = Date.parse(run.updated_at);
     if (Number.isNaN(last)) continue;
     let stalled: { at: number; detail: string } | undefined;
@@ -969,19 +988,52 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
     }
   }
   out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  return { interventions: out, merged_prs: merged };
+  return { interventions: out, merged_prs: merged, merge_lag: { ...percentiles(lags), merged: lags.length, unmerged } };
+}
+
+// MergeLag is how long merges in a window waited after their task ended,
+// in seconds, and how many tasks that ended in it weren't merged by its end.
+export type MergeLag = { p50_s: number | null; p90_s: number | null; merged: number; unmerged: number };
+
+// percentiles is the nearest-rank p50 and p90 of some numbers.
+export function percentiles(xs: number[]): { p50_s: number | null; p90_s: number | null } {
+  const s = [...xs].sort((a, b) => a - b);
+  const at = (p: number) => (s.length ? s[Math.ceil(p * s.length) - 1] : null);
+  return { p50_s: at(0.5), p90_s: at(0.9) };
 }
 
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i;
 
-// GET /api/interventions?since=<RFC3339>: interventions since then, by
-// default in the last 24 hours, and how many run PRs merged. The mandate
-// weighs them; this doesn't.
+// GET /api/interventions?since=<RFC3339>&until=<RFC3339>: interventions
+// from since, by default 24 hours before until, to until, by default now;
+// how many run PRs merged; merge lag; and the attention the app can see:
+// answers the person gave (not a lead's) and new items on the desk. The
+// person's messages to agents are in sessions the app can't read: the
+// mandate's brief counts those. The mandate weighs these; this doesn't.
 export async function getInterventions(repo: Repo, owner: string, url: URL, now = new Date()): Promise<Result> {
-  const raw = url.searchParams.get('since');
-  const since = raw ? new Date(raw) : new Date(now.getTime() - 24 * 3600_000);
-  if (raw && (!rfc3339.test(raw) || Number.isNaN(since.getTime()))) return bad('since must be an RFC3339 time');
-  return ok({ since: since.toISOString(), ...interventions(await repo.events(owner), since, now) });
+  const time = (k: string) => {
+    const raw = url.searchParams.get(k);
+    if (!raw) return undefined;
+    return rfc3339.test(raw) && !Number.isNaN(Date.parse(raw)) ? new Date(raw) : null;
+  };
+  const until = time('until');
+  if (until === null) return bad('until must be an RFC3339 time');
+  const end = until ?? now;
+  const since = time('since');
+  if (since === null) return bad('since must be an RFC3339 time');
+  const start = since ?? new Date(end.getTime() - 24 * 3600_000);
+  const got = interventions(await repo.events(owner), start, end);
+  const desk = (await repo.notes(owner, DESK.scope)).find((n) => n.name === DESK.name);
+  const versions = desk ? (await repo.noteHistory(owner, desk.id)).filter((v) => v.action !== 'delete' && v.at <= end).reverse() : [];
+  const from = Math.max(0, versions.filter((v) => v.at < start).length - 1);
+  const bodies = await Promise.all(versions.slice(from).map((v) => repo.noteVersion(owner, desk!.id, v.version)));
+  return ok({
+    since: start.toISOString(),
+    until: end.toISOString(),
+    ...got,
+    person_answers: got.interventions.filter((i) => i.kind === 'answer').length,
+    desk_items: newDeskItems(bodies.filter((b) => b !== undefined), start, end),
+  });
 }
 
 // outcomes lists the outcomes a person can answer a state with.

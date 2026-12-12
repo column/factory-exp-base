@@ -266,6 +266,11 @@ func (d *DevApp) Do(_ context.Context, method, path string, body []byte) ([]byte
 		out = map[string]any{"items": []any{}, "count": st.Desk}
 	case route == "GET /api/interventions":
 		now := time.Now().UTC()
+		if raw := u.Query().Get("until"); raw != "" {
+			if now, err = time.Parse(time.RFC3339, raw); err != nil {
+				return nil, &StatusError{Status: 400, Body: "until must be an RFC3339 time"}
+			}
+		}
 		since := now.Add(-24 * time.Hour)
 		if raw := u.Query().Get("since"); raw != "" {
 			if since, err = time.Parse(time.RFC3339, raw); err != nil {
