@@ -36,8 +36,8 @@ export function parseBrief(body: string): BriefLine[] {
       .replace(/\*\*|__/g, '')
       .trim();
     if (!line || /^#{1,6}\s/.test(line)) continue;
-    const m = /^([A-Za-z][A-Za-z ']{0,24}?)\s*:\s+(.+)$/.exec(line);
-    out.push(m ? { label: m[1].trim(), text: m[2].trim() } : { text: line });
+    const m = /^([A-Za-z][A-Za-z ']{0,24}?)\s*:(?:\s+(.*))?$/.exec(line);
+    out.push(m ? { label: m[1].trim(), text: (m[2] ?? '').trim() } : { text: line });
   }
   return out;
 }

@@ -32,6 +32,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import type { Note, NoteInfo, NoteVersion } from '@/lib/api';
 import { ago } from '@/lib/time';
+import { TEMPLATES, type Template } from '@/lib/templates';
 import { cn } from '@/lib/utils';
 
 type Doc = Note & { action?: NoteVersion['action'] };
@@ -47,10 +48,12 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
   const [doc, setDoc] = useState<Doc>();
   const [version, setVersion] = useState<number>(); // an old version being read
   const [draft, setDraft] = useState<string>(); // the body being edited
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<Template>(); // the template a new document starts from
   const [pending, start] = useTransition();
   // A document just made here is open before the page's list has it.
   const made = useRef<number>(undefined);
+  // The template picked, until its menu has closed and given focus back.
+  const picked = useRef<Template>(undefined);
   const listed = notes.find((n) => n.id === open);
   if (listed && made.current === open) made.current = undefined;
   const info = listed ?? (doc && doc.id === open && made.current === open ? doc : undefined);
@@ -92,12 +95,13 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
   };
 
   const create = (name: string) => {
-    setCreating(false);
+    const body = creating?.body(scope) ?? '';
+    setCreating(undefined);
     name = name.trim();
     if (!name) return;
     start(async () => {
-      const json = name.endsWith('.json');
-      const r = await writeNote({ scope, name }, json ? 'json' : 'markdown', json ? '{}' : '');
+      const json = !body && name.endsWith('.json');
+      const r = await writeNote({ scope, name }, json ? 'json' : 'markdown', json ? '{}' : body);
       if ('error' in r) return void toast.error(r.error);
       const fresh = await readNote(r.id);
       if ('error' in fresh) return void toast.error(fresh.error);
@@ -145,13 +149,34 @@ export function Notebook({ scope, notes, who }: { scope: string; notes: NoteInfo
           <span className="text-paragraph-sm text-muted-foreground">
             {notes.length ? `${notes.length} ${notes.length === 1 ? 'document' : 'documents'}` : 'Notebook'}
           </span>
-          <Button size="icon-xs" variant="muted" title="New document" onClick={() => setCreating(true)}>
-            <Plus />
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon-xs" variant="muted" title="New document">
+                <Plus />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              onCloseAutoFocus={(e) => {
+                if (!picked.current) return;
+                e.preventDefault();
+                setCreating(picked.current);
+                picked.current = undefined;
+              }}
+            >
+              {TEMPLATES.map((t) => (
+                <DropdownMenuItem key={t.label} onSelect={() => (picked.current = t)}>
+                  {t.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         {creating ? (
           <input
+            key={creating.label}
             autoFocus
+            defaultValue={creating.name}
             placeholder="Name, then Enter"
             maxLength={200}
             aria-label="New document name"
