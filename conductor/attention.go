@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -85,14 +86,24 @@ func (b Brief) attention(ctx context.Context, since, until time.Time) (Attention
 		return a, nil
 	}
 	agents, err := b.App.Agents(ctx)
+	// The sessions are read at once: the chief's day can be tens of pages.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for _, ag := range agents {
 		if ag.Session == "" {
 			continue
 		}
-		n, serr := personMessages(ctx, *b.Sessions, ag.Session, since, until)
-		a.Messages += n
-		err = errors.Join(err, serr)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n, serr := personMessages(ctx, *b.Sessions, ag.Session, since, until)
+			mu.Lock()
+			defer mu.Unlock()
+			a.Messages += n
+			err = errors.Join(err, serr)
+		}()
 	}
+	wg.Wait()
 	if err != nil {
 		a.NoMessages = fmt.Errorf("read the agents' sessions: %w", err)
 	}
@@ -105,6 +116,10 @@ func (b Brief) attention(ctx context.Context, since, until time.Time) (Attention
 // ("From the research lead (agent 8): ...").
 var notPerson = []string{"factory-", "[Slack DM", "From the "}
 
+// maxSessionPages caps how far back personMessages reads a session: past it,
+// the count is unknown rather than slow.
+const maxSessionPages = 200
+
 // personMessages counts the messages the person sent a session between since
 // and until. A message may come in several chunks. The session's first
 // message is the conductor's introduction, and doesn't count.
@@ -115,7 +130,10 @@ func personMessages(ctx context.Context, api Sessions, session string, since, un
 	}
 	var msgs []msg // newest first
 	before, inUser := "", false
-	for {
+	for page := 0; ; page++ {
+		if page == maxSessionPages {
+			return 0, fmt.Errorf("session %s: %d pages without reaching %s", session, page, since.UTC().Format(time.RFC3339))
+		}
 		events, more, err := api.Before(ctx, session, before)
 		if err != nil {
 			return 0, err

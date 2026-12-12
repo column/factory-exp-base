@@ -258,9 +258,11 @@ two boxes) all append its first event, where the app's unique
 `(owner, run, seq)` lets one through. The losers start nothing and report
 nothing.
 
-Mandate runs belong to no project. When one waits, the person answers, not
-a lead: a lead answering for the mandate would be the factory grading its
-own change, and a lead's answer doesn't count as an intervention. The run's
+Mandate runs belong to no project. When one waits, the person answers,
+unless factory.yaml's `mandate_lead_project` names a project: then that
+project's lead gets the mandate's asks, infra failures, stalls, ends and
+merge hand-offs, as for a task of its own, and a lead's answer doesn't
+count as an intervention. The run's
 own answers, failures and stalls don't count against it either (its brief
 leaves out run ids starting `mandate-`), except a PR of its own that a
 person closes, which counts as a closed PR.
@@ -282,7 +284,8 @@ at most one fix:
   tasks, notebook docs untouched for 14 days,
   projects idle for 14 days with nothing running, and yesterday's
   `factory/retro/<date>` with the branch of its fix PR. A part it can't read
-  is left out or says so. It stays under the 40 lines a script's output
+  is left out or says so. The parts are read at once and printed in order,
+  each within 3m: one past that prints `<part>: skipped` and the rest go on. It stays under the 40 lines a script's output
   keeps in the next hand-off, so the agents fetch the rest themselves: the
   retro reads the person's messages to the chief of staff (its session's
   events, through the Sessions API) and `GET /api/workflows/stats`, and

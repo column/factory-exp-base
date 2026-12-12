@@ -183,14 +183,14 @@ func (c *Conductor) tellMerge(ctx context.Context, r Run, seq int, note, tail st
 	if err != nil {
 		return err
 	}
-	lead, ev := c.leadOf(agents, r.Effort), runner.Event{Seq: seq, Time: c.now().UTC(), Type: leadStalled, Reason: mergeReason, Note: note}
+	lead, ev := c.leadOf(agents, c.project(r)), runner.Event{Seq: seq, Time: c.now().UTC(), Type: leadStalled, Reason: mergeReason, Note: note}
 	if lead != nil && c.JPow != nil {
 		ref, what := r.PR, "the PR"
 		if c.branchRun(r) {
 			ref, what = branchLink(r), "the branch "+r.Branch
 		}
 		msg := fmt.Sprintf("factory-automerge: %s\n\nThe conductor can't merge %s of task %s (%s) in your project %s: %s.\n",
-			ref, what, r.ID, summary(r.Task), r.Effort, note[strings.Index(note, ": ")+2:])
+			ref, what, r.ID, summary(r.Task), c.project(r), note[strings.Index(note, ": ")+2:])
 		if lines := strings.Split(strings.TrimSpace(tail), "\n"); tail != "" {
 			msg += "\n```\n" + strings.Join(lines[max(0, len(lines)-20):], "\n") + "\n```\n"
 		}

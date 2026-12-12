@@ -155,7 +155,9 @@ func (s Sessions) Events(ctx context.Context, id, after string) ([]SessionEvent,
 
 // Before returns a page of the session's events, newest first, before the
 // event with id before (from the newest when empty), and whether there may
-// be more.
+// be more. The API's desc page is the newest events but lists them oldest
+// first, so its last event isn't the page's oldest: read from it as the
+// cursor, a caller would step back one event a call.
 func (s Sessions) Before(ctx context.Context, id, before string) ([]SessionEvent, bool, error) {
 	q := url.Values{"order": {"desc"}, "limit": {fmt.Sprint(eventPage)}}
 	if before != "" {
@@ -166,6 +168,9 @@ func (s Sessions) Before(ctx context.Context, id, before string) ([]SessionEvent
 		Next   string         `json:"next_cursor"`
 	}
 	err := s.call(ctx, "GET", "/"+url.PathEscape(id)+"/events?"+q.Encode(), nil, &out)
+	if ev := out.Events; len(ev) > 1 && ev[0].CreatedAtNS < ev[len(ev)-1].CreatedAtNS {
+		slices.Reverse(ev)
+	}
 	return out.Events, out.Next != "", err
 }
 

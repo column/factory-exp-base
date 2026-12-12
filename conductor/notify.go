@@ -291,7 +291,7 @@ func (c *Conductor) notices(ctx context.Context, agents []Agent, runs []Run, hel
 			key := fmt.Sprintf("wait:%s:%d", r.ID, r.WaitSeq)
 			if why, ok := left[fmt.Sprintf("%s/%d", r.ID, r.WaitSeq)]; ok {
 				add(key, fmt.Sprintf("Its lead left a question%s for %s (%s)", at, person, summary(why)), r, c.runLink(r))
-			} else if c.leadOf(agents, r.Effort) == nil {
+			} else if c.leadOf(agents, c.project(r)) == nil {
 				add(key, fmt.Sprintf("Waits on %s%s, with no lead to ask", person, at), r, c.runLink(r))
 			}
 		case "succeeded":
