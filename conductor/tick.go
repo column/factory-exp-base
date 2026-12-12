@@ -56,6 +56,10 @@ type Config struct {
 	// MandateErr says why Mandate didn't parse. The mandate is then off,
 	// and everything else goes on.
 	MandateErr error `yaml:"-"`
+	// BotRepos are the repos (owner/name) whose task PRs the conductor
+	// opens as its own GitHub identity: recipes' open-pr steps read them as
+	// FACTORY_BOT_REPOS. In other repos the builder opens the PR itself.
+	BotRepos []string `yaml:"bot_repos"`
 }
 
 // closedPRWeight is how many interventions a closed PR counts as: 3 unless
@@ -114,6 +118,11 @@ func LoadConfig(repo string) (Config, error) {
 	}
 	if c.ChiefWakeCap != nil && *c.ChiefWakeCap < 1 {
 		return c, fmt.Errorf("factory.yaml: chief_wake_cap is %d; want 1 or more", *c.ChiefWakeCap)
+	}
+	for i, r := range c.BotRepos {
+		if !repoName.MatchString(r) || slices.Contains(c.BotRepos[:i], r) {
+			return c, fmt.Errorf("factory.yaml: bot_repos has %q; want distinct owner/name repos", r)
+		}
 	}
 	return c, nil
 }

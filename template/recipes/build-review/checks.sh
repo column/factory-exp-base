@@ -1,5 +1,6 @@
 #!/bin/sh
-# The checks step: wait for the builder's PR ($PR) to finish its checks.
+# The checks step: wait for the run's PR ($PR, or the open one on the
+# branch) to finish its checks.
 # Exit 0 passes, 1 fails. Required checks when the repo has any, else all of
 # them. A PR with no checks passes, since there is nothing to wait for, but
 # only once it has had none for a few looks: checks take a moment to show up
@@ -8,6 +9,15 @@ set -u
 looks=${CHECKS_LOOKS:-4}
 first=${CHECKS_FIRST:-10}
 delay=${CHECKS_DELAY:-30}
+# Find the PR by its branch when the builder reported none: the open-pr
+# step opened it.
+if [ -z "${PR:-}" ]; then
+	PR=$(gh pr list --repo "${LOOP_REPO:-}" --head "${LOOP_BRANCH:-}" --json url --jq '.[0].url // empty') || exit 2
+fi
+if [ -z "$PR" ]; then
+	echo "no open PR for ${LOOP_BRANCH:-the branch}"
+	exit 1
+fi
 repo=$(echo "$PR" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/.*#\1#p')
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null)
 if [ -n "$repo" ] && [ -n "$head" ] && gh api "repos/$repo" --jq .full_name >/dev/null 2>&1; then

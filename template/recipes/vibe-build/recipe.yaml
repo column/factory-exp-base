@@ -13,12 +13,13 @@ roles:
   reviewer: {prompt: reviewer.md, provider: jpow}
 start: build
 escalate: you
-max_turns: 8
+max_turns: 11
 states:
-  build:     {actor: builder, next: gate}
+  build:     {actor: builder, next: open-pr}
+  open-pr:   {run: 'sh recipe/open-pr.sh', timeout: 5m, on: {ok: gate, fail: fix}, max: 5}
   gate:      {run: 'sh recipe/gate.sh', timeout: 5m, on: {small: done, review: review, fail: fix}, max: 3}
   review:    {actor: reviewer, on: {approve: done, changes: fix}, max: 2}
-  fix:       {actor: builder, next: gate}
+  fix:       {actor: builder, next: open-pr}
   you:       {actor: human, on: {go: build, drop: cancelled}}
   done:      {final: succeeded}
   cancelled: {final: cancelled}
