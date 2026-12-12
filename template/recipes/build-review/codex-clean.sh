@@ -10,6 +10,17 @@
 # that never answers passes, saying so. Exit 0 passes, 1 sends it to fix, 2 escalates. Vibe repos
 # skip it with "outcome: skip".
 set -u
+# branchmode is whether $LOOP_REPO's tasks merge with no PR: vibe_merge is
+# branch ($FACTORY_VIBE_MERGE) and it is a vibe repo.
+branchmode() {
+	[ "${FACTORY_VIBE_MERGE:-pr}" = branch ] && [ -n "${LOOP_REPO:-}" ] &&
+		case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in *" $LOOP_REPO "*) true ;; *) false ;; esac
+}
+if branchmode; then
+	echo "$LOOP_REPO merges with no PR (vibe_merge: branch): no Codex stage"
+	echo "outcome: skip"
+	exit 0
+fi
 delay=${CHECKS_DELAY:-30}
 wait=${CODEX_WAIT:-1200}
 repo=$(echo "${PR:-}" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')

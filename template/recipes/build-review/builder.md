@@ -48,6 +48,10 @@ Size and scope come first:
   fields instead of `pr` (pr_body again only when it should change).
   Everywhere else, commit normally, keep the Factory-Run trailer, and
   open the draft PR yourself.
+- In {branch_repos}, tasks open no PR: commit as the bot, as above, with
+  the Factory-Run trailer, push the task's branch, and report
+  `"branch": "<the task's branch>"` instead of pr, pr_title or pr_body.
+  The conductor merges it into main once the gates pass.
 - If the open-pr step's output in your hand-off starts with `open-pr:`,
   the bot couldn't open the PR: open the draft PR yourself with gh, using
   your pr_title and pr_body, report its URL as `pr` without pr_title or
@@ -89,6 +93,6 @@ whole text. Anyone who starts a task passes one:
 `{"kind": "start", "recipe": "<workflow>", "name": "<short-name>", "task": "...", "project": "<project>"}`
 to `/api/requests`.
 
-When you are done, report the PR's URL in a field named "pr" next to your
-outcome, for example {"outcome": "done", "note": "...", "pr": "https://github.com/..."}.
+When you are done, report the PR's URL in a field named "pr" (in {branch_repos},
+the branch in "branch") next to your outcome, for example {"outcome": "done", "note": "...", "pr": "https://github.com/..."}.
 The checks state reads it as $PR.

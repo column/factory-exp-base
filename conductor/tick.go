@@ -74,12 +74,26 @@ type Config struct {
 	// builder itself, as in serious repos. Scripts read it as
 	// FACTORY_PR_AUTHOR.
 	PRAuthor string `yaml:"pr_author"`
+	// VibeMerge is how VibeRepos' tasks land: pr (the default), a PR per
+	// task, or branch, no PR: the builder pushes the task's branch and
+	// auto-merge merges it into main (branchmerge.go). Scripts read it as
+	// FACTORY_VIBE_MERGE.
+	VibeMerge string `yaml:"vibe_merge"`
+}
+
+// BranchRepos are the repos whose tasks merge with no PR: VibeRepos when
+// vibe_merge is branch.
+func (c Config) BranchRepos() []string {
+	if c.VibeMerge == "branch" {
+		return c.VibeRepos
+	}
+	return nil
 }
 
 // BotPRRepos are the repos whose task PRs the conductor's bot opens:
-// VibeRepos, unless pr_author is person.
+// VibeRepos, unless pr_author is person or vibe_merge is branch.
 func (c Config) BotPRRepos() []string {
-	if c.PRAuthor == "person" {
+	if c.PRAuthor == "person" || c.VibeMerge == "branch" {
 		return nil
 	}
 	return c.VibeRepos
@@ -167,6 +181,13 @@ func LoadConfig(repo string) (Config, error) {
 	case "bot", "person":
 	default:
 		return c, fmt.Errorf("factory.yaml: pr_author is %q; want bot or person", c.PRAuthor)
+	}
+	switch c.VibeMerge {
+	case "":
+		c.VibeMerge = "pr"
+	case "pr", "branch":
+	default:
+		return c, fmt.Errorf("factory.yaml: vibe_merge is %q; want branch or pr", c.VibeMerge)
 	}
 	for i, r := range c.VibeRepos {
 		if !repoName.MatchString(r) || slices.Contains(c.VibeRepos[:i], r) {
@@ -777,7 +798,7 @@ func (c *Conductor) reload() {
 func (c *Conductor) scriptEnv() []string {
 	vibe := strings.Join(c.Config.VibeRepos, " ")
 	return append(slices.Clip(c.ScriptEnv), "FACTORY_VIBE_REPOS="+vibe, "FACTORY_BOT_REPOS="+vibe,
-		"FACTORY_PR_AUTHOR="+c.Config.PRAuthor)
+		"FACTORY_PR_AUTHOR="+c.Config.PRAuthor, "FACTORY_VIBE_MERGE="+c.Config.VibeMerge)
 }
 
 // runner opens a run with its own copy of its recipe. Shell turns run in the

@@ -14,8 +14,9 @@ import (
 // the task's branch, and the rules every factory agent works under. person
 // is whose factory it is, and fills in {person} in the role's prompt; vars
 // fills in others, such as {revert_window}. In vibeRepos, the role's
-// instructions may leave opening the PR to the factory's bot.
-func Handoff(in provider.Handoff, marker, person string, vars map[string]string, vibeRepos []string) string {
+// instructions may leave opening the PR to the factory's bot; in
+// branchRepos there is no PR, and auto-merge merges the task's branch.
+func Handoff(in provider.Handoff, marker, person string, vars map[string]string, vibeRepos, branchRepos []string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
@@ -43,9 +44,15 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 		}
 		p("- Repo: %s (https://github.com/%s)\n", ws.Repo, ws.Repo)
 		p("- Branch: %s. If it doesn't exist on GitHub yet, create it from %s. Work only on this branch.\n", ws.Branch, base)
-		if slices.Contains(vibeRepos, ws.Repo) {
+		branch := slices.Contains(branchRepos, ws.Repo)
+		switch {
+		case branch && in.Access == "write":
+			p("- No pull request: push %s and report \"branch\": \"%s\" instead of a PR. The conductor merges it into main once the gates pass.\n\n", ws.Branch, ws.Branch)
+		case branch:
+			p("- No pull request: the change is `git diff origin/main...origin/%s`.\n\n", ws.Branch)
+		case slices.Contains(vibeRepos, ws.Repo):
 			p("- The pull request goes in %s, against %s. If your instructions say the factory's bot opens it, don't open it yourself: push the branch and report what they ask for.\n\n", ws.Repo, base)
-		} else {
+		default:
 			p("- Open the pull request in %s, against %s.\n\n", ws.Repo, base)
 		}
 	}
@@ -84,7 +91,9 @@ func Handoff(in provider.Handoff, marker, person string, vars map[string]string,
 	if in.Access == "write" {
 		p("- End every commit message with the trailer `Factory-Run: %s`. A commit without it counts as a fix made by hand.\n", in.Run)
 		p("- Push %s. Never push to any other branch.\n", ws.Branch)
-		if len(do) == 0 {
+		if slices.Contains(branchRepos, ws.Repo) {
+			p("- Open no pull request, and never push to main or merge anything.\n")
+		} else if len(do) == 0 {
 			p("- Open draft pull requests only. Never mark one ready for review, and never merge anything.\n")
 		}
 	} else {

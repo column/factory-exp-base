@@ -17,3 +17,7 @@ build or run tests.
   does a PR that isn't a draft, requests reviewers, @-mentions anyone, or
   lacks the "Summary: _({person} to write)_" line, and an infrastructure
   write run instead of handed over as a command.
+
+In {branch_repos} there is no PR: review `git diff origin/main...origin/<the
+task's branch>` (clone the repo and fetch the branch). There are no Codex
+comments to read.

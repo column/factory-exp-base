@@ -6,6 +6,17 @@
 # earlier round comes off first, so the bot looks again. Vibe repos are
 # done once reviewed, so they skip it with "outcome: skip".
 set -u
+# branchmode is whether $LOOP_REPO's tasks merge with no PR: vibe_merge is
+# branch ($FACTORY_VIBE_MERGE) and it is a vibe repo.
+branchmode() {
+	[ "${FACTORY_VIBE_MERGE:-pr}" = branch ] && [ -n "${LOOP_REPO:-}" ] &&
+		case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in *" $LOOP_REPO "*) true ;; *) false ;; esac
+}
+if branchmode; then
+	echo "$LOOP_REPO merges with no PR (vibe_merge: branch): nothing to mark ready"
+	echo "outcome: skip"
+	exit 0
+fi
 repo=$(echo "${PR:-}" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')
 case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in
 *" $repo "*)

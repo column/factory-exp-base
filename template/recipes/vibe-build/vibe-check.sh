@@ -7,11 +7,19 @@
 # app's npm run check or next build. The app's run only when the PR
 # touches app/, go test when it touches anything else but docs, and all
 # do when that can't be told. Without go or node it escalates: it never
-# passes without checking.
+# passes without checking. With vibe_merge: branch and no $PR, it checks
+# $LOOP_BRANCH merged onto origin/main the same way, with no threads to
+# read; auto-merge has it check its own merge, in $CHECK_DIR, as it is.
 set -u
+if [ -z "${PR:-}" ] && [ "${FACTORY_VIBE_MERGE:-pr}" = branch ] && [ -n "${LOOP_REPO:-}" ] && [ -n "${LOOP_BRANCH:-}" ]; then
+	repo=$LOOP_REPO base=${LOOP_BASE:-main} what=$LOOP_BRANCH
+	conflict="merge origin/$base into the branch (a real merge, not a rebase), fix the conflicts and push"
+else
+# A PR: GitHub says whether it merges, and which threads are open.
+what=${PR:-}
 repo=$(echo "${PR:-}" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')
 if [ -z "$repo" ]; then
-	echo "no GitHub PR to check: ${PR:-none}"
+	echo "no GitHub PR or branch to check: ${PR:-none}"
 	exit 1
 fi
 # GitHub says UNKNOWN until it has worked out a new head.
@@ -42,27 +50,39 @@ if [ -n "$left" ]; then
 	echo "$left"
 	exit 1
 fi
-tmp=$(mktemp -d) || exit 2
-trap 'rm -rf "$tmp"' EXIT
-gh repo clone "$repo" "$tmp" -- --quiet --filter=blob:none --branch "$base" || exit 2
-cd "$tmp" || exit 2
-git fetch --quiet origin "pull/${PR##*/}/head" || exit 2
-if ! git -c user.name=factory -c user.email=factory@localhost merge --quiet --no-edit FETCH_HEAD >/dev/null 2>&1; then
-	echo "$PR doesn't merge onto origin/$base: $conflict"
-	exit 1
 fi
+if [ -n "${CHECK_DIR:-}" ]; then
+	cd "$CHECK_DIR" || exit 2
+else
+	tmp=$(mktemp -d) || exit 2
+	trap 'rm -rf "$tmp"' EXIT
+	gh repo clone "$repo" "$tmp" -- --quiet --filter=blob:none --branch "$base" || exit 2
+	cd "$tmp" || exit 2
+	if [ -n "${PR:-}" ]; then
+		git fetch --quiet origin "pull/${PR##*/}/head" || exit 2
+	elif ! git fetch --quiet origin "$what"; then
+		echo "no branch $what on $repo: push it"
+		exit 1
+	fi
+	if ! git -c user.name=factory -c user.email=factory@localhost merge --quiet --no-edit FETCH_HEAD >/dev/null 2>&1; then
+		echo "$what doesn't merge onto origin/$base: $conflict"
+		exit 1
+	fi
+fi
+# The checks run as on any box: $PR is the script's, not theirs.
+unset PR
 files=$(git diff --name-only "origin/$base" HEAD) || files='unsure.go
 app/'
 need() {
 	command -v "$1" >/dev/null || {
-		echo "$1 is not on this box, so $PR can't be checked"
+		echo "$1 is not on this box, so $what can't be checked"
 		exit 2
 	}
 }
 run() {
 	echo "\$ $*"
 	"$@" || {
-		echo "failed on $PR merged onto origin/$base: $*"
+		echo "failed on $what merged onto origin/$base: $*"
 		exit 1
 	}
 }
@@ -78,4 +98,4 @@ if echo "$files" | grep -q '^app/'; then
 	run npm run check
 	run env BASE_PATH=/factory-exp npx next build
 fi
-echo "$PR merged onto origin/$base: mergeable, nothing unresolved, checks pass"
+echo "$what merged onto origin/$base: mergeable, nothing unresolved, checks pass"

@@ -519,7 +519,7 @@ func TestMandatePrompt(t *testing.T) {
 	}
 	vars := map[string]string{"revert_window": RevertWindowText(Config{RevertWindow: 168 * time.Hour})}
 	got := Handoff(provider.Handoff{Run: "mandate-20261211", State: "propose", Role: "mandate", Prompt: string(prompt), Access: "write",
-		Outcomes: []string{"done", "stuck"}, Workspace: provider.Workspace{Repo: fixRepo, Branch: fixBranch}}, "factory-turn: x", "Charles Yu", vars, nil)
+		Outcomes: []string{"done", "stuck"}, Workspace: provider.Workspace{Repo: fixRepo, Branch: fixBranch}}, "factory-turn: x", "Charles Yu", vars, nil, nil)
 	for _, want := range []string{"You run Charles Yu's agent work.", "lower the count within 7 days, open a draft PR that reverts it."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("hand-off lacks %q", want)

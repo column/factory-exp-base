@@ -32,6 +32,7 @@ const (
 	evIntervention = "intervention"
 	evPRMerged     = "pr_merged"
 	evPRState      = "pr_state"
+	evBranchMerged = "branch_merged" // auto-merge merged a task's branch, with no PR
 )
 
 var prURL = regexp.MustCompile(`^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$`)
@@ -118,6 +119,7 @@ type prEvent struct {
 	Kind    string    `json:"kind,omitempty"` // an intervention's: hand_fix or closed_pr
 	SHA     string    `json:"sha,omitempty"`
 	PR      string    `json:"pr"`
+	Branch  string    `json:"branch,omitempty"` // a branch_merged's
 	Detail  string    `json:"detail,omitempty"`
 	*PRGate           // a pr_state's
 }
@@ -125,7 +127,7 @@ type prEvent struct {
 // prCheckEvent reports whether an event is the PR check's, which the runner
 // and the answers it applies look past.
 func prCheckEvent(typ string) bool {
-	return typ == evIntervention || typ == evPRMerged || typ == evPRState
+	return typ == evIntervention || typ == evPRMerged || typ == evPRState || typ == evBranchMerged
 }
 
 // checkPRs runs the PR check on every run with a GitHub PR the check hasn't
@@ -137,24 +139,45 @@ func (c *Conductor) checkPRs(ctx context.Context) error {
 	}
 	var errs []error
 	for _, run := range runs {
-		if run.PRState != "" || !prURL.MatchString(run.PR) {
+		// A branch that will never merge has nothing more to count.
+		dead := run.Status == "failed" || run.Status == "cancelled" || run.Status == "exhausted"
+		if run.PRState != "" || !prURL.MatchString(run.PR) && (!c.branchRun(run) || dead) {
 			continue
 		}
 		if err := c.checkPR(ctx, run); err != nil {
-			errs = append(errs, fmt.Errorf("run %s: check %s: %w", run.ID, run.PR, err))
+			errs = append(errs, fmt.Errorf("run %s: check %s: %w", run.ID, cmp.Or(run.PR, run.Branch), err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
+// branchCommits is the jq that turns GitHub's compare of main and a task's
+// branch into the commits on the branch, as ghCommit reads them.
+const branchCommits = `[.commits[] | {oid: .sha, messageHeadline: (.commit.message | split("\n")[0]), messageBody: .commit.message,
+  committedDate: .commit.committer.date, authors: [{login: (.author.login // ""), name: .commit.author.name}]}]`
+
 func (c *Conductor) checkPR(ctx context.Context, run Run) error {
-	out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", run.PR, "--json", prFields)
-	if err != nil {
-		return fmt.Errorf("gh pr view: %w: %s", err, strings.TrimSpace(string(stderr)))
-	}
 	var pr ghPR
-	if err := json.Unmarshal(out, &pr); err != nil {
-		return fmt.Errorf("gh pr view: %w", err)
+	if c.branchRun(run) {
+		// No PR: a hand fix is a commit on the task's branch without its
+		// trailer, and there is no state to record.
+		out, err := c.gh(ctx, "api", "repos/"+run.Repo+"/compare/main..."+run.Branch, "--jq", branchCommits)
+		if err != nil && strings.Contains(err.Error(), "Not Found") {
+			return nil // not pushed yet, or gone
+		} else if err == nil {
+			err = json.Unmarshal([]byte(out), &pr.Commits)
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		out, stderr, err := c.GH(ctx, nil, "gh", "pr", "view", run.PR, "--json", prFields)
+		if err != nil {
+			return fmt.Errorf("gh pr view: %w: %s", err, strings.TrimSpace(string(stderr)))
+		}
+		if err := json.Unmarshal(out, &pr); err != nil {
+			return fmt.Errorf("gh pr view: %w", err)
+		}
 	}
 	rows, err := c.App.eventRows(ctx, run.ID)
 	if err != nil {
@@ -189,7 +212,8 @@ func (c *Conductor) checkPR(ctx context.Context, run Run) error {
 	// Hand fixes go first, so one that lands just before the PR merges or
 	// closes is still counted.
 	for _, cm := range pr.Commits {
-		if cm.OID == "" || seen[cm.OID] || hasTrailer(cm.Body, run.ID) {
+		if cm.OID == "" || seen[cm.OID] || hasTrailer(cm.Body, run.ID) || hasTrailer(cm.Body, run.ID+"-integrate") ||
+			integrated(run) != "" && hasTrailer(cm.Body, integrated(run)) {
 			continue
 		}
 		by := "someone"

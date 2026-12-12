@@ -12,7 +12,18 @@
 # changes, from anyone, and on a conflict with the base. column-reviewbot's
 # counts only on the head: the reviewbot step asks it again after a fix.
 # When the head moved meanwhile, it starts over.
+# With vibe_merge: branch there is no PR in vibe repos, and vibe-check.sh
+# checks $LOOP_BRANCH.
 set -u
+# branchmode is whether $LOOP_REPO's tasks merge with no PR: vibe_merge is
+# branch ($FACTORY_VIBE_MERGE) and it is a vibe repo.
+branchmode() {
+	[ "${FACTORY_VIBE_MERGE:-pr}" = branch ] && [ -n "${LOOP_REPO:-}" ] &&
+		case " ${FACTORY_VIBE_REPOS-${FACTORY_BOT_REPOS:-}} " in *" $LOOP_REPO "*) true ;; *) false ;; esac
+}
+if branchmode; then
+	PR= exec sh "$(dirname "$0")/vibe-check.sh"
+fi
 looks=${CHECKS_LOOKS:-4}
 first=${CHECKS_FIRST:-10}
 delay=${CHECKS_DELAY:-30}

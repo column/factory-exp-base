@@ -28,3 +28,7 @@ answer that doesn't hold up, is a `changes` finding.
 
 If your earlier review is in your hand-off, check whether each finding was
 fixed before you look for new ones.
+
+In {branch_repos} there is no PR: review `git diff origin/main...origin/<the
+task's branch>` (clone the repo and fetch the branch). There are no Codex
+comments to read.

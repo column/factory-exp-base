@@ -101,9 +101,14 @@ type Run struct {
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 	PR      string `json:"pr,omitempty"`
-	PRState string `json:"pr_state,omitempty"`   // merged or closed, once the PR check saw it
-	WaitSeq int    `json:"wait_seq,omitempty"`   // the waiting event's seq, when waiting
-	Updated string `json:"updated_at,omitempty"` // its last event's time, RFC 3339
+	PRState string `json:"pr_state,omitempty"` // merged or closed, once the PR check saw it
+	// Repo and Branch are the task's workspace, and MergeSHA the merge
+	// commit auto-merge made of the branch, with no PR (branchmerge.go).
+	Repo     string `json:"repo,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	MergeSHA string `json:"merge_sha,omitempty"`
+	WaitSeq  int    `json:"wait_seq,omitempty"`   // the waiting event's seq, when waiting
+	Updated  string `json:"updated_at,omitempty"` // its last event's time, RFC 3339
 	// Turn is the turn running now, if any.
 	Turn *RunTurn `json:"turn,omitempty"`
 }

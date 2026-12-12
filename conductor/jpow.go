@@ -207,7 +207,9 @@ type JPow struct {
 	// open the PR instead of the agent: factory.yaml's vibe_repos, or none
 	// when pr_author is person (Config.BotPRRepos).
 	VibeRepos []string
-	Poll      time.Duration // between reads of a session's events in Wait; default 2s
+	// BranchRepos are the repos whose tasks open no PR (Config.BranchRepos).
+	BranchRepos []string
+	Poll        time.Duration // between reads of a session's events in Wait; default 2s
 
 	mu    sync.Mutex
 	scans map[string]*scan // by handle id: how far Wait has read, kept between passes
@@ -220,9 +222,10 @@ func (j *JPow) SetConfig(cfg Config) {
 	vibe := cmp.Or(strings.Join(cfg.VibeRepos, ", "), "no repo")
 	botPR := cmp.Or(strings.Join(cfg.BotPRRepos(), ", "), "no repo")
 	vars := map[string]string{"revert_window": RevertWindowText(cfg), "vibe_repos": vibe,
-		"bot_pr_repos": botPR, "bot_repos": vibe} // the old name, in recipes from before vibe_repos
+		"bot_pr_repos": botPR, "branch_repos": cmp.Or(strings.Join(cfg.BranchRepos(), ", "), "no repo"),
+		"bot_repos": vibe} // the old name, in recipes from before vibe_repos
 	j.mu.Lock()
-	j.Vars, j.VibeRepos = vars, cfg.BotPRRepos()
+	j.Vars, j.VibeRepos, j.BranchRepos = vars, cfg.BotPRRepos(), cfg.BranchRepos()
 	j.mu.Unlock()
 }
 
@@ -280,9 +283,9 @@ func (j *JPow) send(ctx context.Context, session, since string, in provider.Hand
 	t := jpowTurn{Session: session, Since: since, Outcomes: in.Outcomes,
 		Marker: fmt.Sprintf("%s%s/%d/%s", markerPrefix, in.Run, in.Turn, nonce())}
 	j.mu.Lock()
-	vars, vibe := j.Vars, j.VibeRepos
+	vars, vibe, branch := j.Vars, j.VibeRepos, j.BranchRepos
 	j.mu.Unlock()
-	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, vars, vibe)); err != nil {
+	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, vars, vibe, branch)); err != nil {
 		return provider.Handle{}, fmt.Errorf("send the hand-off to %s: %w", session, err)
 	}
 	data, _ := json.Marshal(t)

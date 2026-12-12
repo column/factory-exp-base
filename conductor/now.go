@@ -122,15 +122,17 @@ func (c *Conductor) refreshNow(ctx context.Context) error {
 
 // renderNow is the now doc's body.
 func renderNow(tree treeView, runs []Run, inbox int, now time.Time) string {
-	prs := map[string]string{}
+	prs := map[string]string{} // each run's link: its PR, or its merge commit
 	for _, r := range runs {
 		if r.PR != "" {
-			prs[r.ID] = r.PR
+			prs[r.ID] = fmt.Sprintf("[%s](%s)", prShort(r.PR), r.PR)
+		} else if r.MergeSHA != "" {
+			prs[r.ID] = fmt.Sprintf("[merged %.7s](%s)", r.MergeSHA, branchLink(r))
 		}
 	}
 	pr := func(t treeTask) string {
 		if t.PR != "" {
-			return t.PR
+			return fmt.Sprintf("[%s](%s)", prShort(t.PR), t.PR)
 		}
 		return prs[t.RunID]
 	}
@@ -161,7 +163,7 @@ func renderNow(tree treeView, runs []Run, inbox int, now time.Time) string {
 		for _, t := range live {
 			fmt.Fprintf(&b, "- [%s](%s) · %s · %s", t.Name, t.Link, nowState(t.State), nowAge(now, t.Updated))
 			if u := pr(t); u != "" {
-				fmt.Fprintf(&b, " · [%s](%s)", prShort(u), u)
+				fmt.Fprintf(&b, " · %s", u)
 			}
 			b.WriteString("\n")
 		}
@@ -176,7 +178,7 @@ func renderNow(tree treeView, runs []Run, inbox int, now time.Time) string {
 		for _, t := range done {
 			s := fmt.Sprintf("[%s](%s)", t.Name, t.Link)
 			if u := pr(t); u != "" {
-				s += fmt.Sprintf(" · [%s](%s)", prShort(u), u)
+				s += " · " + u
 			}
 			parts = append(parts, s)
 		}

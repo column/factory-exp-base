@@ -593,8 +593,10 @@ func TestConfigAppliesNextPass(t *testing.T) {
 	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"gh $* as the bot\" >&2\nexit 1\n"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	codex, _ := filepath.Abs("../template/recipes/build-review/codex-clean.sh")
-	repo := slowRepo(t, "echo author=$FACTORY_PR_AUTHOR; PR="+vibePR+" sh "+codex+" 2>&1 || true")
-	yaml := func(s string) { os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+s), 0o644) }
+	repo := slowRepo(t, "echo author=$FACTORY_PR_AUTHOR merge=$FACTORY_VIBE_MERGE; PR="+vibePR+" sh "+codex+" 2>&1 || true")
+	yaml := func(s string) {
+		os.WriteFile(filepath.Join(repo, "factory.yaml"), []byte("app: factory-exp\n"+s), 0o644)
+	}
 	c, dev, out := newConductor(t, repo)
 	c.JPow = &JPow{}
 	tail := func(run string) string {
@@ -627,5 +629,15 @@ func TestConfigAppliesNextPass(t *testing.T) {
 	}
 	if c.JPow.Vars["vibe_repos"] != "column/factory-exp-base, column/factory-exp-cyu" || c.JPow.Vars["bot_pr_repos"] != "no repo" || c.JPow.VibeRepos != nil {
 		t.Fatalf("hand-offs: %v, %v", c.JPow.Vars, c.JPow.VibeRepos)
+	}
+
+	yaml("vibe_repos: [column/factory-exp-base]\nvibe_merge: branch\n")
+	third, _ := dev.AddRequest("start", "", map[string]string{"recipe": "slow", "task": "z"})
+	tick(t, c)
+	if got := tail(third.RunID); !strings.Contains(got, "merge=branch") {
+		t.Fatalf("branch mode:\n%s", got)
+	}
+	if c.JPow.Vars["branch_repos"] != "column/factory-exp-base" || c.JPow.Vars["bot_pr_repos"] != "no repo" || len(c.JPow.BranchRepos) != 1 {
+		t.Fatalf("hand-offs: %v, %v", c.JPow.Vars, c.JPow.BranchRepos)
 	}
 }
