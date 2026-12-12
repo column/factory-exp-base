@@ -3,6 +3,7 @@ import { Inter } from 'next/font/google';
 
 import { FileDropGuard } from '@/components/file-drop-guard';
 import { Nav } from '@/components/nav';
+import { SwRegister } from '@/components/sw-register';
 import { Toaster } from '@/components/ui/sonner';
 import { desk } from '@/lib/api';
 import logger from '@/lib/logger';
@@ -67,6 +68,7 @@ export default async function RootLayout({
         <main className="min-w-0 flex-1">{children}</main>
         <Toaster />
         <FileDropGuard />
+        <SwRegister />
       </body>
     </html>
   );

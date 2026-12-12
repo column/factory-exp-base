@@ -281,8 +281,23 @@ share. Links to GitHub and Home sessions open in your browser.
 
 The manifest is `app/manifest.ts`, with its icons in `public/`. It's fetched
 with credentials (`crossorigin="use-credentials"`, in `app/layout.tsx`) so the
-auth proxy lets it through. There's no service worker: Chrome and Edge install
-without one, and the app has no offline mode.
+auth proxy lets it through. Chrome and Edge install without a service
+worker, and the app has no offline mode.
+
+There is a service worker, `public/sw.js`, for one reason: it keeps the portal
+from injecting its nav bar. The internalapps proxy adds the nav only to
+requests sent with `Sec-Fetch-Mode: navigate`; the worker re-fetches each page
+load itself, so the proxy sees a plain fetch. That relies on proxy behavior,
+not a supported switch. The worker caches nothing, and redirects (such as an
+expired session's sign-in) still go through. It registers only in production
+builds. Two kill switches:
+
+- **One browser:** open any page with `?sw=off`. It unregisters the worker and
+  stays off in that browser (localStorage) until you open a page with
+  `?sw=on`. Reload once afterwards.
+- **Everyone:** set `VERSION` in `public/sw.js` to `'off'` and deploy. On its
+  next update check each browser's worker unregisters itself and reloads its
+  open windows. To bring it back, set `VERSION` to anything else.
 
 ## Run locally
 
