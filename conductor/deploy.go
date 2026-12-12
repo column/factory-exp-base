@@ -48,6 +48,14 @@ type deployState struct {
 	Deployed *appVersion `json:"deployed,omitempty"`
 	Pending  *appVersion `json:"pending,omitempty"` // uploaded, not yet ready or failed
 	Failed   *appVersion `json:"failed,omitempty"`  // the last tree that failed, so it isn't sent again
+	// Migrating is a migration partly applied: DDL commits statement by
+	// statement, so the next tick goes on from the first not done.
+	Migrating *migrating `json:"migrating,omitempty"`
+}
+
+type migrating struct {
+	Tag  string `json:"tag"`
+	Done int    `json:"done"` // statements applied; all of them means only its record is missing
 }
 
 type appVersion struct {
@@ -115,7 +123,7 @@ func (c *Conductor) deploy(ctx context.Context) (err error) {
 		}
 		return fmt.Errorf("app from %s failed to build as v%d; the running version stays: %s", f.Commit, f.Version, f.Error)
 	}
-	if err := c.migrated(ctx); err != nil {
+	if err := c.migrated(ctx, &st); err != nil {
 		return fmt.Errorf("app from %s: %w", commit, err)
 	}
 	v, err := c.upload(ctx, st.AppID, st.Deployed, commit)
@@ -163,7 +171,7 @@ func (c *Conductor) ownedApp(ctx context.Context) (string, error) {
 // schema's __drizzle_migrations with the file's sha256 and the journal's
 // when. The running app reports what it has (GET /api/schema); an app too
 // old to report it is trusted. A migration that fails holds the upload.
-func (c *Conductor) migrated(ctx context.Context) error {
+func (c *Conductor) migrated(ctx context.Context, st *deployState) error {
 	raw, err := c.git(ctx, "show", "HEAD:app/drizzle/meta/_journal.json")
 	if err != nil {
 		return err
@@ -211,7 +219,7 @@ func (c *Conductor) migrated(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := c.migrate(ctx, db, e.Tag, e.When); err != nil {
+		if err := c.migrate(ctx, st, db, e.Tag, e.When); err != nil {
 			return fmt.Errorf("migration %s: %w; the running app stays until it applies", e.Tag, err)
 		}
 		fmt.Fprintf(c.Out, "%s applied migration %s\n", stamp(), e.Tag)
@@ -222,10 +230,15 @@ func (c *Conductor) migrated(ctx context.Context) error {
 var (
 	migrationTag = regexp.MustCompile(`^[0-9]{4}_[a-z0-9_]+$`)
 	schemaName   = regexp.MustCompile(`APP_DB_SCHEMA = '([a-z0-9_]+)'`)
-	// A table name a statement acts on, which the proxy's connection needs
-	// qualified: it selects no database. One this misses fails with "No
-	// database selected" and changes nothing.
-	tableRef = regexp.MustCompile("(?i)\\b(TABLE(?:\\s+IF(?:\\s+NOT)?\\s+EXISTS)?|REFERENCES|ON|INTO)\\s+`([^`]+)`(\\.)?")
+	// The statements drizzle-kit writes for MySQL, which are the ones the
+	// conductor applies. Anything else (data changes, views) is the
+	// person's to apply by hand.
+	ddl = regexp.MustCompile(`(?i)^(CREATE|ALTER|DROP|RENAME)\s+TABLE\b|^(CREATE\s+(UNIQUE\s+)?|DROP\s+)INDEX\b`)
+	// Where those name a table: the proxy's connection selects no database,
+	// so each needs the schema. One this misses fails with "No database
+	// selected" and changes nothing.
+	tableRef = regexp.MustCompile("(?i)\\b(TABLE(?:\\s+IF(?:\\s+NOT)?\\s+EXISTS)?|REFERENCES|INDEX\\s+`[^`]+`\\s+ON)\\s+`([^`]+)`(\\.)?")
+	renamed  = regexp.MustCompile("(?i)(\\bTO\\s+|,\\s*)`([^`]+)`(\\.)?")
 )
 
 // appSchema is the app's database schema, as app/lib/app-schema.ts names it.
@@ -241,40 +254,61 @@ func (c *Conductor) appSchema(ctx context.Context) (string, error) {
 	return m[1], nil
 }
 
-// migrate runs one migration's statements and records it.
-func (c *Conductor) migrate(ctx context.Context, db, tag string, when int64) error {
+// migrate runs one migration's statements and records it, going on from
+// where an earlier tick stopped.
+func (c *Conductor) migrate(ctx context.Context, st *deployState, db, tag string, when int64) error {
 	// Read untrimmed: drizzle hashes the file as written.
 	file, stderr, err := c.Exec(ctx, nil, "git", "-C", c.Engine, "show", "HEAD:app/drizzle/"+tag+".sql")
 	if err != nil {
 		return fmt.Errorf("git show: %w: %s", err, strings.TrimSpace(string(stderr)))
 	}
-	stmts := strings.Split(string(file), "--> statement-breakpoint")
-	for i, stmt := range stmts {
-		stmt = strings.TrimSpace(stmt)
-		if stmt == "" {
-			continue
+	var stmts []string
+	for _, stmt := range strings.Split(string(file), "--> statement-breakpoint") {
+		if stmt = strings.TrimSpace(stmt); stmt != "" {
+			stmts = append(stmts, stmt)
 		}
-		if err := c.runSQL(ctx, qualify(stmt, db)); err != nil {
-			done := "none of it applied"
-			if i > 0 {
-				done = fmt.Sprintf("statements 1-%d applied; finish it by hand", i)
-			}
-			return fmt.Errorf("statement %d of %d (%s): %w", i+1, len(stmts), done, err)
+	}
+	for i, stmt := range stmts {
+		if !ddl.MatchString(stmt) {
+			return fmt.Errorf("statement %d isn't one the conductor applies (%s); apply this migration by hand", i+1, clip(firstLine(stmt), 60))
+		}
+	}
+	if st.Migrating == nil || st.Migrating.Tag != tag {
+		st.Migrating = &migrating{Tag: tag}
+	}
+	for i := st.Migrating.Done; i < len(stmts); i++ {
+		if err := c.runSQL(ctx, qualify(stmts[i], db)); err != nil {
+			return fmt.Errorf("statement %d of %d (%d applied before it): %w", i+1, len(stmts), i, err)
+		}
+		st.Migrating.Done = i + 1
+		if err := c.saveDeploy(*st); err != nil {
+			return err
 		}
 	}
 	sum := sha256.Sum256(file)
-	return c.runSQL(ctx, fmt.Sprintf("INSERT INTO `%s`.`__drizzle_migrations` (hash, created_at) VALUES ('%s', %d)", db, hex.EncodeToString(sum[:]), when))
+	if err := c.runSQL(ctx, fmt.Sprintf("INSERT INTO `%s`.`__drizzle_migrations` (hash, created_at) VALUES ('%s', %d)", db, hex.EncodeToString(sum[:]), when)); err != nil {
+		return fmt.Errorf("record it (every statement applied): %w", err)
+	}
+	st.Migrating = nil
+	return nil
 }
 
 // qualify puts db in front of every table a statement names.
 func qualify(stmt, db string) string {
-	return tableRef.ReplaceAllStringFunc(stmt, func(m string) string {
-		g := tableRef.FindStringSubmatch(m)
-		if g[3] != "" {
-			return m // already qualified
+	q := func(re *regexp.Regexp) func(string) string {
+		return func(m string) string {
+			g := re.FindStringSubmatch(m)
+			if g[3] != "" {
+				return m // already qualified
+			}
+			return strings.TrimSuffix(m, "`"+g[2]+"`") + "`" + db + "`.`" + g[2] + "`"
 		}
-		return strings.TrimSuffix(m, "`"+g[2]+"`") + "`" + db + "`.`" + g[2] + "`"
-	})
+	}
+	stmt = tableRef.ReplaceAllStringFunc(stmt, q(tableRef))
+	if regexp.MustCompile(`(?i)^RENAME\s+TABLE\b`).MatchString(stmt) {
+		stmt = renamed.ReplaceAllStringFunc(stmt, q(renamed))
+	}
+	return stmt
 }
 
 func (c *Conductor) runSQL(ctx context.Context, stmt string) error {

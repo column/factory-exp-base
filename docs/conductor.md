@@ -531,7 +531,11 @@ Merging to main is the only step. Each tick:
   app's schema (the connection selects none), then a row in
   `__drizzle_migrations` with the file's sha256 and the journal's `when`,
   as `drizzle-kit migrate` writes. A statement that fails holds the upload
-  and puts the error, and how far the migration got, in the heartbeat.
+  and puts the error, and how far the migration got, in the heartbeat; the
+  next tick goes on from that statement (`state/deploy.json` keeps the
+  count, since MySQL commits DDL statement by statement). It applies only
+  the DDL drizzle-kit writes (tables and indexes); a migration with
+  anything else holds the upload for the person to apply by hand.
 
 With `app_deploy: off` in factory.yaml, the tick does neither: something
 else deploys the app and runs its migrations, and they never show in the

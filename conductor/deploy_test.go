@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,7 @@ type world struct {
 	status       string // the pending version's status
 	uploadErr    int    // a status the next upload fails with
 	sqlFail      string // a statement containing this fails
+	migration    string // 0003_new.sql, when not newMigration
 	sql          []string
 	uploads      []map[string]string
 	calls        []string
@@ -50,6 +52,9 @@ func (w *world) exec(ctx context.Context, stdin []byte, name string, args ...str
 		case "show HEAD:app/lib/app-schema.ts":
 			return []byte("export const APP_DB_SCHEMA = 'factory_exp';\n"), nil, nil
 		case "show HEAD:app/drizzle/0003_new.sql":
+			if w.migration != "" {
+				return []byte(w.migration), nil, nil
+			}
 			return []byte(newMigration), nil, nil
 		case "archive --format=tar.gz HEAD:app":
 			return []byte("TARBALL " + w.tree), nil, nil
@@ -75,6 +80,9 @@ func (w *world) exec(ctx context.Context, stdin []byte, name string, args ...str
 		stmt := fs.Arg(1)
 		if w.sqlFail != "" && strings.Contains(stmt, w.sqlFail) {
 			return nil, []byte("error: Error 1060 (42S21): Duplicate column name 'name'"), errors.New("exit status 1")
+		}
+		if strings.HasPrefix(stmt, "CREATE TABLE") && slices.Contains(w.sql, stmt) {
+			return nil, []byte("error: Error 1050 (42S01): Table 'asks' already exists"), errors.New("exit status 1")
 		}
 		w.sql = append(w.sql, stmt)
 		if strings.HasPrefix(stmt, "INSERT INTO `factory_exp`.`__drizzle_migrations`") {
@@ -174,13 +182,21 @@ func TestDeploy(t *testing.T) {
 	w.schema = &applied
 	w.sqlFail = "ADD `name`"
 	err := c.deploy(ctx)
-	if err == nil || !strings.Contains(err.Error(), "migration 0003_new: statement 2 of 2 (statements 1-1 applied; finish it by hand): Error 1060") || len(w.uploads) != 1 {
+	if err == nil || !strings.Contains(err.Error(), "migration 0003_new: statement 2 of 2 (1 applied before it): Error 1060") || len(w.uploads) != 1 {
 		t.Fatalf("held for a migration: %v, %d uploads", err, len(w.uploads))
 	}
-	// Once it applies, the conductor records it as drizzle would and uploads.
-	w.sqlFail, w.sql = "", nil
+	// The next tick goes on from statement 2: the table is already there.
+	// Its record fails once, and the tick after only records it.
+	w.sqlFail = "__drizzle_migrations"
+	if err := c.deploy(ctx); err == nil || !strings.Contains(err.Error(), "record it (every statement applied)") || len(w.uploads) != 1 {
+		t.Fatalf("record failed: %v, %d uploads", err, len(w.uploads))
+	}
+	w.sqlFail = ""
 	if err := c.deploy(ctx); err != nil || len(w.uploads) != 2 || applied != 300 {
 		t.Fatalf("migrated: %v, %d uploads, schema %d", err, len(w.uploads), applied)
+	}
+	if st, _ := c.loadDeploy(); st.Migrating != nil {
+		t.Fatalf("still migrating: %+v", st.Migrating)
 	}
 	sum := sha256.Sum256([]byte(newMigration))
 	want := []string{
@@ -188,7 +204,7 @@ func TestDeploy(t *testing.T) {
 		"ALTER TABLE `factory_exp`.`agents` ADD `name` varchar(64);",
 		"INSERT INTO `factory_exp`.`__drizzle_migrations` (hash, created_at) VALUES ('" + hex.EncodeToString(sum[:]) + "', 300)",
 	}
-	if strings.Join(w.sql, "\n") != strings.Join(want, "\n") {
+	if strings.Join(w.sql, "\n") != strings.Join(want, "\n") || strings.Count(strings.Join(w.sql, "\n"), "INSERT") != 1 {
 		t.Fatalf("sql:\n%s", strings.Join(w.sql, "\n"))
 	}
 	if d := w.uploads[1]["description"]; !strings.HasPrefix(d, "From main c2: ") {
@@ -273,12 +289,27 @@ func TestQualifyAppMigrations(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"DROP INDEX `i` ON `t`;":                                  "DROP INDEX `i` ON `factory_exp`.`t`;",
-		"ALTER TABLE `x`.`t` ADD `c` int;":                        "ALTER TABLE `x`.`t` ADD `c` int;",
-		"CREATE TABLE IF NOT EXISTS `t` (`a` int REFERENCES `u`)": "CREATE TABLE IF NOT EXISTS `factory_exp`.`t` (`a` int REFERENCES `factory_exp`.`u`)",
+		"DROP INDEX `i` ON `t`;":                                         "DROP INDEX `i` ON `factory_exp`.`t`;",
+		"ALTER TABLE `x`.`t` ADD `c` int;":                               "ALTER TABLE `x`.`t` ADD `c` int;",
+		"CREATE TABLE IF NOT EXISTS `t` (`a` int REFERENCES `u`)":        "CREATE TABLE IF NOT EXISTS `factory_exp`.`t` (`a` int REFERENCES `factory_exp`.`u`)",
+		"RENAME TABLE `a` TO `b`, `c` TO `d`;":                           "RENAME TABLE `factory_exp`.`a` TO `factory_exp`.`b`, `factory_exp`.`c` TO `factory_exp`.`d`;",
+		"ALTER TABLE `t` ADD `u` timestamp ON UPDATE CURRENT_TIMESTAMP;": "ALTER TABLE `factory_exp`.`t` ADD `u` timestamp ON UPDATE CURRENT_TIMESTAMP;",
 	} {
 		if got := qualify(in, "factory_exp"); got != want {
 			t.Errorf("qualify(%q) = %q", in, got)
 		}
+	}
+}
+
+// Data changes and anything else drizzle-kit doesn't write are left to the
+// person, before anything runs.
+func TestMigrationOnlyDDL(t *testing.T) {
+	w := &world{tree: "t", commit: "c"}
+	c := &Conductor{Engine: "/engine", State: t.TempDir(), Exec: w.exec}
+	w.migration = "ALTER TABLE `t` ADD `x` int;\n--> statement-breakpoint\nUPDATE `t` JOIN `u` ON `id` = `u`.`id` SET `x` = 1;"
+	var st deployState
+	err := c.migrate(context.Background(), &st, "factory_exp", "0003_new", 300)
+	if err == nil || !strings.Contains(err.Error(), "statement 2 isn't one the conductor applies") || len(w.sql) != 0 {
+		t.Fatalf("migrate: %v, ran %q", err, w.sql)
 	}
 }
