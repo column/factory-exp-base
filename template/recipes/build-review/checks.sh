@@ -9,7 +9,8 @@
 # REVIEW_BOT_WAIT seconds for each review bot that reviewed one of the
 # repo's recent PRs, and passes without one that never posts, saying so.
 # Last, it fails on any unresolved review thread or review requesting
-# changes, from anyone.
+# changes, from anyone, and on a conflict with the base. When the head
+# moved meanwhile, it starts over.
 set -u
 looks=${CHECKS_LOOKS:-4}
 first=${CHECKS_FIRST:-10}
@@ -68,9 +69,9 @@ query($o: String!, $n: String!, $p: Int!) { repository(owner: $o, name: $n) {
 } } }'
 }
 past=$(gql '[.data.repository.pullRequests.nodes[].reviews.nodes[].author.login] | unique | .[]') || exit 2
-waited=0
 for bot in $bots; do
 	echo "$past" | grep -qx "$bot" || continue
+	waited=0
 	until [ "$(gql "[.data.repository.pullRequest.reviews.nodes[] | select(.author.login == \"$bot\" and .commit.oid == \"$head\")] | length")" -gt 0 ] 2>/dev/null; do
 		if [ "$waited" -ge "$botwait" ]; then
 			echo "$bot reviewed $repo before but not $head after ${botwait}s: passing without it"
@@ -87,4 +88,14 @@ if [ -n "$left" ]; then
 	echo "$left"
 	exit 1
 fi
-echo "$PR: every check green, nothing unresolved"
+now=$(gh pr view "$PR" --json headRefOid,mergeable,baseRefName --jq '"\(.headRefOid) \(.mergeable) \(.baseRefName)"') || exit 2
+set -- $now
+if [ "$1" != "$head" ]; then
+	echo "the head moved from $head to $1: checking again"
+	exec sh "$0"
+fi
+if [ "$2" = CONFLICTING ]; then
+	echo "$PR conflicts with $3: merge origin/$3 into the branch (a real merge, not a rebase), fix the conflicts and push"
+	exit 1
+fi
+echo "$PR: every check green, nothing unresolved, mergeable: $2"

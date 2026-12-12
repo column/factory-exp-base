@@ -75,7 +75,7 @@ func (c *Conductor) gate(ctx context.Context, url string, pr ghPR) (PRGate, erro
 	g := PRGate{Mergeable: pr.Mergeable, Checks: "green", At: time.Now().UTC()}
 	for _, ch := range pr.Checks {
 		switch {
-		case ch.State == "FAILURE" || ch.State == "ERROR" || slices.Contains([]string{"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}, ch.Conclusion):
+		case ch.State == "FAILURE" || ch.State == "ERROR" || ch.Status == "COMPLETED" && !slices.Contains([]string{"SUCCESS", "NEUTRAL", "SKIPPED"}, ch.Conclusion):
 			g.Checks = "failing"
 		case g.Checks == "green" && (ch.State == "PENDING" || ch.State == "EXPECTED" || ch.State == "" && ch.Status != "COMPLETED"):
 			g.Checks = "pending"

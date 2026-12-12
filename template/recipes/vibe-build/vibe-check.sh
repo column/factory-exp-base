@@ -4,9 +4,10 @@
 # sends it to fix, 2 escalates. It fails when the PR conflicts with its base
 # (the builder merges the base in, a real merge), on any unresolved review
 # thread, and when the PR merged onto the current base fails go test, the
-# app's npm run check or next build. Each runs only when the PR touches Go
-# or app/, and all do when that can't be told. Without go or node it
-# escalates: it never passes without checking.
+# app's npm run check or next build. The app's run only when the PR
+# touches app/, go test when it touches anything else but docs, and all
+# do when that can't be told. Without go or node it escalates: it never
+# passes without checking.
 set -u
 repo=$(echo "${PR:-}" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')
 if [ -z "$repo" ]; then
@@ -65,7 +66,7 @@ run() {
 		exit 1
 	}
 }
-if echo "$files" | grep -Eq '\.go$|^go\.(mod|sum)$'; then
+if echo "$files" | grep -Evq '^app/|\.md$'; then
 	need go
 	run go test ./...
 fi
