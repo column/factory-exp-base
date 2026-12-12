@@ -16,6 +16,9 @@ export function Markdown({ text }: { text: string }) {
   return <div className="space-y-3 text-paragraph break-words">{blocks(text.replace(/\r\n?/g, '\n').split('\n'))}</div>;
 }
 
+// InlineMarkdown draws one line of markdown inline: code, bold, italic and links.
+export const InlineMarkdown = ({ text }: { text: string }) => <>{inline(text)}</>;
+
 const heading = ['text-headline', 'text-small-headline', 'text-tiny-headline', 'text-paragraph font-medium', 'text-paragraph font-medium', 'text-paragraph-sm font-medium'];
 
 function blocks(lines: string[]): React.ReactNode[] {

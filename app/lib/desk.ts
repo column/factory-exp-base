@@ -133,8 +133,8 @@ export function removeDeskItem(text: string, n: number): string | undefined {
 // waiting on the person, a PR ready to merge, or an open decision.
 export type DeskItem =
   | { kind: 'doc'; index: number; text: string; pr?: string }
-  | { kind: 'task'; run_id: string; name: string; task: string; effort: string; state: string; reason?: string; why?: string; href: string }
-  | { kind: 'pr'; url: string; run_id: string; name: string; task: string; effort: string; needs?: string }
+  | { kind: 'task'; run_id: string; name: string; effort: string; state: string; reason?: string; why?: string; href: string }
+  | { kind: 'pr'; url: string; run_id: string; name: string; effort: string; pr_title?: string; needs?: string }
   | ({ kind: 'decision' } & OpenDecision);
 
 // prNeeds is why a run's PR isn't ready, as the conductor's last pr_state
@@ -150,10 +150,10 @@ export function prNeeds(c: PrCheck | undefined): string | undefined {
   return why.length ? why.join(', ') : undefined;
 }
 
-// deskItems puts the desk together: the doc's items, then tasks waiting on
-// the person with no lead on them, or that a lead left for them, then PRs
-// outside the factory's repos of runs that succeeded and aren't done,
-// merged or closed, then open decisions. A PR is ready only when it's
+// deskItems puts the desk together: the doc's items, in its order, then
+// tasks waiting on the person with no lead on them, or that a lead left for
+// them, then PRs outside the factory's repos of runs that succeeded and
+// aren't done, merged or closed on any run, then open decisions. A PR is ready only when it's
 // green and conflict-free; others carry why they need work. A PR the doc
 // names shows once, as the doc's item.
 export function deskItems(d: {
@@ -171,7 +171,6 @@ export function deskItems(d: {
       kind: 'task',
       run_id: w.run_id,
       name: w.name,
-      task: w.task,
       effort: w.effort,
       state: w.state,
       ...(w.reason ? { reason: w.reason } : {}),
@@ -179,16 +178,34 @@ export function deskItems(d: {
       href: `/?run=${encodeURIComponent(w.run_id)}`,
     });
   }
-  const seen = new Set([...(d.done ?? []), ...entries.flatMap((e) => (e.pr ? [e.pr] : []))]);
+  const url = (r: Run) => (r.pr && prIn(r.pr) === r.pr.trim() ? r.pr.trim() : undefined);
+  // A PR merged or closed on any run is off the desk, whichever run holds it.
+  const seen = new Set([
+    ...(d.done ?? []),
+    ...entries.flatMap((e) => (e.pr ? [e.pr] : [])),
+    ...d.runs.flatMap((r) => (r.pr_state && url(r) ? [url(r)!] : [])),
+  ]);
   for (const r of [...d.runs].sort((a, b) => a.updated_at.localeCompare(b.updated_at))) {
-    const url = r.pr && prIn(r.pr) === r.pr.trim() ? r.pr.trim() : undefined;
-    if (r.status !== 'succeeded' || r.pr_state || !url || factoryPr(url) || seen.has(url)) continue;
-    seen.add(url);
+    const u = url(r);
+    if (r.status !== 'succeeded' || !u || factoryPr(u) || seen.has(u)) continue;
+    seen.add(u);
     const needs = prNeeds(r.pr_check);
-    items.push({ kind: 'pr', url, run_id: r.run_id, name: r.name, task: r.task, effort: r.effort, ...(needs ? { needs } : {}) });
+    items.push({ kind: 'pr', url: u, run_id: r.run_id, name: r.name, effort: r.effort, ...(r.pr_title ? { pr_title: r.pr_title } : {}), ...(needs ? { needs } : {}) });
   }
   for (const x of d.decisions) items.push({ kind: 'decision', ...x });
   return items;
+}
+
+// DeskLine is a live item as the inbox draws it: a bold ask, linked when
+// href is set, and one muted line of context. It never carries a task's
+// prompt.
+export type DeskLine = { ask: string; href?: string; context: string };
+
+// deskLine draws a task waiting on the person or a live PR.
+export function deskLine(x: Extract<DeskItem, { kind: 'task' | 'pr' }>): DeskLine {
+  if (x.kind === 'task') return { ask: x.name || x.run_id, context: [x.effort, x.why ?? x.reason].filter(Boolean).join(' · ') };
+  const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(x.url);
+  return { ask: x.pr_title || (m ? `Sign off ${m[1]}#${m[2]}` : `Sign off ${x.url}`), href: x.url, context: [x.name || x.run_id, x.effort].filter(Boolean).join(' · ') };
 }
 
 // deskCount is the nav's badge: everything on the desk, doc and live.
