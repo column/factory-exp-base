@@ -81,7 +81,7 @@ func TestGateScript(t *testing.T) {
 func fakeFactory(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	gh := "#!/bin/sh\ncase \"$1 $2\" in\n\"pr list\") cat \"$FIXTURES/list.json\" ;;\n\"pr view\") cat \"$FIXTURES/view-$(basename \"$3\").json\" ;;\n" +
-		"*) echo \"unexpected gh $*\" >&2; exit 1 ;;\nesac\n"
+		"\"api repos/\"*) [ -f \"$FIXTURES/branch-$(basename \"$2\")\" ] ;;\n*) echo \"unexpected gh $*\" >&2; exit 1 ;;\nesac\n"
 	proxy := "#!/bin/sh\nfor a; do last=$a; done\ncase \"$last\" in\n/api/interventions*) echo '{\"interventions\": [], \"merged_prs\": 0}' ;;\n" +
 		"/api/notebook/*) cat \"$FIXTURES/note.json\" ;;\n" +
 		"*) f=\"$FIXTURES/$(echo \"${last#/api/}\" | tr '/?=' '___').json\"; [ -f \"$f\" ] && cat \"$f\" || { echo \"returned HTTP 404\" >&2; exit 1; } ;;\nesac\n"
@@ -187,12 +187,18 @@ func TestHousekeepingCheckScript(t *testing.T) {
 		{"column/column", "- delete-branch column/column factory/x\n", 1},
 		{"not a task's PR", "- close-pr https://github.com/column/factory-exp-base/pull/71: old\n", 1},
 		{"approved", "- close-pr https://github.com/column/factory-exp-base/pull/73: old\n", 1},
-		{"live tasks", "- retire-project 2 builder\n", 1},
+		{"live tasks", "- retire-project 3 old\n", 1},
+		{"id of a live project", "- retire-project 2 docs\n", 1},
 		{"unknown action", "- force-push column/factory-exp-cyu main\n", 1},
 		{"still open", "- close-pr https://github.com/column/factory-exp-base/pull/74: old\n", 1},
 		{"no project name", "- retire-project 2\n", 1},
 		{"nested heading", "### Branches\n- delete-branch column/factory-exp-cyu main\n", 1},
-		{"taken back", "- undone: delete-branch column/factory-exp-cyu main, restored\n", 0},
+		{"branch restored", "- undone: delete-branch column/factory-exp-cyu main, restored\n", 0},
+		{"branch not restored", "- undone: delete-branch column/factory-exp-cyu gone, restored\n", 1},
+		{"PR reopened", "- undone: close-pr https://github.com/column/factory-exp-base/pull/74: reopened\n", 0},
+		{"PR not reopened", "- undone: close-pr https://github.com/column/factory-exp-base/pull/70: reopened\n", 1},
+		{"project restored", "- undone: retire-project 2 builder\n", 0},
+		{"project not restored", "- undone: retire-project 1 docs\n", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -207,11 +213,14 @@ func TestHousekeepingCheckScript(t *testing.T) {
 				"note.json":                   string(body),
 				"list.json": `[{"number": 3, "url": "https://github.com/column/factory-exp-cyu/pull/3", "state": "MERGED", "headRefName": "factory/20261201-000000-aaaaaa"},
 				  {"number": 4, "url": "https://github.com/column/factory-exp-cyu/pull/4", "state": "CLOSED", "headRefName": "factory/20261211-000000-bbbbbb"}]`,
-				"view-70.json": `{"headRefName": "factory/20261210-000000-cccccc", "reviewDecision": "", "state": "CLOSED"}`,
-				"view-71.json": `{"headRefName": "cyu/hand-made", "reviewDecision": "", "state": "CLOSED"}`,
-				"view-73.json": `{"headRefName": "factory/20261210-000000-dddddd", "reviewDecision": "APPROVED", "state": "CLOSED"}`,
-				"view-74.json": `{"headRefName": "factory/20261210-000000-eeeeee", "reviewDecision": "", "state": "OPEN"}`,
-				"runs.json":    `{"runs": [{"run_id": "20261211-000000-bbbbbb", "effort": "builder", "status": "waiting"}, {"run_id": "20261201-000000-aaaaaa", "effort": "docs", "status": "succeeded"}]}`,
+				"view-70.json": `{"headRefName": "factory/20261210-000000-cccccc", "latestReviews": [], "state": "CLOSED"}`,
+				"view-71.json": `{"headRefName": "cyu/hand-made", "latestReviews": [], "state": "CLOSED"}`,
+				"view-73.json": `{"headRefName": "factory/20261210-000000-dddddd", "latestReviews": [{"state": "COMMENTED"}, {"state": "APPROVED"}], "state": "CLOSED"}`,
+				"view-74.json": `{"headRefName": "factory/20261210-000000-eeeeee", "latestReviews": [], "state": "OPEN"}`,
+				"runs.json": `{"runs": [{"run_id": "20261211-000000-bbbbbb", "effort": "builder", "status": "waiting"}, {"run_id": "20261201-000000-aaaaaa", "effort": "docs", "status": "succeeded"},
+				  {"run_id": "20261211-000000-ffffff", "effort": "old", "status": "running"}]}`,
+				"projects.json": `{"projects": [{"id": 2, "name": "builder"}]}`,
+				"branch-main":   "",
 			})
 			if code, out := runMandateScript(t, dir, "housekeeping-check.sh"); code != c.code {
 				t.Fatalf("exit %d, want %d\n%s", code, c.code, out)

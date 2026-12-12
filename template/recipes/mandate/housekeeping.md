@@ -31,6 +31,9 @@ then a short reason:
 
 The step after yours checks only what you logged, against GitHub and the
 app: an action left out of the log gets past it, and past {person}. When
-something is out of bounds it sends you back: undo it, replace its log line
-with one starting `- undone:` that says how, and end again. End with outcome
+something is out of bounds it sends you back: undo it (reopen the PR,
+restore the branch, bring the project back), replace its log line with the
+same line after `- undone: `, such as
+`- undone: delete-branch <owner/repo> <branch>`, and end again. The check
+verifies the undo too. End with outcome
 `done`.

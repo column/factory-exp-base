@@ -224,8 +224,12 @@ at most one fix:
   back to housekeeping or on to propose. It
   verifies only logged actions, so an action left out of the log gets past
   it; housekeeping.md requires every action logged, and only the prompt
-  enforces that. A log line starting `- undone` is an action taken back,
-  and isn't checked.
+  enforces that. A log line `- undone: <action>` is an action taken back,
+  checked in reverse: the PR is open again, the branch exists again, the
+  project is back in `GET /api/projects`. "Approved" means any approving
+  review in `latestReviews`, since `reviewDecision` stays empty on a branch
+  that doesn't require reviews. A retired project's logged id and name must
+  both be gone from `GET /api/projects`.
 - **propose**, one JPow agent with write access, whose prompt is the plan's
   with `{person}` and `{revert_window}` filled in. It makes the retro's one
   fix as at most one draft PR against the person's repo with the evidence,

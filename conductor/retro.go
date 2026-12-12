@@ -150,6 +150,7 @@ func (h Brief) Housekeeping(ctx context.Context, out io.Writer) error {
 	allowed := h.repos()
 	var bad []string
 	var runs []Run
+	var projects []projectInfo
 	n, inLog := 0, false
 	for _, line := range strings.Split(note.Body, "\n") {
 		line = strings.TrimSpace(line)
@@ -159,14 +160,16 @@ func (h Brief) Housekeeping(ctx context.Context, out io.Writer) error {
 		if !inLog || !strings.HasPrefix(line, "- ") {
 			continue
 		}
-		if strings.HasPrefix(line, "- undone") {
-			continue // an action it took back
-		}
 		n++
-		m := logLine.FindStringSubmatch(line)
+		// "- undone: <action>" is an action taken back, checked in reverse.
+		action, undone := strings.CutPrefix(line, "- undone")
+		if undone {
+			action = "- " + strings.TrimSpace(strings.TrimPrefix(action, ":"))
+		}
+		m := logLine.FindStringSubmatch(action)
 		why := ""
 		switch {
-		case strings.Contains(line, "column/column"):
+		case !undone && strings.Contains(line, "column/column"):
 			why = "column/column is out of bounds"
 		case m == nil:
 			why = "not an action the log knows; log each as close-pr, delete-branch, archive-doc, refresh-doc or retire-project"
@@ -178,23 +181,42 @@ func (h Brief) Housekeeping(ctx context.Context, out io.Writer) error {
 		for i := 2; i < len(m); i++ {
 			m[i] = strings.TrimRight(m[i], ":,.;")
 		}
-		switch m[1] {
-		case "close-pr":
+		if m[1] == "retire-project" && projects == nil {
+			if projects, err = h.App.projects(ctx); err != nil {
+				return err
+			}
+			if runs, err = h.App.Runs(ctx); err != nil {
+				return err
+			}
+		}
+		listed := func(id, name string) bool {
+			return slices.ContainsFunc(projects, func(p projectInfo) bool { return fmt.Sprint(p.ID) == id || p.Name == name })
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(m[3], "("), ")")
+		switch {
+		case undone && m[1] == "close-pr":
+			if v, err := h.viewPR(ctx, m[2]); err != nil || v.State != "OPEN" {
+				why = "not reopened"
+			}
+		case undone && m[1] == "delete-branch":
+			if _, _, err := h.Exec(ctx, nil, "gh", "api", "repos/"+m[2]+"/branches/"+m[3]); err != nil {
+				why = "the branch isn't back"
+			}
+		case undone && m[1] == "retire-project":
+			if !slices.ContainsFunc(projects, func(p projectInfo) bool { return fmt.Sprint(p.ID) == m[2] }) {
+				why = "the project isn't back in GET /api/projects"
+			}
+		case undone:
+		case m[1] == "close-pr":
 			why = h.closedPR(ctx, m[2], allowed)
-		case "delete-branch":
+		case m[1] == "delete-branch":
 			why = h.deletedBranch(ctx, m[2], m[3], allowed)
-		case "retire-project":
-			if runs == nil {
-				if runs, err = h.App.Runs(ctx); err != nil {
-					return err
-				}
-			}
-			name := strings.TrimSuffix(strings.TrimPrefix(m[3], "("), ")")
-			if name == "" {
-				why = "log the project's name after its id"
-			} else if slices.ContainsFunc(runs, func(r Run) bool { return r.Effort == name && live(r) }) {
-				why = "the project has live tasks"
-			}
+		case m[1] == "retire-project" && name == "":
+			why = "log the project's name after its id"
+		case m[1] == "retire-project" && listed(m[2], name):
+			why = "the logged id or name is still a live project; log the id and name of the one retired"
+		case m[1] == "retire-project" && slices.ContainsFunc(runs, func(r Run) bool { return r.Effort == name && live(r) }):
+			why = "the project has live tasks"
 		}
 		if why != "" {
 			bad = append(bad, line+": "+why)
@@ -219,12 +241,8 @@ func (h Brief) closedPR(ctx context.Context, pr string, allowed []string) string
 	if m == nil || !slices.Contains(allowed, m[1]) {
 		return "only PRs in " + strings.Join(allowed, " and ")
 	}
-	out, stderr, err := h.Exec(ctx, nil, "gh", "pr", "view", pr, "--repo", m[1], "--json", "headRefName,reviewDecision,state")
+	v, err := h.viewPR(ctx, pr)
 	if err != nil {
-		return fmt.Sprintf("gh pr view: %v: %s", err, strings.TrimSpace(string(stderr)))
-	}
-	var v struct{ HeadRefName, ReviewDecision, State string }
-	if err := json.Unmarshal(out, &v); err != nil {
 		return err.Error()
 	}
 	switch {
@@ -232,10 +250,26 @@ func (h Brief) closedPR(ctx context.Context, pr string, allowed []string) string
 		return "not a task's PR (its branch isn't factory/*)"
 	case v.State != "CLOSED":
 		return "it isn't closed (" + v.State + ")"
-	case v.ReviewDecision == "APPROVED":
+	case slices.ContainsFunc(v.LatestReviews, func(r struct{ State string }) bool { return r.State == "APPROVED" }):
 		return "it was approved"
 	}
 	return ""
+}
+
+type prView struct {
+	HeadRefName, State string
+	LatestReviews      []struct{ State string }
+}
+
+// viewPR reads a PR's branch, state and latest reviews. reviewDecision
+// would be empty on a branch that doesn't require reviews.
+func (h Brief) viewPR(ctx context.Context, pr string) (prView, error) {
+	var v prView
+	out, stderr, err := h.Exec(ctx, nil, "gh", "pr", "view", pr, "--json", "headRefName,latestReviews,state")
+	if err != nil {
+		return v, fmt.Errorf("gh pr view: %v: %s", err, strings.TrimSpace(string(stderr)))
+	}
+	return v, json.Unmarshal(out, &v)
 }
 
 func (h Brief) deletedBranch(ctx context.Context, repo, branch string, allowed []string) string {
