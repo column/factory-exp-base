@@ -256,7 +256,8 @@
           "on": {
             "drop": "cancelled",
             "housekeeping": "housekeeping",
-            "retry": "propose"
+            "propose": "propose",
+            "retry": "brief"
           }
         }
       ],
