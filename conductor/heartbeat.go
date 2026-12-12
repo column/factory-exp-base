@@ -130,6 +130,21 @@ func (c *Conductor) stallItems(ctx context.Context, runs []Run) []notice {
 	return items
 }
 
+// stallOpen reports whether key is a stalled: key whose turn still runs.
+func stallOpen(runs []Run, key string) bool {
+	rest, ok := strings.CutPrefix(key, "stalled:")
+	i := strings.LastIndex(rest, ":")
+	if !ok || i < 0 {
+		return false
+	}
+	for _, r := range runs {
+		if r.ID == rest[:i] && r.Status == "running" && r.Turn != nil && strconv.Itoa(r.Turn.Turn) == rest[i+1:] {
+			return true
+		}
+	}
+	return false
+}
+
 // openDocs are the decisions/* and plans/* documents in project notebooks
 // whose front matter says status: open, each version once.
 func (c *Conductor) openDocs(ctx context.Context) ([]notice, error) {

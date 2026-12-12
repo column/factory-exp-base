@@ -115,6 +115,18 @@ func TestChiefWakeItems(t *testing.T) {
 		t.Fatalf("told again: %q", told(f, "chief-1")[1:])
 	}
 
+	// The quiet turn wakes up, then goes quiet again: its stall is told once per turn.
+	f.add("worker", SessionEvent{Type: "tool_call", Title: "codex review", CreatedAtNS: now.UnixNano()})
+	notifyNow(t, c)
+	if keys := strings.Join(sentKeys(t, dev), " "); !strings.Contains(keys, "stalled:hush:1") {
+		t.Fatalf("an active turn's stall key went: %s", keys)
+	}
+	*now = now.Add(11 * time.Minute)
+	notifyNow(t, c)
+	if n := len(told(f, "chief-1")); n != 1 {
+		t.Fatalf("the stall went again: %q", told(f, "chief-1")[1:])
+	}
+
 	// A new version of the plan, and a changed queue, are new.
 	putNote(t, dev, "project:1", "plans/heartbeat", "---\nstatus: open\n---\n# Plan, rev 2")
 	putNote(t, dev, "agent:1", chiefQueueDoc, `[{"to": 2, "message": "From Charles: do X"}, {"to": "2", "message": "and Y"}, {"to": 3, "message": "for the busy lead"}]`)

@@ -144,6 +144,11 @@ func (c *Conductor) notify(ctx context.Context, held error) error {
 			fresh = append(fresh, it) // at the cap, the rest wait for tomorrow
 		}
 	}
+	for k, at := range doc.Sent {
+		if stallOpen(runs, k) {
+			kept[k] = at // a stall is told once per turn, even if it clears and comes back
+		}
+	}
 	msg := ""
 	quiet := now.Sub(doc.Wake)
 	switch every := c.Config.heartbeat(now); {

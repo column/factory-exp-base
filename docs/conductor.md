@@ -127,7 +127,7 @@ task's page in the app, and has a key so it is sent once:
 | A task succeeded with a PR: approved, for the person to merge | `ready:<run>:<pr>` |
 | A request couldn't apply (from `GET /api/requests`, so the watcher's count too) | `request:<id>` |
 | What held the tick back: a failed engine commit, a deploy or migration hold | `tick:<hash of the reason>` |
-| A running turn stalled, by stall-watch's thresholds (past its step's limit, or its session quiet for 10m), whether or not its lead was told | `stalled:<run>:<turn>` |
+| A running turn stalled, by stall-watch's thresholds (past its step's limit, or its session quiet for 10m), whether or not its lead was told; its key stays while the turn runs, so a stall that clears and comes back isn't told twice | `stalled:<run>:<turn>` |
 | A `decisions/*` or `plans/*` document in a project's notebook whose front matter says `status: open`, each version | `doc:<id>:<version>` |
 | A lead whose session is idle, with messages queued for it in the chief's JSON doc `agent:<chief id>` / `queue` (`[{"to": <agent id>, "message", "since"}]`) | `queue:<agent>:<hash of its messages>` |
 
