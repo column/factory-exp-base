@@ -540,7 +540,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 			if json.Unmarshal(row.Data, &ev) != nil {
 				continue
 			}
-			if !prCheckEvent(ev.Type) && row.Type != leadTold && ev.Type != leadStalled && !ev.Time.IsZero() {
+			if !prCheckEvent(ev.Type) && row.Type != leadTold && row.Type != leadStalled && !ev.Time.IsZero() {
 				updated = ev.Time
 			}
 			switch ev.Type {
