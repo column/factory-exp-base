@@ -207,11 +207,14 @@ type Intervention struct {
 }
 
 // Interventions is GET /api/interventions: what cost the person attention
-// since a time, and how many PRs merged since then.
+// since a time, how many PRs merged since then and how long they waited,
+// and the items new on their desk.
 type Interventions struct {
 	Since         time.Time      `json:"since"`
 	Interventions []Intervention `json:"interventions"`
 	MergedPRs     int            `json:"merged_prs"`
+	MergeLag      MergeLag       `json:"merge_lag"`
+	DeskItems     int            `json:"desk_items"`
 }
 
 // Interventions returns the person's interventions since a time.
@@ -267,6 +270,9 @@ type Brief struct {
 	Config Config
 	Repo   string // the person's repo, owner/name, where the mandate's PRs are
 	Now    time.Time
+	// Sessions reads the agents' sessions for the person's messages; without
+	// it the brief says they're unknown.
+	Sessions *Sessions
 }
 
 // The agent's hand-off keeps a script's last 40 lines, so the brief stays
@@ -289,6 +295,16 @@ func (b Brief) Write(ctx context.Context, out io.Writer) error {
 	sort.SliceStable(ivs, func(i, j int) bool { return ivs[i].At.After(ivs[j].At) })
 	s := score(ivs, got.MergedPRs, weight)
 	p := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
+	// The headline, today's then yesterday's.
+	for i, day := range []string{"Today", "Yesterday"} {
+		end := b.Now.Add(-time.Duration(i) * mandateWindow)
+		a, err := b.attention(ctx, end.Add(-mandateWindow), end)
+		if err != nil {
+			p("%s: attention unknown: %v", day, err)
+			continue
+		}
+		p("%s: attention %s. Merge lag (task end to merge): %s.", day, a, a.LagString())
+	}
 	p("Interventions since %s (the last %s): %s.", since.UTC().Format(time.RFC3339), days(mandateWindow), s)
 	p("A closed PR weighs %d. Your own runs are left out, except a PR of yours that a person closed.", weight)
 	if len(ivs) > 0 {

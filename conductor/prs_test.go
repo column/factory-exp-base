@@ -113,7 +113,7 @@ func TestPRCheck(t *testing.T) {
 	tick(t, c)
 
 	want := map[string]string{
-		"r1": "intervention hand_fix bbb2222|intervention hand_fix ccc3333|pr_state",
+		"r1": "intervention hand_fix bbb2222|pr_state", // ccc3333 is another task's
 		"r2": "intervention closed_pr",
 		"r3": "pr_merged",
 		"r4": "",
@@ -134,7 +134,7 @@ func TestPRCheck(t *testing.T) {
 	// A person fixes it once more by hand, then it merges.
 	gh.asked = nil
 	tick(t, c)
-	if strings.Join(gh.asked, " ") != pr(1) || len(prEvents(t, c.App, "r1")) != 3 {
+	if strings.Join(gh.asked, " ") != pr(1) || len(prEvents(t, c.App, "r1")) != 2 {
 		t.Fatalf("asked %q; r1: %q", gh.asked, prEvents(t, c.App, "r1"))
 	}
 	gh.prs[pr(1)].Commits = append(gh.prs[pr(1)].Commits, commit("fff6666", "last fix", "Co-Authored-By: x", "cyu"))
@@ -165,7 +165,7 @@ func TestPRCheck(t *testing.T) {
 	for _, i := range got.Interventions {
 		kinds = append(kinds, i.Kind+" "+i.RunID)
 	}
-	if strings.Join(kinds, "|") != "failed r2|hand_fix r1|hand_fix r1|closed_pr r2|hand_fix r1" || got.MergedPRs != 2 {
+	if strings.Join(kinds, "|") != "failed r2|hand_fix r1|closed_pr r2|hand_fix r1" || got.MergedPRs != 2 {
 		t.Fatalf("interventions = %q, merged = %d", kinds, got.MergedPRs)
 	}
 	if i := got.Interventions[1]; *i.Project != "payments" || *i.PR != pr(1) || i.Detail != "bbb2222 by cyu: fix typo" {
@@ -173,9 +173,9 @@ func TestPRCheck(t *testing.T) {
 	}
 }
 
-// A hand fix is a commit without the run's trailer, whoever wrote it: the
-// bot that opens factory PRs, or Charles.
-func TestHandFixIgnoresAuthor(t *testing.T) {
+// A hand fix is a commit with no Factory-Run trailer, any task's, that the
+// bot didn't write: agents commit as Charles too, but with the trailer.
+func TestHandFixSkipsAgentCommits(t *testing.T) {
 	c, _, _ := newConductor(t, "../template")
 	const pr = "https://github.com/column/factory-exp-base/pull/1"
 	trailer := "why\n\nFactory-Run: r1\nCo-authored-by: Charles Yu <cyu@column.com>"
@@ -184,10 +184,12 @@ func TestHandFixIgnoresAuthor(t *testing.T) {
 		commit("bbb2222", "charles with trailer", trailer, "charlesyu108"),
 		commit("ccc3333", "bot without", "Co-authored-by: Charles Yu <cyu@column.com>", "jpow-column[bot]"),
 		commit("ddd4444", "charles without", "", "charlesyu108"),
+		commit("eee5555", "another task's, merged in", "Factory-Run: 20261211-234321-10d25d", "charlesyu108"),
+		commit("fff6666", "bot merge", "Merge main", "jpow-column[bot]"),
 	}}}}).exec
 	seedRun(t, c.App, "r1", pr, "")
 	tick(t, c)
-	if got := strings.Join(prEvents(t, c.App, "r1"), "|"); got != "intervention hand_fix ccc3333|intervention hand_fix ddd4444|pr_state" {
+	if got := strings.Join(prEvents(t, c.App, "r1"), "|"); got != "intervention hand_fix ddd4444|pr_state" {
 		t.Fatalf("r1: %q", got)
 	}
 }

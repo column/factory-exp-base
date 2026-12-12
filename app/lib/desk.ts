@@ -113,6 +113,28 @@ export function parseDesk(text: string): DeskDoc {
   return { items, blocks };
 }
 
+// deskKey names an item across versions of the desk doc: its bold title,
+// or its first line, so renumbering and edits below the title don't make
+// it new.
+const deskKey = (text: string) => (/\*\*(.+?)\*\*/.exec(text)?.[1] ?? text.split('\n')[0]).trim().toLowerCase();
+
+// newDeskItems counts the items first put on the desk between since and
+// until, from the desk doc's versions, oldest first: an item is new when
+// no version before it, back to the last one before since, had it.
+export function newDeskItems(versions: { at: Date; body: string }[], since: Date, until: Date): number {
+  const seen = new Set<string>();
+  let n = 0;
+  for (const v of versions) {
+    if (v.at > until) break;
+    for (const it of parseDesk(v.body).items) {
+      const k = deskKey(it.text);
+      if (!seen.has(k) && v.at >= since) n++;
+      seen.add(k);
+    }
+  }
+  return n;
+}
+
 // removeDeskItem takes the nth item (from 0) off the desk doc and numbers
 // the rest again. It returns undefined when there is no such item.
 export function removeDeskItem(text: string, n: number): string | undefined {

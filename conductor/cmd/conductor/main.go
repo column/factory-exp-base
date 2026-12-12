@@ -205,7 +205,8 @@ func mandate(ctx context.Context, app conductor.App, cfg conductor.Config, args 
 	var err error
 	switch args[0] {
 	case "brief":
-		b := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}
+		api := conductor.SessionsAPI(conductor.RunCommand)
+		b := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now(), Sessions: &api}
 		err = b.Write(ctx, out)
 	case "housekeeping-check":
 		h := conductor.Brief{App: app, Exec: conductor.RunCommand, Config: cfg, Repo: repo, Now: time.Now()}
