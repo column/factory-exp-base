@@ -151,9 +151,9 @@ func TestChecksScript(t *testing.T) {
 	}
 }
 
-// origin makes the repo the fake gh clones: main with a README, and pull/1
-// changing file to body.
-func origin(t *testing.T, dir, file, body string) {
+// origin makes the repo the fake gh clones: main with a README and the
+// files in has (empty), and pull/1 changing file to body.
+func origin(t *testing.T, dir, file, body string, has ...string) {
 	t.Helper()
 	repo := filepath.Join(dir, "origin")
 	git := func(args ...string) {
@@ -166,6 +166,10 @@ func origin(t *testing.T, dir, file, body string) {
 	os.MkdirAll(repo, 0o755)
 	git("init", "-q", "-b", "main")
 	os.WriteFile(filepath.Join(repo, "README.md"), []byte("x\n"), 0o644)
+	for _, f := range has {
+		os.MkdirAll(filepath.Dir(filepath.Join(repo, f)), 0o755)
+		os.WriteFile(filepath.Join(repo, f), nil, 0o644)
+	}
 	git("add", ".")
 	git("commit", "-qm", "main")
 	git("checkout", "-qb", "pr")
@@ -187,28 +191,38 @@ func TestVibeCheckScript(t *testing.T) {
 			os.Symlink(p, filepath.Join(nogo, tool))
 		}
 	}
+	// A go that only says it ran.
+	fakego := t.TempDir()
+	os.WriteFile(filepath.Join(fakego, "go"), []byte("#!/bin/sh\necho \"fake go $*\"\n"), 0o755)
 	for _, c := range []struct {
 		name, file string
+		has        []string
 		fixtures   map[string]string
 		path       string
 		code       int
 		want       string
 	}{
-		{"a conflict", "", map[string]string{"view": strings.Replace(ok, "MERGEABLE", "CONFLICTING", 1)}, "",
+		{"a conflict", "", nil, map[string]string{"view": strings.Replace(ok, "MERGEABLE", "CONFLICTING", 1)}, "",
 			1, "merge origin/main into the branch (a real merge, not a rebase)"},
-		{"unknown, then mergeable", "notes.md", map[string]string{"view.1": strings.Replace(ok, "MERGEABLE", "UNKNOWN", 1), "view": ok, "graphql": clean}, "",
+		{"unknown, then mergeable", "notes.md", nil, map[string]string{"view.1": strings.Replace(ok, "MERGEABLE", "UNKNOWN", 1), "view": ok, "graphql": clean}, "",
 			0, "mergeable, nothing unresolved, checks pass"},
-		{"an unresolved thread", "", map[string]string{"view": ok, "graphql": threads("", "", unresolved)}, "",
+		{"an unresolved thread", "", nil, map[string]string{"view": ok, "graphql": threads("", "", unresolved)}, "",
 			1, "unresolved thread by chatgpt-codex-connector"},
-		{"a Go change with no go", "x/x.go", map[string]string{"view": ok, "graphql": clean}, nogo,
+		{"a Go change with no go", "x/x.go", []string{"go.mod"}, map[string]string{"view": ok, "graphql": clean}, nogo,
 			2, "go is not on this box"},
-		{"an app change with no node", "app/page.tsx", map[string]string{"view": ok, "graphql": clean}, nogo,
+		{"an app change with no node", "app/page.tsx", []string{"app/package.json"}, map[string]string{"view": ok, "graphql": clean}, nogo,
 			2, "node is not on this box"},
+		{"a yaml change without go.mod", "x/x.yaml", nil, map[string]string{"view": ok, "graphql": clean}, nogo,
+			0, "no checks apply"},
+		{"a yaml change with go.mod", "x/x.yaml", []string{"go.mod"}, map[string]string{"view": ok, "graphql": clean}, fakego + string(os.PathListSeparator) + nogo,
+			0, "fake go test ./..."},
+		{"an app change without app/package.json", "app/page.tsx", nil, map[string]string{"view": ok, "graphql": clean}, nogo,
+			0, "no checks apply"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if c.file != "" {
-				origin(t, dir, c.file, "package x\n")
+				origin(t, dir, c.file, "package x\n", c.has...)
 			}
 			code, out, calls := runChecksIn(t, dir, cmp.Or(c.path, os.Getenv("PATH")), "build-review/vibe-check.sh", c.fixtures, "PR="+vibePR)
 			if code != c.code || !strings.Contains(out, c.want) {
@@ -237,7 +251,7 @@ func TestVibeCheckScript(t *testing.T) {
 func TestVibeCheckHidesPR(t *testing.T) {
 	ok := `{"mergeable":"MERGEABLE","baseRefName":"main"}`
 	dir := t.TempDir()
-	origin(t, dir, "x/x.go", "package x\n")
+	origin(t, dir, "x/x.go", "package x\n", "go.mod")
 	os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\necho \"go sees PR=[${PR-unset}]\"\n"), 0o755)
 	code, out, _ := runChecksIn(t, dir, os.Getenv("PATH"), "build-review/vibe-check.sh",
 		map[string]string{"view": ok, "graphql": threads("", "", "")}, "PR="+vibePR)
