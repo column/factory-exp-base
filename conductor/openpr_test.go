@@ -151,12 +151,12 @@ func TestHandoffInBotRepo(t *testing.T) {
 	in := provider.Handoff{Run: "r1", Role: "builder", Access: "write", Outcomes: []string{"done"},
 		Workspace: provider.Workspace{Repo: "column/factory-exp-base", Branch: "factory/r1"}}
 	bots := []string{"column/factory-exp-base"}
-	got := Handoff(in, "m", "Charles Yu", nil, bots)
+	got := Handoff(in, "m", "Charles Yu", nil, bots, nil)
 	if strings.Contains(got, "- Open the pull request in") || !strings.Contains(got, "don't open it yourself") {
 		t.Fatalf("bot repo hand-off:\n%s", got)
 	}
 	in.Workspace.Repo = "column/column"
-	if got := Handoff(in, "m", "Charles Yu", nil, bots); !strings.Contains(got, "- Open the pull request in column/column") {
+	if got := Handoff(in, "m", "Charles Yu", nil, bots, nil); !strings.Contains(got, "- Open the pull request in column/column") {
 		t.Fatalf("column/column hand-off:\n%s", got)
 	}
 }
@@ -177,7 +177,7 @@ func TestHandoffPRAuthor(t *testing.T) {
 			botPR = "no repo"
 		}
 		vars := map[string]string{"vibe_repos": "column/factory-exp-base", "bot_pr_repos": botPR}
-		return Handoff(in, "m", "Charles Yu", vars, cfg.BotPRRepos())
+		return Handoff(in, "m", "Charles Yu", vars, cfg.BotPRRepos(), nil)
 	}
 	bot, person := render("bot"), render("person")
 	if bot == person {
@@ -200,11 +200,11 @@ func TestHandoffOpenPRFailed(t *testing.T) {
 		Workspace: provider.Workspace{Repo: "column/factory-exp-base", Branch: "factory/r1"},
 		Scripts: []provider.ScriptRun{{State: "open-pr", Outcome: "fail",
 			Tail: "open-pr: the bot couldn't open the PR (HTTP 403); open the draft PR yourself"}}}
-	if got := Handoff(in, "m", "Charles Yu", nil, nil); !strings.Contains(got, "## Open the PR yourself") {
+	if got := Handoff(in, "m", "Charles Yu", nil, nil, nil); !strings.Contains(got, "## Open the PR yourself") {
 		t.Fatalf("hand-off after open-pr failed:\n%s", got)
 	}
 	in.Scripts[0].Tail = "no open PR for factory/r1, and the builder reported no pr_title"
-	if got := Handoff(in, "m", "Charles Yu", nil, nil); strings.Contains(got, "## Open the PR yourself") {
+	if got := Handoff(in, "m", "Charles Yu", nil, nil, nil); strings.Contains(got, "## Open the PR yourself") {
 		t.Fatalf("hand-off after another failure:\n%s", got)
 	}
 }

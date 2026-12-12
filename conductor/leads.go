@@ -510,6 +510,8 @@ func (c *Conductor) ends(batch []ending) string {
 		}
 		if r.PR != "" {
 			p("- PR: %s\n", r.PR)
+		} else if c.branchRun(r) {
+			p("- Branch, with no PR: %s\n", branchLink(r))
 		}
 		if o := lastOutput(e.events); o != nil {
 			p("- Last note, from the %s at %s (outcome %s):\n", o.Role, o.State, o.Outcome)

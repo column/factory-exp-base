@@ -461,8 +461,10 @@ func deriveRuns(events []devEvent) []Run {
 	for _, row := range events {
 		var ev struct {
 			runner.Event
-			Kind string `json:"kind"`
-			PR   string `json:"pr"`
+			Kind   string `json:"kind"`
+			PR     string `json:"pr"`
+			SHA    string `json:"sha"`
+			Branch string `json:"branch"`
 		}
 		if row.Type == leadTold || row.Type == leadStalled || json.Unmarshal(row.Data, &ev) != nil {
 			continue // a note on the run, not a step of it
@@ -482,6 +484,8 @@ func deriveRuns(events []devEvent) []Run {
 				r.PRState = "merged"
 			case mine && ev.Kind == "closed_pr":
 				r.PRState = "closed"
+			case ev.Type == evBranchMerged:
+				r.PRState, r.MergeSHA = "merged", ev.SHA
 			}
 			continue // doesn't move the run
 		}
@@ -492,6 +496,9 @@ func deriveRuns(events []devEvent) []Run {
 		switch ev.Type {
 		case runner.RunStarted:
 			r.Recipe, r.Task, r.Name, r.Effort = ev.Recipe, ev.Task, ev.Name, ev.Effort
+			if ev.Workspace != nil {
+				r.Repo, r.Branch = ev.Workspace.Repo, ev.Workspace.Branch
+			}
 		case runner.StateEntered:
 			r.State, r.Reason = ev.State, ev.Reason
 		case runner.Waiting:
@@ -615,7 +622,7 @@ func deriveInterventions(events []devEvent, since, now time.Time) ([]devInterven
 				if ev.Kind == "hand_fix" || ev.Kind == "closed_pr" {
 					add(ev.Kind, ev.Time, cmp.Or(ev.Detail, ev.Kind), cmp.Or(ev.PR, run.PR))
 				}
-			case evPRMerged:
+			case evPRMerged, evBranchMerged:
 				if !ev.Time.Before(since) && !ev.Time.After(now) {
 					merged++
 				}

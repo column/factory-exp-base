@@ -290,6 +290,10 @@ export type Run = {
   pr_state?: 'merged' | 'closed'; // once the conductor saw its PR merge or close
   pr_check?: PrCheck; // its open PR's readiness, as the conductor last saw it change
   pr_title?: string; // its open PR's title, when a pr_state carries one
+  repo?: string; // the repo and branch it works on
+  branch?: string;
+  compare?: string; // the branch compared with main on GitHub, or its merge commit once merged
+  merge_sha?: string; // the merge commit, when the conductor merged the branch with no PR (vibe_merge: branch)
   wait_seq?: number; // the waiting event's seq, when waiting
   started_at: string;
   updated_at: string;
@@ -626,6 +630,8 @@ type EventData = {
   at?: string;
   sha?: string;
   pr?: string;
+  branch?: string; // a branch_merged's
+  workspace?: { repo?: string; branch?: string };
   detail?: string;
   handle?: { session?: string; url?: string };
   result?: {
@@ -659,6 +665,8 @@ export const INTERVENTION = 'intervention';
 export const PR_MERGED = 'pr_merged';
 // PR_STATE is its record of an open PR's readiness, when it changes.
 export const PR_STATE = 'pr_state';
+// BRANCH_MERGED is its merge of a task's branch into main, with no PR.
+export const BRANCH_MERGED = 'branch_merged';
 
 // LEAD_STALLED is the conductor's note that it told the project's lead a
 // turn of the run is stalled: not a step of the run, and it must not move
@@ -682,6 +690,12 @@ function fold(f: Folded, row: EventRow) {
     if (mine && ev.kind === 'closed_pr') r.pr_state = 'closed';
     return;
   }
+  if (row.type === BRANCH_MERGED) {
+    r.pr_state = 'merged';
+    r.merge_sha = ev.sha;
+    if (r.repo && ev.sha) r.compare = `https://github.com/${r.repo}/commit/${ev.sha}`;
+    return;
+  }
   if (row.type === PR_STATE) {
     if (ev.pr === r.pr) r.pr_check = { mergeable: ev.mergeable ?? '', checks: ev.checks ?? '', unresolved: ev.unresolved ?? 0, at: ev.at ?? at };
     if (ev.pr === r.pr && ev.pr_title) r.pr_title = ev.pr_title;
@@ -698,6 +712,11 @@ function fold(f: Folded, row: EventRow) {
       r.name = ev.name && taskNamePattern.test(ev.name) ? ev.name : '';
       r.effort = ev.effort ?? '';
       r.started_at = at;
+      if (ev.workspace?.repo && ev.workspace.branch) {
+        r.repo = ev.workspace.repo;
+        r.branch = ev.workspace.branch;
+        r.compare = `https://github.com/${r.repo}/compare/main...${r.branch}`;
+      }
       f.steps.push({ kind: 'start', at, task: r.task, effort: r.effort });
       break;
     case 'state_entered':
@@ -926,7 +945,7 @@ export function interventions(events: EventRow[], since: Date, now = new Date())
       if (row.type === INTERVENTION && (ev.kind === 'hand_fix' || ev.kind === 'closed_pr')) {
         add(ev.kind, at, ev.detail ?? ev.kind, ev.pr || run.pr);
       }
-      if (row.type === PR_MERGED && inWindow(at)) merged++;
+      if ((row.type === PR_MERGED || row.type === BRANCH_MERGED) && inWindow(at)) merged++;
     }
     const last = Date.parse(run.updated_at);
     if (Number.isNaN(last)) continue;

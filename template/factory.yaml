@@ -17,3 +17,4 @@ mandate: off # when the conductor starts the daily mandate run: HH:MM and a zone
 vibe_repos: [column/factory-exp-base, column/factory-exp-cyu] # the factory's own repos: the conductor's bot opens their task PRs and its box checks them; every other repo is serious, gated by GitHub's checks and review bots
 auto_merge: off # each tick the conductor merges the vibe repos' green, answered task PRs, and sends the rest to their leads: on or off
 pr_author: bot # who opens task PRs in vibe_repos: bot (the conductor, via open-pr) or person (the builder, as in serious repos)
+vibe_merge: pr # how vibe_repos' tasks land: pr (a PR each) or branch (no PR: with auto_merge on, the conductor merges the task's branch into main as the bot)

@@ -656,6 +656,41 @@ review threads are read again each tick, since resolving one pushes
 nothing. A lead pushes a fix or starts an integrate task. A PR already out
 of draft isn't marked ready again.
 
+### Branch mode: no PRs
+
+With `vibe_merge: branch` in factory.yaml (the template's default is `pr`,
+everything above; scripts get `FACTORY_VIBE_MERGE`), tasks in `vibe_repos`
+open no PR, so `pr_author` doesn't matter there and nobody is notified on
+GitHub. Serious repos are unchanged.
+
+- The builder commits as the bot with the `Factory-Run` trailer, pushes the
+  task's branch and reports `"branch"`. Builders and reviewers see the
+  repos as `{branch_repos}` (and `{bot_pr_repos}` as no repo), and the
+  hand-off says so: the reviewer reads `git diff origin/main...<branch>`.
+- `open-pr.sh` does nothing. build-review's `checks.sh` and vibe-build's
+  `gate.sh` run `vibe-check.sh` with no `$PR`: it merges `$LOOP_BRANCH`
+  onto origin/main in a temp clone and runs the same checks, with no
+  threads to read. `gate.sh` sizes `git diff origin/main...$LOOP_BRANCH`.
+- The PR check reads the branch's commits (GitHub's compare with main):
+  each without the task's trailer is a `hand_fix`.
+- With `auto_merge: on`, each tick merges the branch of each task that
+  succeeded (`conductor/branchmerge.go`): clone main, skip on the brakes
+  above (an `automerge:` item for the chief), `git merge --no-ff` with
+  `Merge task <name> (<run>)` and a `Factory-Run: <run>` trailer,
+  `vibe-check.sh` on that checkout (`CHECK_DIR`), then push main as the
+  bot, merging again once on top when main moved. It records
+  `branch_merged {sha, branch}`, which the app folds as `pr_state: merged`
+  with `merge_sha`, and deletes the branch.
+- On a conflict it starts one vibe-build task itself, `<run>-integrate`,
+  on the same branch, whose text starts `factory-integrate: <run>`: merge
+  origin/main in and pass the gates; auto-merge then merges it, and
+  records the merge on both tasks. When that task fails or conflicts
+  again, or the checks fail, the lead gets one `factory-automerge:`
+  message per head.
+- `GET /api/runs` has each task's `repo`, `branch`, `compare` (the branch
+  against main, or the merge commit) and `merge_sha`; factory/now shows
+  "merged <sha>" for them, and they never show as PR-ready.
+
 ## The schedule
 
 Create it private (never shared: whoever can edit a schedule runs prompts as

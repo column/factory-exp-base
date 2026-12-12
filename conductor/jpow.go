@@ -206,7 +206,9 @@ type JPow struct {
 	// open the PR instead of the agent: factory.yaml's vibe_repos, or none
 	// when pr_author is person (Config.BotPRRepos).
 	VibeRepos []string
-	Poll      time.Duration // between reads of a session's events in Wait; default 2s
+	// BranchRepos are the repos whose tasks open no PR (Config.BranchRepos).
+	BranchRepos []string
+	Poll        time.Duration // between reads of a session's events in Wait; default 2s
 
 	mu    sync.Mutex
 	scans map[string]*scan // by handle id: how far Wait has read, kept between passes
@@ -265,7 +267,7 @@ func (j *JPow) Resume(ctx context.Context, session string, in provider.Handoff) 
 func (j *JPow) send(ctx context.Context, session, since string, in provider.Handoff) (provider.Handle, error) {
 	t := jpowTurn{Session: session, Since: since, Outcomes: in.Outcomes,
 		Marker: fmt.Sprintf("%s%s/%d/%s", markerPrefix, in.Run, in.Turn, nonce())}
-	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, j.Vars, j.VibeRepos)); err != nil {
+	if err := j.API.Send(ctx, session, Handoff(in, t.Marker, j.Person, j.Vars, j.VibeRepos, j.BranchRepos)); err != nil {
 		return provider.Handle{}, fmt.Errorf("send the hand-off to %s: %w", session, err)
 	}
 	data, _ := json.Marshal(t)

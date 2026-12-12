@@ -1145,6 +1145,30 @@ test('the PR check\'s events don\'t move a run: a waiting run stays waiting, an 
   assert.deepEqual(pick(await runs(), 'pr', 'pr_state'), [{ pr: next }]);
 });
 
+test('a task with no PR shows its branch, a compare link, and after merge its merge sha', async () => {
+  const repo = memRepo();
+  const ev = (seq: number, type: string, data: object): EventRow => ({ run_id: 'r', seq, type, data: { seq, type, time: '2026-12-11T00:00:00Z', ...data } });
+  const runs = async () => ((await getRuns(repo, 'ann')).body as { runs: Run[] }).runs;
+  const fields = ['status', 'repo', 'branch', 'compare', 'merge_sha', 'pr', 'pr_state'] as const;
+  await post(repo, 'ann', [
+    ev(1, 'run_started', { recipe: 'vibe-build', workspace: { repo: 'column/factory-exp-cyu', branch: 'factory/r', base: '' } }),
+    ev(2, 'turn_finished', { turn: 1, state: 'build', result: { status: 'completed', fields: { branch: 'factory/r' } } }),
+    ev(3, 'run_ended', { end: 'succeeded' }),
+  ]);
+  assert.deepEqual(pick(await runs(), ...fields), [
+    { status: 'succeeded', repo: 'column/factory-exp-cyu', branch: 'factory/r', compare: 'https://github.com/column/factory-exp-cyu/compare/main...factory/r' },
+  ]);
+  await post(repo, 'ann', [ev(4, 'branch_merged', { time: '2026-12-11T01:00:00Z', sha: 'abc1234def', branch: 'factory/r', pr: '' })]);
+  const [run] = await runs();
+  assert.deepEqual(pick([run], ...fields), [
+    { status: 'succeeded', repo: 'column/factory-exp-cyu', branch: 'factory/r', compare: 'https://github.com/column/factory-exp-cyu/commit/abc1234def', merge_sha: 'abc1234def', pr_state: 'merged' },
+  ]);
+  assert.equal(run.updated_at, '2026-12-11T00:00:00Z', "the merge doesn't move the run");
+  const all = await repo.events('ann');
+  assert.equal(interventions(all, new Date('2026-12-10T00:00:00Z'), new Date('2026-12-12T00:00:00Z')).merged_prs, 1);
+  assert.deepEqual(deskItems({ waiting: [], runs: [run], decisions: [] }), [], 'never a PR to sign off');
+});
+
 test('a pr_state event is the run\'s PR check, and doesn\'t move the run; an old PR\'s is ignored', async () => {
   const repo = memRepo();
   const pr = 'https://github.com/column/pay/pull/7';

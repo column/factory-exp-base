@@ -57,6 +57,12 @@ func (c *Conductor) autoMerge(ctx context.Context) error {
 	}
 	var errs []error
 	for _, r := range runs {
+		if r.Status == "succeeded" && r.PRState == "" && c.branchRun(r) {
+			if err := c.mergeBranch(ctx, r, runs); err != nil {
+				errs = append(errs, fmt.Errorf("run %s: auto-merge %s: %w", r.ID, r.Branch, err))
+			}
+			continue
+		}
 		if r.Status != "succeeded" || r.PRState != "" || !prURL.MatchString(r.PR) || !slices.Contains(c.Config.VibeRepos, prRepo(r.PR)) {
 			continue
 		}
@@ -186,8 +192,12 @@ func (c *Conductor) tellMerge(ctx context.Context, r Run, seq int, note, tail st
 	}
 	lead, ev := c.leadOf(agents, r.Effort), runner.Event{Seq: seq, Time: c.now().UTC(), Type: leadStalled, Reason: mergeReason, Note: note}
 	if lead != nil && c.JPow != nil {
-		msg := fmt.Sprintf("factory-automerge: %s\n\nThe conductor can't merge the PR of task %s (%s) in your project %s: %s.\n",
-			r.PR, r.ID, summary(r.Task), r.Effort, note[strings.Index(note, ": ")+2:])
+		ref, what := r.PR, "the PR"
+		if c.branchRun(r) {
+			ref, what = branchLink(r), "the branch "+r.Branch
+		}
+		msg := fmt.Sprintf("factory-automerge: %s\n\nThe conductor can't merge %s of task %s (%s) in your project %s: %s.\n",
+			ref, what, r.ID, summary(r.Task), r.Effort, note[strings.Index(note, ": ")+2:])
 		if lines := strings.Split(strings.TrimSpace(tail), "\n"); tail != "" {
 			msg += "\n```\n" + strings.Join(lines[max(0, len(lines)-20):], "\n") + "\n```\n"
 		}

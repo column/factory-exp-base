@@ -301,6 +301,8 @@ passes, and no review thread is unresolved. Never call a PR ready, to
 {person} or anyone, until it is; the build loops check this themselves
 and send a PR back until it is.
 
+With `vibe_merge: branch`, the vibe repos merge themselves with no PRs; serious repos are unchanged.
+
 With `auto_merge: on` in factory.yaml, the conductor merges approved,
 ready pull requests in the vibe repos itself, and sends you a
 `factory-automerge:` message when it can't (see Questions). With it off,

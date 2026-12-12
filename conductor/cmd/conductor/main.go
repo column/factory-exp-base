@@ -139,7 +139,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	c := &conductor.Conductor{Repo: *repo, State: *state, App: app, Drive: *drive, Out: out,
 		Interval: cfg.Tick, Config: cfg}
-	env, err := scriptEnv(*dev, *repo, *state, cfg.VibeRepos, cfg.PRAuthor)
+	env, err := scriptEnv(*dev, *repo, *state, cfg.VibeRepos, cfg.PRAuthor, cfg.VibeMerge)
 	if err != nil {
 		return err
 	}
@@ -152,8 +152,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		botPR := cmp.Or(strings.Join(cfg.BotPRRepos(), ", "), "no repo")
 		c.JPow = &conductor.JPow{API: conductor.SessionsAPI(conductor.RunCommand), Person: cfg.Person,
 			Vars: map[string]string{"revert_window": conductor.RevertWindowText(cfg), "vibe_repos": vibe,
-				"bot_pr_repos": botPR, "bot_repos": vibe}, // the old name, in recipes from before vibe_repos
-			VibeRepos: cfg.BotPRRepos()}
+				"bot_pr_repos": botPR, "branch_repos": cmp.Or(strings.Join(cfg.BranchRepos(), ", "), "no repo"),
+				"bot_repos": vibe}, // the old name, in recipes from before vibe_repos
+			VibeRepos: cfg.BotPRRepos(), BranchRepos: cfg.BranchRepos()}
 		c.AppName = cfg.App
 		c.GH = conductor.RunCommand
 		c.NotifyChief = cfg.NotifyChief == "on"
@@ -233,7 +234,7 @@ func mandate(ctx context.Context, app conductor.App, cfg conductor.Config, args 
 
 // scriptEnv tells script turns how to reach this conductor: its binary, and
 // the repo, state and app it runs with, and the repos whose PRs it opens.
-func scriptEnv(dev bool, repo, state string, vibeRepos []string, prAuthor string) ([]string, error) {
+func scriptEnv(dev bool, repo, state string, vibeRepos []string, prAuthor, vibeMerge string) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -246,7 +247,8 @@ func scriptEnv(dev bool, repo, state string, vibeRepos []string, prAuthor string
 	}
 	vibe := strings.Join(vibeRepos, " ")
 	env := []string{"FACTORY_CONDUCTOR=" + exe, "FACTORY_REPO_DIR=" + repo, "FACTORY_STATE=" + state,
-		"FACTORY_VIBE_REPOS=" + vibe, "FACTORY_BOT_REPOS=" + vibe, "FACTORY_PR_AUTHOR=" + prAuthor, "FACTORY_DEV="}
+		"FACTORY_VIBE_REPOS=" + vibe, "FACTORY_BOT_REPOS=" + vibe, "FACTORY_PR_AUTHOR=" + prAuthor,
+		"FACTORY_VIBE_MERGE=" + vibeMerge, "FACTORY_DEV="}
 	if dev {
 		env[len(env)-1] += "1"
 	}
