@@ -134,7 +134,7 @@ export function removeDeskItem(text: string, n: number): string | undefined {
 export type DeskItem =
   | { kind: 'doc'; index: number; text: string; pr?: string }
   | { kind: 'task'; run_id: string; name: string; effort: string; state: string; reason?: string; why?: string; href: string }
-  | { kind: 'pr'; url: string; run_id: string; name: string; effort: string; pr_title?: string; needs?: string }
+  | { kind: 'pr'; url: string; run_id: string; name: string; effort: string; pr_title?: string; needs?: string; approved?: boolean }
   | ({ kind: 'decision' } & OpenDecision);
 
 // prNeeds is why a run's PR isn't ready, as the conductor's last pr_state
@@ -190,7 +190,7 @@ export function deskItems(d: {
     if (r.status !== 'succeeded' || !u || factoryPr(u) || seen.has(u)) continue;
     seen.add(u);
     const needs = prNeeds(r.pr_check);
-    items.push({ kind: 'pr', url: u, run_id: r.run_id, name: r.name, effort: r.effort, ...(r.pr_title ? { pr_title: r.pr_title } : {}), ...(needs ? { needs } : {}) });
+    items.push({ kind: 'pr', url: u, run_id: r.run_id, name: r.name, effort: r.effort, ...(r.pr_title ? { pr_title: r.pr_title } : {}), ...(needs ? { needs } : {}), ...(r.state === 'awaiting-merge' ? { approved: true } : {}) });
   }
   for (const x of d.decisions) items.push({ kind: 'decision', ...x });
   return items;
@@ -205,7 +205,7 @@ export type DeskLine = { ask: string; href?: string; context: string };
 export function deskLine(x: Extract<DeskItem, { kind: 'task' | 'pr' }>): DeskLine {
   if (x.kind === 'task') return { ask: x.name || x.run_id, context: [x.effort, x.why ?? x.reason].filter(Boolean).join(' · ') };
   const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(x.url);
-  return { ask: x.pr_title || (m ? `Sign off ${m[1]}#${m[2]}` : `Sign off ${x.url}`), href: x.url, context: [x.name || x.run_id, x.effort].filter(Boolean).join(' · ') };
+  return { ask: x.pr_title || (m ? `Sign off ${m[1]}#${m[2]}` : `Sign off ${x.url}`), href: x.url, context: [x.name || x.run_id, x.effort, x.approved ? 'reviewbot-approved, ready to merge' : undefined].filter(Boolean).join(' · ') };
 }
 
 // deskCount is the nav's badge: everything on the desk, doc and live.

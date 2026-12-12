@@ -7,6 +7,11 @@
       "escalate": "you",
       "states": [
         {
+          "name": "awaiting-merge",
+          "kind": "final",
+          "final": "succeeded"
+        },
+        {
           "name": "build",
           "kind": "agent",
           "on": {
@@ -25,7 +30,17 @@
           "max": 5,
           "on": {
             "fail": "fix",
-            "ok": "review"
+            "ok": "codex-clean"
+          }
+        },
+        {
+          "name": "codex-clean",
+          "kind": "script",
+          "max": 5,
+          "on": {
+            "fail": "fix",
+            "ok": "review",
+            "skip": "review"
           }
         },
         {
@@ -42,6 +57,16 @@
           "actor": "builder"
         },
         {
+          "name": "merge",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "awaiting-merge": "awaiting-merge",
+            "fail": "checks",
+            "merged": "done"
+          }
+        },
+        {
           "name": "open-pr",
           "kind": "script",
           "max": 7,
@@ -51,14 +76,32 @@
           }
         },
         {
+          "name": "ready",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "ok": "reviewbot",
+            "skip": "done"
+          }
+        },
+        {
           "name": "review",
           "kind": "agent",
           "max": 3,
           "on": {
-            "approve": "done",
+            "approve": "ready",
             "changes": "fix"
           },
           "actor": "reviewer"
+        },
+        {
+          "name": "reviewbot",
+          "kind": "script",
+          "max": 3,
+          "on": {
+            "fail": "fix",
+            "ok": "merge"
+          }
         },
         {
           "name": "you",

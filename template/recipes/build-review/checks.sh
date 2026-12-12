@@ -9,8 +9,9 @@
 # REVIEW_BOT_WAIT seconds in all for the review bots that reviewed one of
 # the repo's recent PRs, and passes without one that never posts, saying so.
 # Last, it fails on any unresolved review thread or review requesting
-# changes, from anyone, and on a conflict with the base. When the head
-# moved meanwhile, it starts over.
+# changes, from anyone, and on a conflict with the base. column-reviewbot's
+# counts only on the head: the reviewbot step asks it again after a fix.
+# When the head moved meanwhile, it starts over.
 set -u
 looks=${CHECKS_LOOKS:-4}
 first=${CHECKS_FIRST:-10}
@@ -92,7 +93,7 @@ while [ -n "$want" ]; do
 	sleep "$delay"
 done
 left=$(gql '.data.repository.pullRequest | [(.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0] | "unresolved thread by \(.author.login): \(.url)"),
-  (.reviews.nodes | map(select(.state != "COMMENTED" and .state != "PENDING")) | group_by(.author.login)[] | last | select(.state == "CHANGES_REQUESTED") | "changes requested by \(.author.login)")] | .[]') || exit 2
+  (.reviews.nodes | map(select(.state != "COMMENTED" and .state != "PENDING")) | group_by(.author.login)[] | last | select(.state == "CHANGES_REQUESTED" and (.author.login != "column-reviewbot" or .commit.oid == "'"$head"'")) | "changes requested by \(.author.login)")] | .[]') || exit 2
 if [ -n "$left" ]; then
 	echo "answer each in its thread with the fix commit, and resolve it:"
 	echo "$left"

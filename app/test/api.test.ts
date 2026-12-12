@@ -1537,17 +1537,20 @@ test('the desk calls a PR ready only when it\'s green and conflict-free, and say
     { ...succeeded('red', pr(32)), pr_check: { ...green, checks: 'failing', unresolved: 2 } },
     { ...succeeded('pending', pr(33)), pr_check: { ...green, checks: 'pending', mergeable: 'UNKNOWN' } },
     { ...succeeded('unread', pr(34)), pr_check: undefined },
+    { ...succeeded('approved', pr(35)), state: 'awaiting-merge' },
   ];
   const items = deskItems({ waiting: [], runs, decisions: [] });
   assert.deepEqual(
-    items.map((i) => i.kind === 'pr' && [i.run_id, i.needs]),
+    items.map((i) => i.kind === 'pr' && [i.run_id, i.needs, i.approved]),
     [
-      ['ok', undefined],
-      ['conflict', 'conflicts with its base'],
-      ['red', 'checks failing, 2 unresolved threads'],
-      ['pending', 'mergeable unknown, checks pending'],
-      ['unread', 'not checked yet'],
+      ['ok', undefined, undefined],
+      ['conflict', 'conflicts with its base', undefined],
+      ['red', 'checks failing, 2 unresolved threads', undefined],
+      ['pending', 'mergeable unknown, checks pending', undefined],
+      ['unread', 'not checked yet', undefined],
+      ['approved', undefined, true],
     ],
+    'a task that ended awaiting-merge is reviewbot-approved',
   );
   assert.equal(prNeeds({ ...green, unresolved: 1 }), '1 unresolved thread');
 });

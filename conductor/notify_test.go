@@ -302,6 +302,7 @@ func TestChiefReadyPRs(t *testing.T) {
 		"https://github.com/o/r/pull/6":                     `"state":"OPEN","mergeable":"CONFLICTING"`,
 		"https://github.com/o/r/pull/7":                     `"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}]`,
 		"https://github.com/o/r/pull/8":                     `"state":"OPEN",` + green,
+		"https://github.com/o/r/pull/9":                     `"state":"OPEN",` + green,
 	}
 	asked := map[string]int{}
 	c.GH = func(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
@@ -335,6 +336,10 @@ func TestChiefReadyPRs(t *testing.T) {
 	ship("conflict", "https://github.com/o/r/pull/6")
 	ship("red", "https://github.com/o/r/pull/7")
 	ship("thread", "https://github.com/o/r/pull/8")
+	addRun(t, dev, "approved", "ship approved", "",
+		runner.Event{Type: runner.TurnFinished, Turn: 1, Role: "builder", Result: &provider.Result{Status: provider.Completed, Fields: map[string]string{"pr": "https://github.com/o/r/pull/9"}}},
+		runner.Event{Type: runner.StateEntered, State: "awaiting-merge"},
+		runner.Event{Type: runner.RunEnded, End: "succeeded"})
 	c.Tick(context.Background())
 	got := told(f, "chief-1")
 	if len(got) != 1 {
@@ -342,8 +347,9 @@ func TestChiefReadyPRs(t *testing.T) {
 	}
 	msg := got[0]
 	for _, want := range []string{
-		"factory-notice: 3 new",
+		"factory-notice: 4 new",
 		"- Approved, with a PR for Charles to review: task open (ship open): https://github.com/o/r/pull/3",
+		"- Reviewbot-approved, ready for Charles to merge: task approved (ship approved): https://github.com/o/r/pull/9",
 		"- Approved, with a PR for the chief of staff to merge: task ours (ship ours): https://github.com/column/factory-exp-base/pull/4",
 	} {
 		if !strings.Contains(msg, want) {
